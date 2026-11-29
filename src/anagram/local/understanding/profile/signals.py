@@ -281,8 +281,11 @@ def _parse_batch(data: dict | None, chunk: Sequence[str]) -> list[Signal]:
 def read_item(
     model: TextModel, item: LensItem, cache: MutableMapping[str, str] | None = None
 ) -> ItemSignals:
-    """The signals and topics of one own item. A received item gives none."""
+    """The signals and topics of one own item. A received or non-own_work
+    item gives none."""
     out = ItemSignals(item.id)
+    if item.bucket != "own_work":
+        return out
     where = ROLE_WORDS.get(item.role)
     sents = [s for s in own_sentences(item.text, item.role) if readable(s)][:MAX_SENTENCES]
     if where is None or not sents:

@@ -54,7 +54,9 @@ def _trust_policy(c, idx) -> TrustPolicy:
 
 def _items_fingerprint(items) -> str:
     parts = sorted(
-        f"{i.id}\x1f{i.role}\x1f{i.date}\x1f{i.tier}\x1f"
+        f"{i.id}\x1f{i.role}\x1f{i.date}\x1f{i.tier}\x1f{i.bucket}\x1f{i.origin}\x1f"
+        f"{i.artifact_class}\x1f{i.polarity or ''}\x1f{','.join(i.topics)}\x1f"
+        f"{'\x1e'.join(i.claims)}\x1f"
         f"{hashlib.sha256(i.text.encode()).hexdigest()}"
         for i in items
     )
@@ -109,7 +111,11 @@ class EnclaveUI:
             view = ProfileLens(model, ui.embedder, answers=cache).view(
                 items, today=datetime.fromtimestamp(ui.clock(), UTC).date()
             )
-            c.enclave.set_draft(view.draft_json())
+            c.enclave.set_draft(
+                view.pack_payload(),
+                line_basis=view.line_basis(),
+                reading_basis=view.reading_basis(),
+            )
             return c.enclave.status()
 
     def refresh_ambient(self) -> dict | None:
@@ -136,9 +142,16 @@ class EnclaveUI:
             view = ProfileLens(model, ui.embedder, answers=cache).view(
                 items, today=datetime.fromtimestamp(ui.clock(), UTC).date()
             )
-            candidate = view.draft_json()
+            candidate = view.pack_payload()
+            line_basis = view.line_basis()
+            reading_basis = view.reading_basis()
         with ui.session() as c:
-            updated = c.enclave.update_ambient_lines(candidate, fingerprint=fp)
+            updated = c.enclave.update_ambient_lines(
+                candidate,
+                fingerprint=fp,
+                line_basis=line_basis,
+                reading_basis=reading_basis,
+            )
             if updated is not None:
                 ui.publish("enclave.changed", {})
             return updated

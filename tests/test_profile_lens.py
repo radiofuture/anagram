@@ -222,7 +222,7 @@ def test_fast_subset_order_and_window():
         LensItem("mail-new", "sent", "2026-11-01", "x"),
     ]
     got = [i.id for i in fast_subset(items, "2026-11-20")]
-    assert got == ["paper", "mail-new", "mail-old", "doc"]
+    assert got == ["mail-new", "mail-old", "doc", "paper"]
     assert len(fast_subset(items, "2026-11-20", limit=2)) == 2
 
 

@@ -258,8 +258,11 @@ def pack_doc(
     approved_at: int,
     deny: JsonObject | None = None,
     block: JsonObject | None = None,
+    readings: list[JsonObject] | None = None,
+    topics: list[int] | None = None,
+    facts: list[JsonObject] | None = None,
 ) -> JsonObject:
-    """A lines-only person pack (spec/pack.md 3) for the target's release.
+    """A person pack (spec/pack.md 3) for the target's release.
     The caller signs it (`EnclaveClient.upload_pack`)."""
     return {
         "block": block or {"hide": [], "people": []},
@@ -275,15 +278,15 @@ def pack_doc(
         "credential": credential,
         "deny": deny or {"domains": [], "nodes": [], "rors": []},
         "expires": fmt_time(created + packs.MAX_LIFE),
-        "facts": [],
+        "facts": list(facts) if facts else [],
         "kind": "person",
         "lines": lines,
-        "readings": [],
+        "readings": list(readings) if readings else [],
         "reply_key": reply_key.hex(),
         "schema": packs.SCHEMA,
         "subject": subject.public_bytes().hex(),
         "teasers": [],
-        "topics": [],
+        "topics": list(topics) if topics else [],
         "version": version,
         "vocab": target.descriptors["vocabulary"][0]["body"]["id"],
     }

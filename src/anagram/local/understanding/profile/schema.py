@@ -22,7 +22,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 SIGNALS = ("ask", "offer", "stuck", "method")
-READINGS = ("asks", "offers", "stuck_on", "tacit_skill", "trajectory")
+READINGS = (
+    "asks",
+    "negative_result",
+    "offers",
+    "stage",
+    "stuck_on",
+    "tacit_skill",
+    "trajectory",
+)
 CLASSES = (
     "problem",
     "method",
@@ -72,13 +80,17 @@ MEETS: dict[str, frozenset[str]] = {
     "supervision": frozenset({"supervision"}),
 }
 LINE_CHARS = 140
+READING_CHARS = 200
 MAX_LINES = 10  # person beacon: at most 10 offers and 10 wants
-HALF_LIFE_DAYS = 365.0  # recency weight half-life
+HALF_LIFE_DAYS = 365.0  # default recency weight half-life
+ACTIVE_HALF_LIFE_DAYS = 90.0  # fast decay for active findings, bottlenecks, and asks
+DURABLE_HALF_LIFE_DAYS = 365.0  # slower decay for working assets and tacit skills
 
 # Roles of an item, from its source and its kind (`items.py`).
-ROLES = ("sent", "doc", "code", "notebook", "protocol", "publication", "received")
-OWN_ROLES = frozenset(ROLES) - {"received"}
-WORK_ROLES = frozenset({"code", "notebook", "protocol"})  # where a tacit skill shows
+ROLES = ("sent", "doc", "code", "notebook", "protocol", "publication", "received", "reading")
+OWN_ROLES = frozenset(ROLES) - {"received", "reading"}
+WORK_ROLES = frozenset({"code", "notebook", "protocol"})  # wet-lab / code work roles
+TACIT_ROLES = WORK_ROLES | {"doc"}  # roles where a tacit skill can surface
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,12 @@ class LensItem:
     text: str
     tier: str = "discoverable"  # "private", "discoverable", or "shared"
     published: bool = False
+    bucket: str = "own_work"
+    origin: str = "self"
+    artifact_class: str = "atomic_finding"
+    polarity: str | None = None
+    topics: tuple[str, ...] = ()
+    claims: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -111,7 +129,8 @@ class Reading:
     text: str  # an own sentence, or a topic phrase for trajectory
     basis: list[Basis]
     weight: float
-    value: dict = field(default_factory=dict)  # trajectory: direction and counts
+    value: dict = field(default_factory=dict)  # trajectory/stage/polarity metadata
+    concepts: tuple[int, ...] = ()  # sorted unique OpenAlex integer concept IDs (<=8)
 
     @property
     def items(self) -> list[str]:

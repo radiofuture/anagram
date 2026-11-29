@@ -541,9 +541,11 @@ class SourcesUI:
                         idx.scanner.after_scan(sid)  # for example the links of a vault
                     except Exception as exc:  # one source must not stop the rest
                         log.warning("work after the scan failed: %s", type(exc).__name__)
-            if stamped:
-                # The checkpoint salts are in the index: send a snapshot.
-                c.personal.auto_sync()
+        if stamped and self.ui.joined():
+            # The checkpoint salts are in the index: send a snapshot without
+            # holding `self.ui.lock` across HTTP chunk uploads.
+            with self.ui.open_client() as sync_client:
+                sync_client.personal.auto_sync()
         self.last_refresh = {
             "at": iso_seconds(self.ui.clock()),
             "changed": len(report.changed),

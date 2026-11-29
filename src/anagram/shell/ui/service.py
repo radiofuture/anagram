@@ -24,8 +24,11 @@ Rules:
 
 - The UI only calls public client and index methods. It adds
   no cryptography and no protocol of its own.
-- One lock serialises all actions. Each action opens the client and the index
-  and closes them again (SQLite connections are not shared between threads).
+- One lock serialises all UI actions. Each action opens a fresh client and
+  reuses a warm `LocalIndex` connection (invalidated on key/home/file change
+  and closed on `UIService.close()`), keeping the SQLCipher page cache warm
+  across searches and requests. Background tasks open their own connections
+  via `open_client`.
 - Plain words for the person. IDs and hashes only in "Details" fields.
 - Nothing is committed, shared, or submitted without an explicit action.
 - A part publishes its live events with `publish` after the action returns.
@@ -33,6 +36,7 @@ Rules:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -40,9 +44,12 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
+import sqlcipher3
+
 from anagram.core.errors import ClientError, FormatError, LogMisbehaved
 from anagram.core.nodeapi import HttpNode, NodeHTTPError, Transport
 from anagram.identity.api import (
+    INDEX_KEY,
     Keystore,
     SlotLocked,
     clear_session,
@@ -50,7 +57,7 @@ from anagram.identity.api import (
     read_session,
     session_token,
 )
-from anagram.local.api import Drafter, LocalIndex
+from anagram.local.api import Drafter, IndexStore, LocalIndex
 from anagram.models.embed import Embedder
 from anagram.models.ollama_client import OllamaClient
 from anagram.network.api import ThirdPartyWarning
@@ -74,6 +81,19 @@ from anagram.shell.ui.sharing import SharingUI
 from anagram.shell.ui.sources import SourcesUI
 from anagram.shell.ui.state import UIState
 from anagram.shell.ui.understanding import UnderstandingUI
+
+UI_INDEX_CACHE_MB = 256
+BACKGROUND_INDEX_CACHE_MB = 16
+BRIDGE_INDEX_CACHE_MB = 8
+INDEX_DB_NAME = "index.sqlite"
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino)
 
 
 class UIService:
@@ -102,6 +122,9 @@ class UIService:
         self.drafters = drafters or {}
         self.return_to = return_to
         self._ks: Keystore | None = None
+        self._index: LocalIndex | None = None
+        self._index_sig: tuple | None = None
+        self._index_depth = 0
         self.state = UIState(self.home, self.keystore)
         self.lock = threading.RLock()
         self.publish = Publisher()
@@ -155,13 +178,77 @@ class UIService:
         node = HttpNode(cfg["node"]["url"], self.transport, token=token)
         return Client(self.home, node=node, clock=self.clock)
 
+    def _index_signature(self, client: Client) -> tuple:
+        return (
+            self.home.resolve(),
+            client.keystore.get(INDEX_KEY),
+            self.embedder,
+            self.clock,
+            _file_id(self.home / INDEX_DB_NAME),
+        )
+
+    def _close_index(self) -> None:
+        idx, self._index, self._index_sig = self._index, None, None
+        if idx is not None:
+            with contextlib.suppress(Exception):
+                idx.close()
+
+    def _warm_index(self, client: Client) -> LocalIndex:
+        sig = self._index_signature(client)
+        if self._index is not None and self._index_sig == sig:
+            return self._index
+        self._close_index()
+        idx = LocalIndex.for_client(
+            client,
+            clock=self.clock,
+            cache_mb=UI_INDEX_CACHE_MB,
+            check_same_thread=False,
+        )
+        self._index = idx
+        self._index_sig = self._index_signature(client)
+        return idx
+
+    def close(self) -> None:
+        """Close the cached warm index connection, if open."""
+        with self.lock:
+            self._close_index()
+
+    def open_index_store(
+        self, *, cache_mb: int = BRIDGE_INDEX_CACHE_MB, load_vec: bool = False
+    ) -> IndexStore | None:
+        """Open a lightweight standalone `IndexStore` for read-only background
+        consumers (such as `SourceEventBridge`), or None if the index does not
+        exist yet."""
+        path = self.home / INDEX_DB_NAME
+        if not path.exists():
+            return None
+        key = self.keystore().get(INDEX_KEY)
+        if key is None:
+            return None
+        return IndexStore(
+            path,
+            key,
+            cache_mb=cache_mb,
+            load_vec=load_vec,
+            check_same_thread=False,
+        )
+
     @contextmanager
     def session(self, index: bool = False):
-        """Lock, open the client (and the index), and close them after use.
-        Map client errors to plain UI errors."""
+        """Lock, open a fresh client (and reuse the warm index), and map client
+        errors to plain UI errors."""
         with self.lock:
             client = self._client()
-            idx = LocalIndex.for_client(client, clock=self.clock) if index else None
+            idx: LocalIndex | None = None
+            prev_binding = None
+            entered_index = False
+            if index:
+                idx = self._warm_index(client)
+                if self._index_depth > 0:
+                    prev_binding = (idx.secret, idx.credentials, idx.owner_emails)
+                idx.bind_client(client)
+                self._index_depth += 1
+                entered_index = True
             try:
                 yield (client, idx) if index else client
             except UIError:
@@ -180,19 +267,26 @@ class UIService:
                     # The node ended the session (expired, or this device was
                     # removed). The Join screen signs in again with ORCID only.
                     clear_session(self.keystore())
+                    self._close_index()
                     raise UIError(
                         401, "Your sign-in has ended. Sign in again.", {"signin": True}
                     ) from exc
                 raise UIError(502, f"The community server said: {exc.detail}") from exc
+            except sqlcipher3.DatabaseError:
+                self._close_index()
+                raise
             except (ClientError, FormatError, KeyError, ValueError) as exc:
                 raise UIError(400, str(exc).strip("'\"")) from exc
             finally:
-                if idx is not None:
-                    idx.close()
+                if entered_index:
+                    self._index_depth -= 1
+                    if prev_binding is not None and self._index is idx and idx is not None:
+                        idx.secret, idx.credentials, idx.owner_emails = prev_binding
+                        idx.connectors.clear()
                 client.close()
 
     @contextmanager
-    def open_client(self, index: bool = False):
+    def open_client(self, index: bool = False, *, cache_mb: int = BACKGROUND_INDEX_CACHE_MB):
         """Open a client (and the index) for background work: the helper and
         the tasks of `shell/ui/tasks.py`. As `session`, but it does not take the UI
         lock and it does not map errors. The caller has its own connections,
@@ -201,7 +295,7 @@ class UIService:
         idx = None
         try:
             if index:
-                idx = LocalIndex.for_client(client, clock=self.clock)
+                idx = LocalIndex.for_client(client, clock=self.clock, cache_mb=cache_mb)
             yield (client, idx) if index else client
         finally:
             if idx is not None:

@@ -14,11 +14,15 @@ The bridges are threads of the local UI. Other periodic work is a task
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from anagram.local.api import source_state
+import sqlcipher3
+
+from anagram.local.api import IndexStore, source_state
 from anagram.shell.ui.events import EventBus
 
 if TYPE_CHECKING:
@@ -44,18 +48,24 @@ class _Poller(threading.Thread):
         raise NotImplementedError
 
     def run(self) -> None:
-        while not self._halt.wait(self.interval):
-            try:
-                self.tick()
-                self._fault = None
-            except Exception as exc:  # logged; try again next time
-                fault = type(exc).__name__
-                if fault != self._fault:
-                    log.warning("%s failed: %s", self.name, fault)
-                self._fault = fault
+        try:
+            while not self._halt.wait(self.interval):
+                try:
+                    self.tick()
+                    self._fault = None
+                except Exception as exc:  # logged; try again next time
+                    fault = type(exc).__name__
+                    if fault != self._fault:
+                        log.warning("%s failed: %s", self.name, fault)
+                    self._fault = fault
+        finally:
+            self.close()
 
     def stop(self) -> None:
         self._halt.set()
+
+    def close(self) -> None:
+        """Release any resources held by this poller."""
 
 
 # Join task states after which the overview is different: a join, or an
@@ -90,26 +100,76 @@ class JoinBridge(_Poller):
 DRAFT_TOPICS = {"source.added", "source.progress", "source.removed"}
 
 
+BRIDGE_CACHE_MB = 8
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 class SourceEventBridge(_Poller):
     """While the bus has a subscriber: call source_state.events_after(store, last_id) each
-    500 ms and publish each row: bus.publish(row["topic"], row["data"]). This is the only
-    path of source events to the page. The first read starts at the newest row: the page
-    has the older state from GET /api/sources."""
+    500 ms and publish each row: bus.publish(row["topic"], row["data"]). Keeps a single
+    lightweight read connection (`cache_mb=8`, no sqlite-vec) open across ticks so
+    polling never churns the page cache or opens `Client`/`Vault`/`LocalIndex`.
+    The first read starts at the newest row: the page has the older state from
+    GET /api/sources."""
 
     def __init__(self, service: UIService, bus: EventBus, interval: float = 0.5) -> None:
         super().__init__("source-event-bridge", interval)
         self.service = service
         self.bus = bus
         self.last: int | None = None
+        self._store_lock = threading.Lock()
+        self._store: IndexStore | None = None
+        self._store_id: tuple[int, int] | None = None
+
+    def close(self) -> None:
+        with self._store_lock:
+            store, self._store, self._store_id = self._store, None, None
+        if store is not None:
+            with contextlib.suppress(Exception):
+                store.close()
+
+    def _get_store(self) -> IndexStore | None:
+        fid = _file_id(self.service.home / "index.sqlite")
+        if fid is None:
+            self.close()
+            return None
+        with self._store_lock:
+            if self._store is not None and self._store_id == fid:
+                return self._store
+            old, self._store, self._store_id = self._store, None, None
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.close()
+        store = self.service.open_index_store(cache_mb=BRIDGE_CACHE_MB, load_vec=False)
+        if store is None:
+            return None
+        with self._store_lock:
+            self._store = store
+            self._store_id = fid
+        return store
 
     def tick(self) -> None:
         if self.bus.subscribers() == 0 or not self.service.joined():
+            self.close()
             return
-        with self.service.open_client(index=True) as (_, idx):
+        store = self._get_store()
+        if store is None:
+            return
+        try:
             if self.last is None:
-                self.last = source_state.last_event_id(idx.store)
+                self.last = source_state.last_event_id(store)
                 return
-            rows = source_state.events_after(idx.store, self.last)
+            rows = source_state.events_after(store, self.last)
+        except (sqlcipher3.DatabaseError, OSError):
+            self.close()
+            raise
         drafts = False
         for row in rows:
             self.last = row["id"]
@@ -155,6 +215,10 @@ class Live:
 
     def finish_stop(self) -> None:
         self.ctx.tasks.join()
+        for bridge in self.bridges:
+            if bridge.is_alive():
+                bridge.join(timeout=5)
+            bridge.close()
 
     def stop(self) -> None:
         self.begin_stop()

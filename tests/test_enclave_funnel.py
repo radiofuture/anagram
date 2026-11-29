@@ -525,3 +525,125 @@ def test_a_waiting_pair_fits_in_the_sealed_snapshot() -> None:
     assert Ledger.from_json(json.loads(canonical_json(led.to_json()))).waiting == led.waiting
     (back,) = match.waiting(led, parties, NOW + DAY, set())
     assert 0 < back.score <= 1
+
+
+def test_pre_judge_gate_filters_declined_kinds_and_skips_fully_blocked_pairs() -> None:
+    """Per-kind `ledger.may_propose()` gate runs before `judge()`:
+    - When one match type is declined, only the remaining unblocked type is judged.
+    - When all candidate types are blocked (declined or already met), `judge()`
+      is called 0 times, `ledger.decided` is NOT polluted, and no decision Row
+      is emitted."""
+    from anagram.network.matching.enclave.funnel import JointJudge
+    from anagram.network.matching.enclave.ledger import fmt_time, pair_key
+
+    t2 = "method_help"
+
+    def multi_pack(offer: str, want: str) -> dict:
+        return {
+            "block": {"hide": [], "people": []},
+            "charter": {
+                "protocols": [T, t2],
+                "rules": {T: "any", t2: "any"},
+                "weekly_cap": 3,
+            },
+            "deny": {"domains": [], "nodes": [], "rors": []},
+            "expires": fmt_time(NOW + 365 * DAY),
+            "lines": {
+                "offers": [{"id": "o01", "scope": "both", "text": offer, "types": [T, t2]}],
+                "wants": [{"id": "w01", "scope": "both", "text": want, "types": [T, t2]}],
+            },
+            "version": 1,
+        }
+
+    class RecordingJudge(JointJudge):
+        def __init__(self, inner: FakeJointJudge) -> None:
+            self.inner = inner
+            self.seen_kinds: list[list[str]] = []
+
+        def decide(self, first: Side, second: Side, kinds: list[str]) -> dict:
+            self.seen_kinds.append(list(kinds))
+            return self.inner.decide(first, second, kinds)
+
+    a = party("a" * 64, "a", multi_pack(CRYO, MD))
+    b = party("b" * 64, "b", multi_pack(MD, CRYO))
+    parties = {a.subject: a, b.subject: b}
+    led = ledger_with(a, b)
+
+    # First propose `research_fit`, deliver, and have `b` decline it.
+    pair_id = led.propose(
+        a.subject,
+        b.subject,
+        T,
+        {a.subject: ["o01"], b.subject: ["o01"]},
+        NOW,
+        nodes={a.subject: a.node_id, b.subject: b.node_id},
+        answer_day=7,
+    )
+    led.take_slots(NOW // DAY + 1)
+    led.answer(b.subject, led.pairs[pair_id].copies[b.subject], "no", None, NOW + DAY)
+    later = NOW + 30 * DAY
+    led.expire(later)
+    assert not led.may_propose(a.subject, b.subject, T, later)
+    assert led.may_propose(a.subject, b.subject, t2, later)
+
+    # 1. Single kind blocked -> judge still runs, but ONLY with the unblocked kind `[t2]`.
+    vecs = Vectors(FakeEmbedder())
+    rec_judge = RecordingJudge(FakeJointJudge(vecs))
+    match = PackMatch(Engines(vecs, rec_judge), Rules(1, 1, 3, 7))
+    led.subjects[a.subject].changed = True
+    out = match.sweep(led, parties, later)
+    assert rec_judge.seen_kinds == [[t2], [t2]]  # called twice (order-swapped) with only t2
+    assert [(p.a, p.b, p.kind) for p in out.proposals] == [(a.subject, b.subject, t2)]
+
+    # 2. Now mark `t2` as already met too -> ALL candidate kinds blocked!
+    led.history[pair_key(a.subject, b.subject, t2)] = {"outcome": "met", "time": later}
+    led.decided.clear()
+    led.subjects[a.subject].changed = True
+    rec_judge.seen_kinds.clear()
+    out_blocked = match.sweep(led, parties, later + DAY)
+    assert rec_judge.seen_kinds == []  # 0 judge calls!
+    assert out_blocked.proposals == []
+    assert out_blocked.decisions.rows == {}
+    assert pair_key(a.subject, b.subject) not in led.decided
+
+
+def test_vectors_unit_norm_cache_and_stage1_topics_tie_breaker() -> None:
+    """`Vectors` caches unit-norm `tuple[float, ...]` vectors, keeps cosine
+    scores <= 1.0, and Stage 1 uses `topics` overlap strictly as a deterministic
+    tie-breaker without mutating cosine scores."""
+    import math
+
+    from anagram.network.matching.enclave.funnel import cosine
+
+    emb = FakeEmbedder()
+    vecs = Vectors(emb)
+    u = vecs.of(CRYO)
+    assert isinstance(u, tuple)
+    assert math.sqrt(sum(x * x for x in u)) == pytest.approx(1.0, abs=1e-6)
+    line_a = ln("o01", CRYO)
+    line_b = ln("w01", CRYO)
+    assert vecs.score(line_a, line_b) == pytest.approx(1.0, abs=1e-6)
+    assert vecs.score(line_a, line_b) <= 1.0
+    assert vecs.score(line_a, ln("w02", MD)) == pytest.approx(
+        cosine(emb.embed(CRYO), emb.embed(MD)), abs=1e-6
+    )
+
+    # Two peers with identical lines (exact same cosine score = 1.0), differing only in topics.
+    me_pack = {**pack(CRYO, MD), "topics": [10044, 20088]}
+    peer_no_overlap = {**pack(MD, CRYO), "topics": [99999]}
+    peer_with_overlap = {**pack(MD, CRYO), "topics": [10044, 20088]}
+    me = party("a" * 64, "a", me_pack)
+    # Give peer_no_overlap a lexicographically HIGHER subject so without topics tie-breaker it
+    # would sort first in `sorted(..., reverse=True)`.
+    p_hi = party("z" * 64, "b", peer_no_overlap)
+    p_lo = party("b" * 64, "c", peer_with_overlap)
+    parties = {me.subject: me, p_hi.subject: p_hi, p_lo.subject: p_lo}
+
+    match = PackMatch(engines(), Rules(1, 1, 3, 7), k=1)
+    cands = match.stage1(parties, {me.subject})
+    # `p_lo` shares topics [10044, 20088] with `me`, so it wins the k=1 tie-break over `p_hi`.
+    assert (me.subject, p_lo.subject, T) in cands
+    assert (me.subject, p_hi.subject, T) not in cands
+    # Score is strictly unmutated cosine (<= 1.0).
+    for score, _, _ in cands[(me.subject, p_lo.subject, T)]:
+        assert 0.0 < score <= 1.0

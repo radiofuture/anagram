@@ -48,9 +48,11 @@ each judged pair, with no pack text and no score; the audit counts its rows.
 from __future__ import annotations
 
 import hashlib
+import math
+import operator
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
 from anagram.core.canonical import JsonObject, canonical_json
@@ -186,38 +188,64 @@ class Embedder(ABC):
         return self.embed(text)
 
 
-def cosine(u: list[int], v: list[int]) -> float:
+def cosine(u: Sequence[int | float], v: Sequence[int | float]) -> float:
     if len(u) != len(v):
         return 0.0
-    dot = sum(a * b for a, b in zip(u, v, strict=True))
-    nu = sum(a * a for a in u) ** 0.5
-    nv = sum(b * b for b in v) ** 0.5
+    dot = sum(map(operator.mul, u, v))
+    nu = math.sqrt(sum(a * a for a in u))
+    nv = math.sqrt(sum(b * b for b in v))
     return dot / (nu * nv) if nu and nv else 0.0
 
 
+def _unit(vec: Sequence[int | float]) -> tuple[float, ...]:
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm == 0.0:
+        return (0.0,) * len(vec)
+    inv = 1.0 / norm
+    return tuple(x * inv for x in vec)
+
+
+def _unit_dot(u: tuple[float, ...], v: tuple[float, ...]) -> float:
+    if len(u) != len(v):
+        return 0.0
+    dot = float(sum(map(operator.mul, u, v)))
+    if dot > 1.0:
+        return 1.0
+    if dot < -1.0:
+        return -1.0
+    return dot
+
+
 class Vectors:
-    """Line vectors made inside the enclave, cached by text or class+text. Not
-    state: a restart makes them again from the packs."""
+    """Line unit vectors made inside the enclave, cached by text or class+text.
+    Not state: a restart makes them again from the packs."""
 
     def __init__(self, embedder: Embedder) -> None:
         self.embedder = embedder
-        self._cache: dict[str, list[int]] = {}
+        self._cache: dict[str, tuple[float, ...]] = {}
 
-    def of(self, text: str) -> list[int]:
-        if text not in self._cache:
-            self._cache[text] = self.embedder.embed(text)
-        return self._cache[text]
+    def of(self, text: str) -> tuple[float, ...]:
+        vec = self._cache.get(text)
+        if vec is None:
+            vec = _unit(self.embedder.embed(text))
+            self._cache[text] = vec
+        return vec
 
-    def of_line(self, line: JsonObject) -> list[int]:
+    def of_line(self, line: JsonObject) -> tuple[float, ...]:
         cls = line.get("class")
         text: str = line["text"]
         key = f"[{cls}] {text}" if isinstance(cls, str) and cls else text
-        if key not in self._cache:
-            self._cache[key] = self.embedder.embed_line(line)
-        return self._cache[key]
+        vec = self._cache.get(key)
+        if vec is None:
+            vec = _unit(self.embedder.embed_line(line))
+            self._cache[key] = vec
+        return vec
 
     def score(self, a: JsonObject, b: JsonObject) -> float:
-        return cosine(self.of_line(a), self.of_line(b))
+        return _unit_dot(self.of_line(a), self.of_line(b))
+
+    def score_text(self, first: str, second: str) -> float:
+        return _unit_dot(self.of(first), self.of(second))
 
 
 @dataclass(frozen=True)
@@ -309,6 +337,22 @@ class Sweep:
     disagreements: int = 0
 
 
+def _topic_ids(party: Party) -> frozenset[int]:
+    raw = party.pack.get("topics")
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(t for t in raw if isinstance(t, int) and not isinstance(t, bool))
+
+
+def _topic_overlap(me_topics: frozenset[int], peer: Party) -> int:
+    if not me_topics:
+        return 0
+    peer_topics = _topic_ids(peer)
+    if not peer_topics:
+        return 0
+    return len(me_topics & peer_topics)
+
+
 def line_digest(pack: JsonObject) -> str:
     """Material change digest: the lines, readings, topics, charter, scope
     and the lists that change the pair's input."""
@@ -367,7 +411,7 @@ class PackMatch:
         return out
 
     def _text_sim(self, first: str, second: str) -> float:
-        return cosine(self.engines.vectors.of(first), self.engines.vectors.of(second))
+        return self.engines.vectors.score_text(first, second)
 
     def _anchor_line_id(self, text: str, vis_lines: list[JsonObject]) -> str:
         """Pick the visible line ID closest to `text` (tie-break ascending ID)."""
@@ -413,7 +457,8 @@ class PackMatch:
         line IDs for `kind`."""
         peers = [p for p in parties.values() if eligible(me, p) and both_allow(me, p, kind)]
         problem_floor = max(self.min_score, TRACK_B_MIN_PROBLEM)
-        found: list[tuple[float, str, str, str]] = []
+        me_topics = _topic_ids(me)
+        found: list[tuple[float, int, str, str, str]] = []
         for p in peers:
             me_vis = visible(me, p, "wants", kind) + visible(me, p, "offers", kind)
             p_vis = visible(p, me, "wants", kind) + visible(p, me, "offers", kind)
@@ -446,8 +491,8 @@ class PackMatch:
                 best_me[1] if best_me[1] is not None else self._anchor_line_id(best_me[0], me_vis)
             )
             p_lid = best_p[1] if best_p[1] is not None else self._anchor_line_id(best_p[0], p_vis)
-            found.append((score, p.subject, me_lid, p_lid))
-        for score, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+            found.append((score, _topic_overlap(me_topics, p), p.subject, me_lid, p_lid))
+        for score, _overlap, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
             a, b = sorted((me.subject, peer))
             bucket = hits.setdefault((a, b, kind), [])
             bucket.append((score, me.subject, me_lid))
@@ -511,19 +556,21 @@ class PackMatch:
         line IDs for `kind`."""
         peers = [p for p in parties.values() if eligible(me, p) and both_allow(me, p, kind)]
         floor = max(self.min_score, TRACK_C_MIN_SCORE)
-        found: list[tuple[float, str, str, str]] = []
+        me_topics = _topic_ids(me)
+        found: list[tuple[float, int, str, str, str]] = []
         for p in peers:
             me_vis = visible(me, p, "wants", kind) + visible(me, p, "offers", kind)
             p_vis = visible(p, me, "wants", kind) + visible(p, me, "offers", kind)
             if not me_vis or not p_vis:
                 continue
+            overlap = _topic_overlap(me_topics, p)
             fwd = self._neg_bridge_best(me, p, me_vis, p_vis, kind, floor)
             if fwd is not None:
-                found.append((fwd[0], p.subject, fwd[1], fwd[2]))
+                found.append((fwd[0], overlap, p.subject, fwd[1], fwd[2]))
             rev = self._neg_bridge_best(p, me, p_vis, me_vis, kind, floor)
             if rev is not None:
-                found.append((rev[0], p.subject, rev[2], rev[1]))
-        for score, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+                found.append((rev[0], overlap, p.subject, rev[2], rev[1]))
+        for score, _overlap, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
             a, b = sorted((me.subject, peer))
             bucket = hits.setdefault((a, b, kind), [])
             bucket.append((score, me.subject, me_lid))
@@ -539,17 +586,19 @@ class PackMatch:
         hits: Candidates,
     ) -> None:
         peers = [p for p in parties.values() if eligible(me, p) and both_allow(me, p, kind)]
+        me_topics = _topic_ids(me)
         for line in me.pack["lines"][side]:
-            found: list[Hit] = []
+            found: list[tuple[float, int, str, str]] = []
             for p in peers:
                 if line not in visible(me, p, side, kind):
                     continue
+                overlap = _topic_overlap(me_topics, p)
                 for o in visible(p, me, other, kind):
                     score = self.engines.vectors.score(line, o)
                     if self.min_score > 0.0 and score < self.min_score:
                         continue
-                    found.append((score, p.subject, o["id"]))
-            for score, peer, peer_line in sorted(found, reverse=True)[: self.k]:
+                    found.append((score, overlap, p.subject, o["id"]))
+            for score, _overlap, peer, peer_line in sorted(found, reverse=True)[: self.k]:
                 a, b = sorted((me.subject, peer))
                 bucket = hits.setdefault((a, b, kind), [])
                 bucket.append((score, me.subject, line["id"]))
@@ -651,8 +700,11 @@ class PackMatch:
             digests = [line_digest(parties[a].pack), line_digest(parties[b].pack)]
             if ledger.decided.get(pair_key(a, b)) == digests:
                 continue  # one decision for each pair and material change
+            candidate_kinds = sorted(k for x, y, k in candidates if (x, y) == (a, b))
+            kinds = [k for k in candidate_kinds if ledger.may_propose(a, b, k, now)]
+            if not kinds:
+                continue
             ledger.decided[pair_key(a, b)] = digests
-            kinds = sorted(k for x, y, k in candidates if (x, y) == (a, b))
             verdict = self.judge(parties[a], parties[b], kinds)
             if verdict is None:
                 out.disagreements += 1

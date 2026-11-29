@@ -56,12 +56,22 @@ from anagram.models.embed import Embedder
 
 SAME = 0.80  # cosine for "the same thing" (bge-small-en-v1.5)
 RARE = 4  # a shared content word in at most this many own sentences links two sentences
-PUBLISHED = 0.85  # a work method this near a paper method is not tacit
+PUBLISHED = 0.85  # a work method this near a paper method is down-weighted
+PUBLISHED_TACIT_FACTOR = 0.75  # down-weight tacit_skill overlapping a publication method
+EVERGREEN_FLOOR = 0.35  # minimum per-item weight for durable/evergreen kinds
+_EVERGREEN_KINDS = frozenset({"offers", "tacit_skill", "negative_result"})
 TACIT_ITEMS = 2
 QUARTERS = 8
 TREND = 0.15
 TOPIC_ITEMS = 3
 ACTIVE_WINDOW_DAYS = 180
+ACTIVE_OFFER_SLOTS = 5
+EVERGREEN_OFFER_SLOTS = 5
+MMR_LAMBDA = 0.7
+MAX_TERMS_ITEMS = 1000
+MAX_TERMS_SENTENCES = 20_000
+MAX_TRAJECTORY_ITEMS = 2000
+MAX_NEGATIVE_ROWS = 500
 MAX_ACTIVE_READINGS = 3
 MAX_READING_CONCEPTS = 8
 _MAX_U32 = 2**32 - 1
@@ -120,6 +130,14 @@ def recency(when: str, today: date, half_life: float = HALF_LIFE_DAYS) -> float:
     return 0.5 ** (age / half_life)
 
 
+def _item_weight(item: LensItem, reading_kind: str, today: date) -> float:
+    """Recency weight with an evergreen floor for durable reading kinds."""
+    w = recency(item.date, today, _half_life(item, reading_kind))
+    if reading_kind in _EVERGREEN_KINDS:
+        return max(w, EVERGREEN_FLOOR)
+    return w
+
+
 class _Vectors:
     def __init__(self, embedder: Embedder) -> None:
         self.embedder = embedder
@@ -140,7 +158,8 @@ _STOP = frozenset(
     " that these those our we us you your their they each every before after then than"
     " when so not no yet still into over under about more most less all any some can could"
     " would will need have has had do does did one two three four five six new full good"
-    " other others also only very much many there here what which who how why".split()
+    " other others also only very much many there here what which who how why"
+    " solved fixed resolved".split()
 )
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9-]*")
 # Words that name a kind of document or work, not a research topic.
@@ -251,17 +270,54 @@ def _negative_candidates(item: LensItem) -> list[str]:
     return (nulls or sents)[:2]
 
 
+def _terms_corpus(own: dict[str, LensItem], signals: dict[str, ItemSignals]) -> list[str]:
+    """Bounded sentence corpus for rare-term DF calculation so 100k-item
+    indexes stay fast while preserving full scanning on normal indexes."""
+    if len(own) <= MAX_TERMS_ITEMS:
+        chosen = list(own.values())
+    else:
+        prioritized = [
+            item
+            for iid, item in own.items()
+            if (iid in signals and signals[iid].signals) or item.polarity == "negative"
+        ]
+        prioritized.sort(key=lambda item: (-_day(item.date).toordinal(), item.id))
+        chosen = prioritized[:MAX_TERMS_ITEMS]
+        if len(chosen) < MAX_TERMS_ITEMS:
+            seen_ids = {item.id for item in chosen}
+            rest = [item for iid, item in own.items() if iid not in seen_ids]
+            rest.sort(key=lambda item: (-_day(item.date).toordinal(), item.id))
+            chosen.extend(rest[: MAX_TERMS_ITEMS - len(chosen)])
+    corpus: list[str] = []
+    for item in chosen:
+        for s in own_sentences(item.text, item.role):
+            corpus.append(s)
+            if len(corpus) >= MAX_TERMS_SENTENCES:
+                return corpus
+    return corpus
+
+
 def _negative_results(
     own: dict[str, LensItem], vec: _Vectors, terms: _Terms, today: date
 ) -> list[Reading]:
     """Emit `negative_result` readings from `own_work` items whose `understand`
     polarity is `negative`."""
+    neg_items = [
+        (iid, item)
+        for iid, item in own.items()
+        if item.polarity == "negative" and item.role != "publication"
+    ]
+    if len(neg_items) > MAX_NEGATIVE_ROWS:
+        neg_items.sort(key=lambda pair: (-_day(pair[1].date).toordinal(), pair[0]))
+        neg_items = neg_items[:MAX_NEGATIVE_ROWS]
     rows: list[tuple[Basis, str]] = []
-    for iid, item in own.items():
-        if item.polarity != "negative" or item.role == "publication":
-            continue
+    for iid, item in neg_items:
         for sent in _negative_candidates(item):
             rows.append((Basis(iid, sent, item.date, item.role), sent))
+            if len(rows) >= MAX_NEGATIVE_ROWS:
+                break
+        if len(rows) >= MAX_NEGATIVE_ROWS:
+            break
     if not rows:
         return []
     texts = [s for _, s in rows]
@@ -272,7 +328,7 @@ def _negative_results(
         items_in = {b.item for b in basis}
         members = [texts[i] for i in group]
         central = _central(members, vec)
-        weight = sum(recency(own[i].date, today, ACTIVE_HALF_LIFE_DAYS) for i in items_in)
+        weight = sum(_item_weight(own[i], "negative_result", today) for i in items_in)
         concepts = item_concepts((own[i] for i in items_in), limit=MAX_READING_CONCEPTS)
         out.append(
             Reading(
@@ -308,7 +364,7 @@ def _active_work_readings(
 ) -> list[Reading]:
     """Emit active `stage` and `trajectory` readings from recent structured
     `own_work` items (within `ACTIVE_WINDOW_DAYS`)."""
-    candidates: list[tuple[float, str, LensItem, str]] = []
+    candidates: list[tuple[float, str, LensItem, ItemSignals | None]] = []
     for iid, item in own.items():
         if item.role == "publication" or not item.date:
             continue
@@ -323,24 +379,28 @@ def _active_work_readings(
         )
         if not structured:
             continue
-        rep = _representative_sentence(item, got)
-        if not rep:
-            continue
         weight = recency(item.date, today, _half_life(item, "stage"))
-        candidates.append((weight, iid, item, rep))
+        candidates.append((weight, iid, item, got))
     candidates.sort(key=lambda row: (-row[0], row[1]))
     out: list[Reading] = []
     existing_keys = {r.text.casefold() for r in existing_trajectories}
     seen_stage: set[str] = set()
     stage_count = 0
     traj_count = 0
-    for weight, iid, item, rep in candidates:
+    for weight, iid, item, got in candidates:
+        need_stage = stage_count < MAX_ACTIVE_READINGS
+        need_traj = not existing_trajectories and traj_count < MAX_ACTIVE_READINGS
+        if not need_stage and not need_traj:
+            break
+        rep = _representative_sentence(item, got)
+        if not rep:
+            continue
         stage_label = _STAGE_BY_CLASS.get(item.artifact_class, "ongoing")
         rep_cut = cut(rep, READING_CHARS)
         rep_key = rep_cut.casefold()
         concepts = item_concepts((item,), limit=MAX_READING_CONCEPTS)
         basis = [Basis(iid, rep, item.date, item.role)]
-        if stage_count < MAX_ACTIVE_READINGS and rep_key not in seen_stage:
+        if need_stage and rep_key not in seen_stage:
             seen_stage.add(rep_key)
             out.append(
                 Reading(
@@ -354,11 +414,7 @@ def _active_work_readings(
                 )
             )
             stage_count += 1
-        if (
-            not existing_trajectories
-            and traj_count < MAX_ACTIVE_READINGS
-            and rep_key not in existing_keys
-        ):
+        if need_traj and rep_key not in existing_keys:
             existing_keys.add(rep_key)
             out.append(
                 Reading(
@@ -387,7 +443,7 @@ def combine(
     vec = _Vectors(embedder)
     pool, paper_methods = _pool_signals(own, signals)
     vec.prime([b.sentence for rows in pool.values() for b, _, _ in rows] + paper_methods)
-    terms = _Terms(s for item in own.values() for s in own_sentences(item.text, item.role))
+    terms = _Terms(_terms_corpus(own, signals))
     out: list[Reading] = []
     for kind, reading in (
         ("ask", "asks"),
@@ -401,13 +457,15 @@ def combine(
             basis = [rows[i][0] for i in group]
             items_in = {b.item for b in basis}
             members = [texts[i] for i in group]
+            published_overlap = False
             if reading == "tacit_skill":
                 if len(items_in) < TACIT_ITEMS:
                     continue
                 if all(own[i].origin == "coauthored" for i in items_in):
                     continue
-                if any(vec.cos(m, p) >= PUBLISHED for m in members for p in paper_methods):
-                    continue
+                published_overlap = any(
+                    vec.cos(m, p) >= PUBLISHED for m in members for p in paper_methods
+                )
             if reading == "offers" and all(
                 own[i].origin == "coauthored" and own[i].artifact_class == "synthesis_draft"
                 for i in items_in
@@ -418,7 +476,9 @@ def combine(
             cls = Counter(rows[i][1] for i in group).most_common(1)[0][0]
             if reading == "tacit_skill":
                 cls = "skill"
-            weight = sum(recency(own[i].date, today, _half_life(own[i], reading)) for i in items_in)
+            weight = sum(_item_weight(own[i], reading, today) for i in items_in)
+            if published_overlap:
+                weight *= PUBLISHED_TACIT_FACTOR
             central_sent = _central(members, vec)
             summary = next(
                 (rows[i][2] for i in group if texts[i] == central_sent and rows[i][2]), ""
@@ -431,6 +491,41 @@ def combine(
                     reading, cls, cut(summary or central_sent), basis, weight, concepts=concepts
                 )
             )
+    solved_rows = pool["solved"]
+    solved_texts = [b.sentence for b, _, _ in solved_rows]
+    for group in _groups(solved_texts, vec, SAME, terms):
+        basis = [solved_rows[i][0] for i in group]
+        items_in = {b.item for b in basis}
+        if all(own[i].origin == "coauthored" for i in items_in):
+            continue
+        if all(own[i].role == "publication" for i in items_in):
+            continue
+        members = [solved_texts[i] for i in group]
+        cls = Counter(solved_rows[i][1] for i in group).most_common(1)[0][0]
+        weight = sum(_item_weight(own[i], "offers", today) for i in items_in)
+        central_sent = _central(members, vec)
+        summary = next(
+            (
+                solved_rows[i][2]
+                for i in group
+                if solved_texts[i] == central_sent and solved_rows[i][2]
+            ),
+            "",
+        )
+        if not summary:
+            summary = next((solved_rows[i][2] for i in group if solved_rows[i][2]), "")
+        concepts = item_concepts((own[i] for i in items_in), limit=MAX_READING_CONCEPTS)
+        out.append(
+            Reading(
+                "offers",
+                cls,
+                cut(summary or central_sent),
+                basis,
+                weight,
+                {"source": "solved"},
+                concepts=concepts,
+            )
+        )
     out += _negative_results(own, vec, terms, today)
     trajectories = _trajectory(own, signals, today)
     out += trajectories
@@ -460,6 +555,39 @@ def _topic_words(phrase: str) -> set[str]:
     return {w for w in _tokens(phrase) if len(w) >= 4 and w not in _STOP and w not in _GENERIC}
 
 
+def _sample_trajectory_window(
+    own: dict[str, LensItem], signals: dict[str, ItemSignals], first: int, last: int
+) -> tuple[dict[str, str], list[str]]:
+    """Collect candidate topic names and bounded item IDs across `[first, last]`."""
+    by_quarter: dict[int, list[str]] = {}
+    names: dict[str, str] = {}
+    for iid, item in own.items():
+        q = _quarter(_day(item.date))
+        if first <= q <= last:
+            by_quarter.setdefault(q, []).append(iid)
+            for t in signals[iid].topics if iid in signals else []:
+                if _topic_words(t):
+                    names.setdefault(t.casefold(), t)
+    if not names:
+        return {}, []
+    total_window = sum(len(ids) for ids in by_quarter.values())
+    if total_window <= MAX_TRAJECTORY_ITEMS:
+        return names, [iid for q in sorted(by_quarter) for iid in by_quarter[q]]
+    per_q_cap = max(1, MAX_TRAJECTORY_ITEMS // max(1, len(by_quarter)))
+    sampled: list[str] = []
+    for q in sorted(by_quarter):
+        ids = sorted(
+            by_quarter[q],
+            key=lambda iid: (
+                0 if (iid in signals and signals[iid].topics) else 1,
+                -_day(own[iid].date).toordinal(),
+                iid,
+            ),
+        )
+        sampled.extend(ids[:per_q_cap])
+    return names, sampled
+
+
 def _trajectory(
     own: dict[str, LensItem], signals: dict[str, ItemSignals], today: date
 ) -> list[Reading]:
@@ -468,18 +596,15 @@ def _trajectory(
     topic is read across documents. A rising or falling topic is a reading."""
     last = _quarter(today) - 1  # the last full quarter
     first = last - QUARTERS + 1
+    names, sampled_ids = _sample_trajectory_window(own, signals, first, last)
+    if not names:
+        return []
     texts: dict[str, list[str]] = {}  # item -> own sentences in the window
     per_q: Counter[int] = Counter()
-    for iid, item in own.items():
-        q = _quarter(_day(item.date))
-        if first <= q <= last:
-            per_q[q] += 1
-            texts[iid] = own_sentences(item.text, item.role)
-    names: dict[str, str] = {}
-    for iid in texts:
-        for t in signals[iid].topics if iid in signals else []:
-            if _topic_words(t):
-                names.setdefault(t.casefold(), t)
+    for iid in sampled_ids:
+        item = own[iid]
+        per_q[_quarter(_day(item.date))] += 1
+        texts[iid] = own_sentences(item.text, item.role)
     found: list[tuple[str, dict[str, str]]] = []  # (phrase, item -> sentence)
     for key in names:
         hits = {}
@@ -526,29 +651,85 @@ def _trajectory(
     return out
 
 
-def draft(readings: Sequence[Reading], published: set[str] | None = None) -> tuple[list, list]:
-    """The beacon draft: (offers, wants), each at most `MAX_LINES` lines, by
-    weight. `published`: IDs of published items; a line with any other basis
-    item defaults to scope `inside`. Also includes active `problem` lines from
-    `negative_result`, `stage`, and active `trajectory` readings when distinct
-    from existing lines so symmetric complementarity pairs have valid backing
-    line IDs."""
+def _line_terms(ln: Line) -> set[str]:
+    words = {w for w in _tokens(ln.text) if len(w) >= 4 and w not in _STOP}
+    return words | _bigrams(ln.text)
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _line_newest_day(ln: Line) -> date | None:
+    days = [_day(b.date) for b in ln.basis if b.date]
+    valid = [d for d in days if d > date(1970, 1, 1)]
+    return max(valid) if valid else None
+
+
+def _mmr_select(pool: Sequence[Line], limit: int, *, already: Sequence[Line] = ()) -> list[Line]:
+    """Deterministic Maximal Marginal Relevance selection over `Line`s."""
+    if limit <= 0 or not pool:
+        return []
+    remaining = sorted(pool, key=lambda ln: (-ln.weight, ln.text))
+    max_w = max((ln.weight for ln in remaining), default=0.0) or 1.0
+    terms = {id(ln): _line_terms(ln) for ln in (*already, *remaining)}
+    selected: list[Line] = []
+    chosen_terms = [terms[id(ln)] for ln in already]
+    while remaining and len(selected) < limit:
+        best_idx = 0
+        best_key: tuple[float, float, str] | None = None
+        for idx, ln in enumerate(remaining):
+            rel = ln.weight / max_w
+            t = terms[id(ln)]
+            max_sim = max((_jaccard(t, ct) for ct in chosen_terms), default=0.0)
+            mmr = MMR_LAMBDA * rel - (1.0 - MMR_LAMBDA) * max_sim
+            key = (-mmr, -ln.weight, ln.text)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_idx = idx
+        pick = remaining.pop(best_idx)
+        selected.append(pick)
+        chosen_terms.append(terms[id(pick)])
+    return selected
+
+
+def draft(
+    readings: Sequence[Reading],
+    published: set[str] | None = None,
+    *,
+    today: date | None = None,
+) -> tuple[list[Line], list[Line]]:
+    """The beacon draft: (offers, wants), each at most `MAX_LINES` lines.
+    `published`: IDs of published items; a line with any other basis item
+    defaults to scope `inside`. `offers` reserves up to `ACTIVE_OFFER_SLOTS`
+    active/recent slots and `EVERGREEN_OFFER_SLOTS` evergreen/diverse slots
+    (backfilling unused slots up to `MAX_LINES`); `wants` selects active
+    blockers/asks with MMR deduplication across projects. Also includes active
+    `problem` lines from `negative_result`, `stage`, and active `trajectory`
+    readings when distinct from existing lines so symmetric complementarity
+    pairs have valid backing line IDs."""
     published = published or set()
     side_of = {"asks": "want", "stuck_on": "want", "offers": "offer", "tacit_skill": "offer"}
     lines: dict[str, list[Line]] = {"offer": [], "want": []}
     seen_text: set[str] = set()
-    for r in readings:
+    ranked_readings = sorted(readings, key=lambda r: (-r.weight, r.kind, r.text))
+    for r in ranked_readings:
         side = side_of.get(r.kind)
         if side is None:
             continue
         cls = "problem" if r.kind == "stuck_on" else r.cls
         scope = "both" if set(r.items) <= published else "inside"
         text = cut(r.text)
-        seen_text.add(text.casefold())
+        key = text.casefold()
+        if key in seen_text:
+            continue
+        seen_text.add(key)
         lines[side].append(
             Line(side, cls, match_types(side, cls), text, scope, r.weight, r.kind, r.basis)
         )
-    for r in readings:
+    for r in ranked_readings:
         if r.kind not in ("negative_result", "stage", "trajectory"):
             continue
         if r.kind == "trajectory" and r.value.get("direction") not in ("rising", "active"):
@@ -570,7 +751,32 @@ def draft(readings: Sequence[Reading], published: set[str] | None = None) -> tup
                 r.basis,
             )
         )
-    for side in lines:
-        lines[side].sort(key=lambda ln: (-ln.weight, ln.text))
-        del lines[side][MAX_LINES:]
-    return lines["offer"], lines["want"]
+
+    ref_day = today
+    if ref_day is None:
+        all_days = [
+            d for ln in (*lines["offer"], *lines["want"]) if (d := _line_newest_day(ln)) is not None
+        ]
+        ref_day = max(all_days) if all_days else None
+
+    active_offers: list[Line] = []
+    evergreen_offers: list[Line] = []
+    for ln in lines["offer"]:
+        newest = _line_newest_day(ln)
+        if ref_day is None or (
+            newest is not None and (ref_day - newest).days <= ACTIVE_WINDOW_DAYS
+        ):
+            active_offers.append(ln)
+        else:
+            evergreen_offers.append(ln)
+
+    picked_active = _mmr_select(active_offers, ACTIVE_OFFER_SLOTS)
+    picked_evergreen = _mmr_select(evergreen_offers, EVERGREEN_OFFER_SLOTS, already=picked_active)
+    offers = picked_active + picked_evergreen
+    if len(offers) < MAX_LINES:
+        chosen = {id(ln) for ln in offers}
+        rem_offers = [ln for ln in lines["offer"] if id(ln) not in chosen]
+        offers.extend(_mmr_select(rem_offers, MAX_LINES - len(offers), already=offers))
+
+    wants = _mmr_select(lines["want"], MAX_LINES)
+    return offers, wants

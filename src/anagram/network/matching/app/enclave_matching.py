@@ -732,18 +732,32 @@ class EnclaveMatching:
         doc: JsonObject | None = self._keys.load("settings")  # written by `set_settings`
         return doc
 
-    def set_settings(self, log_url: str, pins: JsonObject) -> JsonObject:
+    def set_settings(
+        self,
+        log_url: str,
+        pins: JsonObject,
+        *,
+        allow_remote_simulated: bool = True,
+    ) -> JsonObject:
         """The enclave log URL and the pins of the network (`pins.json`)."""
-        if self.settings() is not None:
-            st = self._load()
-            if st.get("enrolled") or st.get("on"):
-                raise ClientError(
-                    "Matching network settings cannot be changed while enrolled or active."
-                )
+        existing = self.settings()
+        st = self._load() if existing is not None else None
+        if st is not None and (st.get("enrolled") or st.get("on")):
+            raise ClientError(
+                "Matching network settings cannot be changed while enrolled or active."
+            )
         try:
             parsed_pins = Pins.from_json(pins)
         except (KeyError, TypeError, ValueError) as exc:
             raise ClientError("These are not valid network pins.") from exc
+        if (
+            parsed_pins.profile == "simulated"
+            and not allow_remote_simulated
+            and not is_loopback_host(urlsplit(self.device.http.base_url).hostname)
+        ):
+            raise ClientError(
+                "Simulated test networks are only allowed with a local community server."
+            )
         try:
             clean_url = validate_public_log_url(
                 str(log_url),
@@ -753,6 +767,11 @@ class EnclaveMatching:
         except ValueError as exc:
             raise ClientError(f"Invalid enclave log URL: {exc}") from exc
         doc = {"log_url": clean_url, "pins": parsed_pins.to_json()}
+        if st is not None and existing != doc:
+            st["approved"] = None
+            st["mode"] = "manual"
+            st["last_ambient_fp"] = None
+            self._save(st)
         self._keys.dump("settings", doc)
         self.close()
         return doc

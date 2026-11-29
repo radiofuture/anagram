@@ -215,11 +215,15 @@ Create the control-plane VM (`anagram-infra` tag) and copy
 `witness-3`). For a multi-institution consortium where partners host Witnesses 2
 and 3, see [consortium.md](consortium.md).
 
-Set ownership on `./keys` so the unprivileged container user (UID `10001`) can
-read each service's mounted key file:
+Set ownership and strict permissions on `./keys` so only the unprivileged
+container user (UID `10001`) can read each service's mounted key file, and
+create the dedicated `./public` directory that Caddy serves read-only:
 
 ```sh
 sudo chown -R 10001:10001 ./keys
+sudo chmod 700 ./keys ./keys/*
+sudo chmod 600 ./keys/*/key.json
+mkdir -p ./public
 ```
 
 Create `gcp-infra.env` next to `compose.gcp-infra.yaml`:
@@ -370,11 +374,13 @@ ephemeral build VM) than under QEMU emulation on ARM laptops.
 > `accept_release()`. Never weaken or bypass `NOTICE` in code.
 
 Keep `./keys/operator/key.json` strictly on your local operator workstation and
-forward the control plane's loopback ports over SSH:
+forward the control plane's internal log port (`INTERNAL_BIND_IP`, e.g.
+`10.128.0.2:8780`) and loopback witness ports (`127.0.0.1:8783`, `8784`) over
+SSH:
 
 ```sh
 gcloud compute ssh anagram-infra --zone="$ZONE" --project="$PROJECT_ID" -- \
-  -N -L 8780:127.0.0.1:8780 -L 8783:127.0.0.1:8783 -L 8784:127.0.0.1:8784
+  -N -L 8780:10.128.0.2:8780 -L 8783:127.0.0.1:8783 -L 8784:127.0.0.1:8784
 ```
 
 In another local terminal, export the model digests and log the release:
@@ -410,9 +416,13 @@ uv run anagram enclave release \
 > standby VMs share one Rule 1 measurement — do **not** add `HOSTNAME` to
 > `image-config.json`.
 
-Copy `./network/release.json` to the control-plane VM so Caddy serves it at
-`https://log.example.org/release.json` (the enclave still cryptographically
-verifies its signature against the baked `/app/pins.json` on startup).
+Copy `./network/release.json` into `./public/release.json` on the control-plane
+VM (`./public` is mounted read-only into Caddy at `/srv/network`, keeping
+`./network` and `./keys` completely outside Caddy's root, and allowing atomic
+upgrades via `mv release-v2.json ./public/release.json` without stale bind-mount
+inodes). Caddy then serves it at `https://log.example.org/release.json` (the
+enclave still cryptographically verifies its signature against the baked
+`/app/pins.json` on startup).
 
 After the 14-day notice period passes, authorise the first line (cosigned by
 independent witnesses 2 and 3):

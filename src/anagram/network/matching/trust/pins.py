@@ -30,7 +30,9 @@ from anagram.proofs.log.note import ALG_COSIGNATURE_V1, ALG_ED25519, NoteError, 
 SCHEMA = "anagram.enclave.network.v1"
 FINGERPRINT_TAG = "anagram/v1/enclave/network-pins"
 
-_NETWORK = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+_NETWORK = re.compile(r"\A[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?\Z")
+_DNS_LABEL = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+_DNS_TLD = re.compile(r"\A(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})\Z")
 _PINS_FIELDS = frozenset(
     {
         "dev_root",
@@ -62,6 +64,8 @@ def _check_note_name(value: object, label: str) -> str:
     if (
         not isinstance(value, str)
         or not value
+        or len(value) > 255
+        or not value.isascii()
         or _has_control_chars(value)
         or any(ch.isspace() for ch in value)
         or "+" in value
@@ -78,10 +82,15 @@ def _check_hex32(value: object, label: str) -> str:
 
 def is_loopback_host(host: str | None) -> bool:
     """True for localhost, *.localhost, or any loopback IP (including IPv4-mapped IPv6)."""
-    if not host:
+    if not host or not host.isascii():
         return False
     cleaned = host.rstrip(".").lower()
-    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+    if cleaned == "localhost" or (
+        cleaned.endswith(".localhost")
+        and len(cleaned) > len(".localhost")
+        and not cleaned.startswith(".")
+        and ".." not in cleaned
+    ):
         return True
     try:
         ip = ipaddress.ip_address(cleaned)
@@ -98,8 +107,10 @@ def _check_public_host(hostname: str, host: str, origin: str | None) -> None:
     except ValueError:
         labels = host.split(".")
         if (
-            len(labels) < 2
-            or any(not label for label in labels)
+            len(host) > 253
+            or len(labels) < 2
+            or not all(_DNS_LABEL.match(label) for label in labels)
+            or not _DNS_TLD.match(labels[-1])
             or host in _FORBIDDEN_PUBLIC_HOSTS
             or host.endswith((".localhost", ".internal", ".local"))
         ):
@@ -126,16 +137,11 @@ def _check_public_host(hostname: str, host: str, origin: str | None) -> None:
             )
 
 
-def validate_public_log_url(url: str, *, profile: str, origin: str | None = None) -> str:
-    """Validate a public enclave log base URL for node advertisement and app setup.
-
-    On non-`simulated` profiles (such as `gcp-cs`), requires `https://`, rejects
-    single-label/local/internal/metadata hosts and non-global IPs (including
-    IPv4-mapped IPv6 and CGNAT `100.64.0.0/10`), and enforces hostname parity
-    with `origin.split("/", 1)[0]` when `origin` is provided.
-    """
+def _parse_base_url(url: str) -> tuple[str, str, str]:
     if not isinstance(url, str):
         raise ValueError("log URL must be a string")
+    if not url.isascii():
+        raise ValueError("log URL must contain ASCII characters only")
     if _has_control_chars(url):
         raise ValueError("log URL must not contain control characters")
     cleaned = url.strip()
@@ -148,6 +154,8 @@ def validate_public_log_url(url: str, *, profile: str, origin: str | None = None
         raise ValueError("log URL must use http:// or https://")
     if not parsed.hostname:
         raise ValueError("log URL must include a hostname")
+    if parsed.netloc.endswith(":"):
+        raise ValueError("log URL must not end with an empty port colon")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("log URL must not include userinfo")
     if parsed.path not in ("", "/"):
@@ -158,16 +166,26 @@ def validate_public_log_url(url: str, *, profile: str, origin: str | None = None
         raise ValueError("log URL has an invalid port") from exc
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("log URL has an invalid port")
+    return cleaned, parsed.scheme, parsed.hostname
 
-    host = parsed.hostname.rstrip(".").lower()
+
+def validate_public_log_url(url: str, *, profile: str, origin: str | None = None) -> str:
+    """Validate a public enclave log base URL for node advertisement and app setup.
+
+    On non-`simulated` profiles (such as `gcp-cs`), requires `https://`, rejects
+    non-ASCII characters, single-label/local/internal/metadata/non-RFC1123 hosts
+    and non-global IPs (including IPv4-mapped IPv6 and CGNAT `100.64.0.0/10`),
+    and enforces hostname parity with `origin.split("/", 1)[0]` when `origin` is
+    provided.
+    """
+    cleaned, scheme, hostname = _parse_base_url(url)
+    host = hostname.rstrip(".").lower()
     if "%" in host:
         raise ValueError("log URL hostname must not include a zone identifier")
-
     if profile != "simulated":
-        if parsed.scheme != "https":
+        if scheme != "https":
             raise ValueError(f"log URL for profile {profile!r} must use https://")
-        _check_public_host(parsed.hostname, host, origin)
-
+        _check_public_host(hostname, host, origin)
     return cleaned.rstrip("/")
 
 
@@ -342,7 +360,7 @@ class Pins:
             raise ValueError("not the pins of a network: unexpected fields")
 
         network = doc["network"]
-        if not isinstance(network, str) or not _NETWORK.match(network):
+        if not isinstance(network, str) or not _NETWORK.match(network) or ".." in network:
             raise ValueError("invalid network ID")
         origin = _check_note_name(doc["origin"], "origin")
         return cls(

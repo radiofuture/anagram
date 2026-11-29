@@ -1273,8 +1273,9 @@ def test_l1_verify_release_file_checks_dev_root_and_roster_key(tmp_path: Path) -
 
 def test_l2_compose_caddyfile_and_dockerignore_hardening() -> None:
     compose = (REPO_ROOT / "deploy" / "compose.gcp-infra.yaml").read_text(encoding="utf-8")
-    assert "./network/release.json:/srv/network/release.json:ro" in compose
+    assert "./public:/srv/network:ro" in compose
     assert "./network:/srv/network:ro" not in compose
+    assert "./network/release.json:/srv/network/release.json:ro" not in compose
     assert "ANAGRAM_ENCLAVE_PUBLIC_LOG_URL: https://${ANAGRAM_LOG_DOMAIN}" in compose
     assert "ANAGRAM_ENCLAVE_PINS: /network/pins.json" in compose
     assert "--network-dir" in compose
@@ -1289,6 +1290,10 @@ def test_l2_compose_caddyfile_and_dockerignore_hardening() -> None:
     assert "./pins.json:/network/pins.json:ro" in witness_compose
     assert "./key.json:/key/key.json:ro" in witness_compose
     assert "witness-data:/data" in witness_compose
+    assert "read_only: true" in witness_compose
+    assert "no-new-privileges:true" in witness_compose
+    assert "ALL" in witness_compose
+    assert "tmpfs:" in witness_compose
 
     caddyfile = (REPO_ROOT / "deploy" / "Caddyfile.gcp-infra").read_text(encoding="utf-8")
     assert caddyfile.count("method GET HEAD") == 3
@@ -1304,7 +1309,7 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
     clock_box = [gcpkit.T0]
     _, _, op, _ = _make_gcp_log_and_operator(tmp_path, clock_box)
 
-    # Project ID (non-numeric) rejected; only numeric GCP project numbers allowed.
+    # Project ID (non-numeric), empty element, or >16 project numbers/zones rejected.
     with pytest.raises(ValueError, match="numeric GCP project numbers"):
         op.release_gcp(
             image_digest=IMAGE_DIGEST,
@@ -1313,6 +1318,50 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
             embed_digest=EMBED_DIGEST,
             judge_digest=JUDGE_DIGEST,
         )
+    with pytest.raises(ValueError, match="numeric GCP project numbers"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456", ""],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="numeric GCP project numbers"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=[str(1000 + i) for i in range(17)],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="zones"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456"],
+            zones=["us-central1-a", ""],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="zones"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456"],
+            zones=[f"us-central1-{chr(ord('a') + i)}" for i in range(17)],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    # Whitespace-padded and duplicated project_numbers / zones are cleaned and deduplicated.
+    cleaned_rel = op.release_gcp(
+        image_digest=IMAGE_DIGEST,
+        project_numbers=[" 200 ", "100", "100"],
+        zones=[" us-east1-b ", "us-central1-a", "us-central1-a"],
+        embed_digest=EMBED_DIGEST,
+        judge_digest=JUDGE_DIGEST,
+    )
+    assert cleaned_rel.release["profiles"][GCP_PROFILE]["cloud"] == {
+        "project_numbers": ["100", "200"],
+        "zones": ["us-central1-a", "us-east1-b"],
+    }
 
     # Unknown TDX TCB status rejected.
     with pytest.raises(ValueError, match="unknown Intel TDX tcb_status"):

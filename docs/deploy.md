@@ -226,9 +226,11 @@ You **can** see:
   and the fixed-size sealed messages that the node relays to the matching
   enclave of the network. You do not see the lines, the proposals, the
   answers, the cards, or who matched whom: matching runs only in the
-  enclave, and the app seals each request to the enclave key. (In this
-  build the enclave runs in the `simulated` profile: its operator can read
-  everything. See [enclave.md](enclave.md).)
+  enclave, and the app seals each request to the enclave key. On a production
+  `gcp-cs` network ([network-operator-gcp.md](network-operator-gcp.md)), the
+  enclave runs inside hardware-attested Intel TDX Confidential Space VMs; only
+  local development and demo setups use the `simulated` test profile
+  ([enclave.md](enclave.md)), where the operator can read plaintext.
 - Email addresses of people who sign in with email.
 
 You **cannot**:

@@ -14,7 +14,7 @@
 # Expected layout on the control-plane VM (see docs/network-operator-gcp.md):
 #   ./gcp-infra.env          environment variables (domains, enclave internal URLs)
 #   ./network/pins.json      public pins generated with --profile gcp-cs
-#   ./network/release.json   logged gcp-cs release (served read-only if desired)
+#   ./public/release.json    logged gcp-cs release (dedicated dir mounted read-only into Caddy)
 #   ./keys/<service>/key.json  per-service keys (chmod 700, mounted read-only per service)
 
 x-service: &service
@@ -214,7 +214,7 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile.gcp-infra:/etc/caddy/Caddyfile:ro
-      - ./network/release.json:/srv/network/release.json:ro
+      - ./public:/srv/network:ro
       - caddy-data:/data
       - caddy-config:/config
 

@@ -99,10 +99,35 @@ def test_pins_from_json_rejects_malformed_and_weak_inputs(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match="unexpected fields"):
         Pins.from_json(missing)
 
-    # Bad network IDs.
-    for bad_net in ("", "-bad", "UPPER.org", "has space", "a" * 64, "bad/slash"):
+    # Bad network IDs (including L-1 trailing newline, consecutive dots, trailing punctuation).
+    for bad_net in (
+        "",
+        "-bad",
+        "bad-",
+        "bad.",
+        "a..b",
+        "net.example.org\n",
+        "UPPER.org",
+        "has space",
+        "a" * 64,
+        "bad/slash",
+    ):
         with pytest.raises(ValueError, match="network ID"):
             Pins.from_json({**good, "network": bad_net})
+
+    # H-1: non-ASCII (homograph / bidi) and >255-char note names rejected for origin & witnesses.
+    for bad_origin in (
+        "l\u043eg.example.org/enclave",
+        "log.example.org\u202e/enclave",
+        "a" * 256,
+    ):
+        with pytest.raises(ValueError, match="origin"):
+            Pins.from_json({**good, "origin": bad_origin})
+    for bad_wname in ("witness-\u0430.example.org", "w" * 256):
+        bad_wn_doc = copy.deepcopy(good)
+        bad_wn_doc["witnesses"][0]["name"] = bad_wname
+        with pytest.raises(ValueError, match="witness name"):
+            Pins.from_json(bad_wn_doc)
 
     # Bad HEX32 fields.
     for field in ("roster_key", "release_key"):
@@ -204,6 +229,14 @@ def test_validate_public_log_url_allows_valid_public_https() -> None:
         )
         == "https://log.example.org:8443"
     )
+    assert (
+        validate_public_log_url(
+            "https://xn--bcher-kva.example",
+            profile="gcp-cs",
+            origin="xn--bcher-kva.example/enclave",
+        )
+        == "https://xn--bcher-kva.example"
+    )
     assert validate_public_log_url("http://127.0.0.1:8780/", profile="simulated") == (
         "http://127.0.0.1:8780"
     )
@@ -222,6 +255,15 @@ def test_validate_public_log_url_allows_valid_public_https() -> None:
         "https://log.local",
         "https://metadata.google.internal",
         "https://127.0.0.1",
+        "https://127.1",
+        "https://0x7f.0.0.1",
+        "https://0177.0.0.1",
+        "https://169.254.43518",
+        "https://10.1",
+        "https://127.0.0\uff0e1",
+        "https://l\u043eg.example.org",
+        "https://log.example.org\u202e",
+        "https://log.example.org:",
         "https://10.128.0.2:8780",
         "https://172.16.0.1",
         "https://192.168.1.1",
@@ -255,6 +297,10 @@ def test_is_loopback_host_handles_ipv4_mapped_ipv6() -> None:
     assert is_loopback_host("127.0.0.1")
     assert is_loopback_host("::1")
     assert is_loopback_host("::ffff:127.0.0.1")
+    assert not is_loopback_host(".localhost")
+    assert not is_loopback_host("..localhost")
+    assert not is_loopback_host("a..localhost")
+    assert not is_loopback_host("l\u043ecalhost")
     assert not is_loopback_host("node.example.org")
     assert not is_loopback_host("localhost.example.org")
     assert not is_loopback_host("::ffff:10.0.0.1")
@@ -519,12 +565,69 @@ def test_set_settings_validates_url_canonicalizes_closes_clients_and_blocks_over
     assert saved["pins"] == gcp_net.pins().to_json()
     assert cached.is_closed
 
+    # M-1: replacing pre-enrollment settings with a different network clears approval/ambient state.
+    gcp_net_b = init_network(tmp_path / "gcp_b", "net-b.example.org", "log-b.example.org/enclave")
+    st_pre = em._load()  # noqa: SLF001
+    st_pre["approved"] = {"ambient": True, "statement_hash": "ab" * 32}
+    st_pre["mode"] = "ambient"
+    st_pre["last_ambient_fp"] = "cd" * 32
+    em._save(st_pre)  # noqa: SLF001
+    # Re-saving identical settings preserves pre-enrollment approval.
+    em.set_settings("https://log.example.org", pins_doc)
+    assert em._load()["approved"] is not None  # noqa: SLF001
+    # Switching to a different network clears approved, mode, and last_ambient_fp.
+    em.set_settings("https://log-b.example.org", gcp_net_b.pins().to_json())
+    st_after = em._load()  # noqa: SLF001
+    assert st_after["approved"] is None
+    assert st_after["mode"] == "manual"
+    assert st_after["last_ambient_fp"] is None
+
+    # M-1: remote simulated pins refused when allow_remote_simulated=False.
+    sim_net = init_network(
+        tmp_path / "sim", "net.sim.localhost", "log.sim.localhost/enclave", profile="simulated"
+    )
+    with pytest.raises(ClientError, match="local community server"):
+        em.set_settings(
+            "http://127.0.0.1:8780",
+            sim_net.pins().to_json(),
+            allow_remote_simulated=False,
+        )
+
     # Once enrolled or on, set_settings refuses overwriting existing settings.
     st = em._load()  # noqa: SLF001
     st["enrolled"] = True
     em._save(st)  # noqa: SLF001
     with pytest.raises(ClientError, match="cannot be changed"):
         em.set_settings("https://log.example.org", pins_doc)
+
+
+def test_ui_setup_blocks_simulated_pins_on_remote_node(tmp_path: Path) -> None:
+    """M-1: real UI (transport=None) refuses simulated pins on a non-loopback node."""
+    sim_net = init_network(
+        tmp_path / "sim", "net.sim.localhost", "log.sim.localhost/enclave", profile="simulated"
+    )
+    node = make_net(tmp_path / "node")
+    home = tmp_path / "alice"
+    node.join(home, "fake-alice", "Alice")
+
+    from test_ui_models_api import RecordingBus
+
+    port = 41999
+    token = "remote-sim-test-token"  # noqa: S105 - test token
+    base = f"http://127.0.0.1:{port}"
+    # transport=None simulates a real production desktop UI against remote node https://node.test
+    svc = UIService(home, clock=node.clock)
+    app = create_ui_app(svc, port=port, token=token, bus=RecordingBus())
+    tc = TestClient(app, base_url=base)
+    assert tc.get(f"/open/{token}", follow_redirects=False).status_code == 303
+
+    r = tc.put(
+        "/api/enclave/setup",
+        json={"log_url": "http://127.0.0.1:8780", "pins": sim_net.pins().to_json()},
+        headers={"Origin": base},
+    )
+    assert r.status_code == 400
+    assert "local community server" in r.json()["error"]
 
 
 # ---- 5. UI /api/enclave/discover route ---------------------------------------

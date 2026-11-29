@@ -62,8 +62,10 @@ over a private authenticated tunnel:
 During network initialization ([network-operator-gcp.md](network-operator-gcp.md#a4-network-key-ceremony)):
 
 - Each partner receives **only** its own `key.json` (or generates its Ed25519
-  cosign + entry keys locally and contributes the public `cosign` vkey and
-  `entry_key` hex to `pins.json`) plus the public `pins.json`.
+  cosign + entry keys locally in the `anagram.enclave.network-keys.v1` JSON
+  format with keys `"witness-N-cosign"` and `"witness-N-entry"` and contributes
+  its public `cosign` vkey and `entry_key` hex under a witness name starting
+  with `witness-N.` in `pins.json`) plus the public `pins.json`.
 - If the lead operator initialized the bundle, securely deliver
   `keys/witness-2/key.json` to Partner B and `keys/witness-3/key.json` to
   Partner C, then permanently delete those two key files from the lead

@@ -31,8 +31,16 @@ from anagram.network.groups.node.labdirectory import LabDirectory
 from anagram.network.groups.node.labs import LabService, lab_policy_from_env
 from anagram.network.groups.node.routes import lab_router
 from anagram.network.matching.app.enclave_matching import EnclaveMatching, typed_draft
+from anagram.network.matching.enclave.real_engines import fingerprint_model_path
 from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
-from anagram.network.matching.hosting.enclave import EnclaveHost, enclave_app
+from anagram.network.matching.hosting.enclave import EnclaveHost, EphemeralSeal, enclave_app
+from anagram.network.matching.hosting.gce_config import (
+    load_gce_runtime_config,
+    parse_image_config,
+    parse_strict_json,
+    verify_release_file,
+)
+from anagram.network.matching.hosting.gcs import open_snapshot_stores
 from anagram.network.matching.hosting.log import HttpCosigner, LogService, log_app
 from anagram.network.matching.hosting.roster import RosterService, RosterStore, roster_app
 from anagram.network.matching.hosting.runtime import Ticker
@@ -50,6 +58,8 @@ from anagram.network.matching.node.enclave_node import (
     node_record,
 )
 from anagram.network.matching.node.enclave_relay import enclave_router
+from anagram.network.matching.trust.pins import Pins
+from anagram.network.matching.trust.profiles.gcp import GcpConfidentialSpacePlatform
 from anagram.network.matching.trust.translog import EntryWitness, LogStore, TransparencyLog
 from anagram.network.sharing.app.grants import COMMUNITY, Grants, ThirdPartyWarning
 from anagram.network.sharing.app.invites import ReaderInvites
@@ -64,27 +74,36 @@ from anagram.network.sharing.node.routes import vault_router
 from anagram.network.sharing.node.vault import NodeVault
 
 __all__ = [
-    # Enclave services (simulated profile): the processes of `anagram enclave|log|witness|roster`
+    # Enclave services: the processes of `anagram enclave|log|witness|roster`
     "DevNet",
     "EnclaveHost",
     "EntryWitness",
+    "EphemeralSeal",
+    "GcpConfidentialSpacePlatform",
     "HttpCosigner",
     "HttpFeed",
     "HttpLog",
     "LogService",
     "LogStore",
     "Operator",
+    "Pins",
     "ReleaseFile",
     "RosterService",
     "RosterStore",
     "Ticker",
     "TransparencyLog",
     "enclave_app",
+    "fingerprint_model_path",
     "init_devnet",
+    "load_gce_runtime_config",
     "log_app",
+    "open_snapshot_stores",
+    "parse_image_config",
+    "parse_strict_json",
     "roster_app",
     "serve_service",
     "setup_service_logging",
+    "verify_release_file",
     "witness_app",
     "witness_name",
     # Formats

@@ -48,6 +48,7 @@ secret and the public URL can also change through the environment at each start.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -215,11 +216,36 @@ def create_from_settings(nh: NodeHome, s: DeploySettings) -> None:
     )
 
 
-def check_existing(nh: NodeHome) -> None:
+def check_enclave_policy(
+    orcid_mode: str,
+    enclave: Mapping[str, object] | None,
+    *,
+    allow_dev_simulated: bool = False,
+) -> None:
+    """Refuse the `simulated` enclave profile on a non-dev node unless an
+    explicit non-production override is set."""
+    if (
+        enclave
+        and enclave.get("enabled")
+        and enclave.get("profile") == "simulated"
+        and orcid_mode != "fake"
+        and not allow_dev_simulated
+    ):
+        raise SetupError(
+            "simulated enclave profile is refused for a non-dev node (no privacy); "
+            "use a hardware TEE profile (such as gcp-cs) or set "
+            "ANAGRAM_DEV_ALLOW_SIMULATED_ENCLAVE=1 for non-production staging"
+        )
+
+
+def check_existing(nh: NodeHome, env: Mapping[str, str] | None = None) -> None:
     """Checks at each start of an existing node."""
     cfg = nh.config()
     check_dev_guard(cfg["public_url"], cfg["orcid"]["mode"] == "fake")
     check_anchor_policy(cfg["orcid"]["mode"], cfg["anchors"])
+    source = os.environ if env is None else env
+    allow_sim = (source.get("ANAGRAM_DEV_ALLOW_SIMULATED_ENCLAVE") or "").lower() in TRUE
+    check_enclave_policy(cfg["orcid"]["mode"], cfg.get("enclave"), allow_dev_simulated=allow_sim)
 
 
 def enclave_from_env(env: Mapping[str, str]) -> dict | None:
@@ -232,11 +258,14 @@ def enclave_from_env(env: Mapping[str, str]) -> dict | None:
         pins = json.loads(Path(pins_path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SetupError(f"ANAGRAM_ENCLAVE_PINS: cannot read the pins ({exc})") from None
+    profile = pins.get("profile") if isinstance(pins, dict) else None
+    if not isinstance(profile, str) or not profile:
+        raise SetupError("ANAGRAM_ENCLAVE_PINS: pins file is missing 'profile'")
     return {
         "enabled": True,
         "log_url": (env.get("ANAGRAM_ENCLAVE_LOG_URL") or "").strip(),
         "pins": pins,
-        "profile": "simulated",
+        "profile": profile,
         "record": {
             "admin": (env.get("ANAGRAM_ENCLAVE_ADMIN") or "").strip(),
             "affiliation": (env.get("ANAGRAM_ENCLAVE_AFFILIATION") or "").strip(),
@@ -256,10 +285,12 @@ def enclave_line(nh: NodeHome) -> str:
     cfg = nh.enclave_config()
     if not cfg["enabled"]:
         return "Matching enclave: off."
-    return (
-        f"Matching enclave: on ({cfg['profile']} profile: DEVELOPMENT ONLY, no privacy);"
-        f" node ID {nh.node_record()['id']}"
-    )
+    profile = cfg["profile"]
+    if profile == "simulated":
+        detail = "simulated profile: DEVELOPMENT ONLY, no privacy"
+    else:
+        detail = f"{profile} profile"
+    return f"Matching enclave: on ({detail}); node ID {nh.node_record()['id']}"
 
 
 def prepare(
@@ -274,9 +305,11 @@ def prepare(
         s = settings_from_env(env)
         create_from_settings(nh, s)
         created = nh.admission(nh.identity(nh.service())).create_invite(None, 30, organizer=True)
-    check_existing(nh)
+    check_existing(nh, env)
     enclave = enclave_from_env(env)
     if enclave is not None:
+        allow_sim = (env.get("ANAGRAM_DEV_ALLOW_SIMULATED_ENCLAVE") or "").lower() in TRUE
+        check_enclave_policy(nh.config()["orcid"]["mode"], enclave, allow_dev_simulated=allow_sim)
         nh.set_enclave(enclave)
     cfg = nh.config()
     if cfg["orcid"]["mode"] == "fake":

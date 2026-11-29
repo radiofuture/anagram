@@ -38,8 +38,11 @@ from anagram.core.canonical import canonical_json
 from anagram.core.crypto.signing import SigningKey
 from anagram.core.files import atomic_write
 from anagram.network.matching.trust.pins import Pins, WitnessPin
+from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
 from anagram.network.matching.trust.profiles.simulated import PROFILE
 from anagram.proofs.log.note import ALG_COSIGNATURE_V1, NoteSigner
+
+INIT_PROFILES = (PROFILE, GCP_PROFILE)
 
 WITNESSES = (  # (number, independent, reads entries)
     (1, False, True),
@@ -110,15 +113,28 @@ class DevNet:
 
 
 def init_devnet(
-    directory: str | Path, network: str, origin: str, keys: str | Path | None = None
+    directory: str | Path,
+    network: str,
+    origin: str,
+    keys: str | Path | None = None,
+    *,
+    profile: str = PROFILE,
 ) -> DevNet:
     """Make the key files of the services and `devnet.json`. Refuse a
-    directory that has a network."""
+    directory that has a network.
+
+    For `profile="gcp-cs"`, `dev_root` is omitted (`None`) and no `enclave`
+    (`dev-root`) key file is created.
+    """
+    if profile not in INIT_PROFILES:
+        raise ValueError(f"unsupported profile {profile!r}; expected one of {INIT_PROFILES}")
     net = DevNet(Path(directory), keys=Path(keys) if keys is not None else None)
     if net.pins_path.exists():
         raise FileExistsError(f"a development network exists in {net.dir}")
     net.dir.mkdir(parents=True, exist_ok=True)
     for service, names in SERVICE_KEYS.items():
+        if profile != PROFILE and service == "enclave":
+            continue
         folder = net.keys_dir / service
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         doc = {
@@ -135,8 +151,9 @@ def init_devnet(
         witnesses.append(
             WitnessPin(name, verifier.vkey(), entry.public_bytes().hex(), independent, reads)
         )
+    dev_root = net.key("dev-root").public_bytes().hex() if profile == PROFILE else None
     pins = Pins(
-        profile=PROFILE,
+        profile=profile,
         network=network,
         roster_key=net.key("roster").public_bytes().hex(),
         origin=origin,
@@ -146,7 +163,7 @@ def init_devnet(
         rebuilders=tuple(
             sorted(net.key(k).public_bytes().hex() for k in ("rebuild-ci", "rebuild-ext"))
         ),
-        dev_root=net.key("dev-root").public_bytes().hex(),
+        dev_root=dev_root,
     )
     text = json.dumps(pins.to_json(), indent=2, sort_keys=True) + "\n"
     atomic_write(net.pins_path, text.encode(), mode=0o644)  # public: the pins

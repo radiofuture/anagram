@@ -21,8 +21,9 @@ not the quality of matches.
 from __future__ import annotations
 
 import json
+import re
 import secrets
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,10 +32,15 @@ import httpx
 from anagram.core.canonical import JsonObject
 from anagram.core.files import atomic_write
 from anagram.network.formats.strict import Refused
+from anagram.network.matching.enclave.real_engines import (
+    DEFAULT_EMBED_MODEL,
+    judge_descriptor_name,
+)
 from anagram.network.matching.enclave.simulated_engines import model_descriptors
 from anagram.network.matching.hosting.clients import HttpLog
 from anagram.network.matching.hosting.tools.devnet import DevNet
 from anagram.network.matching.trust import descriptor as dsc
+from anagram.network.matching.trust.attestation import NEVER_PASSES
 from anagram.network.matching.trust.devtrust import (
     ReleasePlan,
     line_entry,
@@ -42,7 +48,8 @@ from anagram.network.matching.trust.devtrust import (
     release_entry,
     writer_entry,
 )
-from anagram.network.matching.trust.release import NOTICE
+from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
+from anagram.network.matching.trust.release import NOTICE, version_key
 from anagram.network.matching.trust.translog import check_failover
 
 HOUR = 3_600
@@ -50,6 +57,47 @@ REFERENCE = {"gpu": False, "image_digest": "sha256:" + "1" * 64}
 TCB_FLOOR = {"svn": 3}
 STATEMENT = "Anagram matches you inside a sealed service; names go out only after two yes answers."
 RELEASE_SCHEMA = "anagram.enclave.devnet_release.v1"
+
+DEFAULT_GCP_HWMODEL = "GCP_INTEL_TDX"
+DEFAULT_GCP_SWNAME = "CONFIDENTIAL_SPACE"
+DEFAULT_GCP_RESTART_POLICY = "Never"
+DEFAULT_GCP_SWVERSION = 251100
+DEFAULT_GCP_TCB_EVAL_NUMBER = 19
+DEFAULT_GCP_TCB_STATUS = ("UpToDate", "SWHardeningNeeded")
+DEFAULT_GCP_GPU_DRIVER = "550.90.07"
+DEFAULT_GCP_GPU_VBIOS = "96.00.89.00.01"
+DEFAULT_GCP_JUDGE_MODEL = "Qwen2.5-3B-Instruct-Q4_K_M"
+DEFAULT_GCP_ACCEPTED_SCHEMAS = ("anagram.known.v1", "anagram.pack.v1", "anagram.pack.v2")
+DEFAULT_GCP_CONTAINER_ARGS = (
+    "anagram",
+    "enclave",
+    "serve",
+    "--profile",
+    "gcp-cs",
+    "--config-from-gce-metadata",
+    "--pins",
+    "/app/pins.json",
+    "--host",
+    "0.0.0.0",  # noqa: S104 - container entrypoint inside Confidential Space VM
+    "--port",
+    "8790",
+)
+
+_IMAGE_DIGEST_RE = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_PROJECT_NUMBER_RE = re.compile(r"\A[0-9]{1,20}\Z")
+_DECIMAL_VERSION_RE = re.compile(r"\A[0-9]{1,8}(\.[0-9]{1,8}){0,7}\Z")
+_HEX_VERSION_RE = re.compile(r"\A[0-9A-Fa-f]{1,8}(\.[0-9A-Fa-f]{1,8}){0,7}\Z")
+VALID_TDX_TCB_STATUSES = frozenset(
+    {
+        "UpToDate",
+        "SWHardeningNeeded",
+        "ConfigurationNeeded",
+        "ConfigurationAndSWHardeningNeeded",
+        "OutOfDate",
+        "OutOfDateConfigurationNeeded",
+    }
+)
 
 
 def simulated_descriptors(
@@ -89,6 +137,158 @@ def simulated_descriptors(
         },
     ]
     return [{**d, "schema": dsc.SCHEMA} for d in docs] + model_descriptors()
+
+
+def gcp_descriptors(
+    network: str,
+    roster_key: str,
+    *,
+    embed_digest: str,
+    judge_digest: str,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    judge_model: str = DEFAULT_GCP_JUDGE_MODEL,
+    answer_day: int = 2,
+    min_people: int = 2,
+    min_nodes: int = 1,
+    statement: str = STATEMENT,
+    accepted_schemas: Sequence[str] | None = None,
+) -> list[JsonObject]:
+    """The descriptor set of a `gcp-cs` release (spec/enclave-trust.md 3.6):
+    matching rules (including `anagram.pack.v2`), vocabulary, and real embedder
+    + LLM judge model descriptors using `judge_descriptor_name(judge_model)`."""
+    schemas = (
+        sorted(set(accepted_schemas))
+        if accepted_schemas is not None
+        else list(DEFAULT_GCP_ACCEPTED_SCHEMAS)
+    )
+    if not _IMAGE_DIGEST_RE.match(embed_digest):
+        raise ValueError("embed_digest must be 'sha256:<64 lowercase hex chars>'")
+    if not _IMAGE_DIGEST_RE.match(judge_digest):
+        raise ValueError("judge_digest must be 'sha256:<64 lowercase hex chars>'")
+    judge_name = judge_descriptor_name(judge_model)
+    docs: list[JsonObject] = [
+        {
+            "body": {
+                "accepted_schemas": schemas,
+                "anonymity_min_nodes": min_nodes,
+                "anonymity_min_people": min_people,
+                "answer_day": answer_day,
+                "card_option": "a",
+                "consent_statement": statement,
+                "network": network,
+                "roster_key": roster_key,
+                "weekly_cap_max": 3,
+            },
+            "kind": "matching",
+            "schema": dsc.SCHEMA,
+        },
+        {
+            "body": {"concepts": 1_000, "id": "anagram-vocab-v1", "sha256": "0" * 64},
+            "kind": "vocabulary",
+            "schema": dsc.SCHEMA,
+        },
+        {
+            "body": {"digest": embed_digest, "name": embed_model, "role": "embed"},
+            "kind": "model",
+            "schema": dsc.SCHEMA,
+        },
+        {
+            "body": {"digest": judge_digest, "name": judge_name, "role": "judge"},
+            "kind": "model",
+            "schema": dsc.SCHEMA,
+        },
+    ]
+    return [dsc.check_descriptor(d) for d in docs]
+
+
+def _check_gcp_hwmodel(hwmodel: str) -> str:
+    if hwmodel != DEFAULT_GCP_HWMODEL:
+        raise ValueError(
+            f"unsupported gcp-cs hwmodel {hwmodel!r}: only {DEFAULT_GCP_HWMODEL!r} is "
+            "supported (GCP_AMD_SEV and GCP_AMD_SEV_ES lack memory integrity and the Intel TDX "
+            "tcb_evaluation_data_number/tcb_status claims required by spec/enclave-trust.md 4.5)"
+        )
+    return hwmodel
+
+
+def _build_gcp_tcb_floor(
+    *,
+    swversion: int,
+    tcb_eval_number: int,
+    tcb_status: Sequence[str],
+    gpu: bool,
+    gpu_driver: str | None,
+    gpu_vbios: str | None,
+) -> JsonObject:
+    if type(swversion) is not int or swversion <= 0:
+        raise ValueError("swversion must be a positive integer (e.g. 251100)")
+    if type(tcb_eval_number) is not int or not 0 <= tcb_eval_number < 2**32:
+        raise ValueError("tcb_eval_number must be a non-negative 32-bit integer")
+    statuses = sorted({s.strip() for s in tcb_status if isinstance(s, str) and s.strip()})
+    if not statuses:
+        raise ValueError("tcb_status must include at least one allowed Intel TDX TCB status")
+    for status in statuses:
+        if status in NEVER_PASSES:
+            raise ValueError(f"tcb_status must not allow {status!r}")
+        if status not in VALID_TDX_TCB_STATUSES:
+            raise ValueError(
+                f"unknown Intel TDX tcb_status {status!r}; expected one of "
+                f"{sorted(VALID_TDX_TCB_STATUSES)}"
+            )
+    floor: JsonObject = {
+        "swversion": swversion,
+        "tcb_evaluation_data_number": tcb_eval_number,
+        "tcb_status": statuses,
+    }
+    if gpu:
+        driver = (gpu_driver or DEFAULT_GCP_GPU_DRIVER).strip()
+        vbios = (gpu_vbios or DEFAULT_GCP_GPU_VBIOS).strip()
+        if not _DECIMAL_VERSION_RE.match(driver):
+            raise ValueError(f"invalid gpu_driver version {driver!r}")
+        if not _HEX_VERSION_RE.match(vbios):
+            raise ValueError(f"invalid gpu_vbios version {vbios!r}")
+        version_key(driver, 10)
+        version_key(vbios, 16)
+        floor["gpu_driver"] = driver
+        floor["gpu_vbios"] = vbios
+    elif gpu_driver is not None or gpu_vbios is not None:
+        raise ValueError("gpu_driver and gpu_vbios may only be set when gpu=True")
+    return floor
+
+
+def _build_gcp_reference(
+    *,
+    image_digest: str,
+    container_args: Sequence[str],
+    container_env: Mapping[str, str] | None,
+    hwmodel: str,
+    gpu: bool,
+    swname: str,
+    restart_policy: str,
+) -> JsonObject:
+    if not _IMAGE_DIGEST_RE.match(image_digest):
+        raise ValueError("image_digest must be 'sha256:<64 lowercase hex chars>'")
+    args_list = list(container_args)
+    if not args_list or not all(isinstance(a, str) for a in args_list):
+        raise ValueError("container_args must be a non-empty list of strings")
+    env_map: dict[str, str] = {}
+    for k, v in (container_env or {}).items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise ValueError("container_env keys and values must be strings")
+        env_map[k] = v
+    if not isinstance(swname, str) or not swname.strip():
+        raise ValueError("swname must be a non-empty string")
+    if not isinstance(restart_policy, str) or not restart_policy.strip():
+        raise ValueError("restart_policy must be a non-empty string")
+    return {
+        "args": args_list,
+        "env": env_map,
+        "gpu": bool(gpu),
+        "hwmodel": _check_gcp_hwmodel(hwmodel),
+        "image_digest": image_digest,
+        "restart_policy": restart_policy,
+        "swname": swname,
+    }
 
 
 def model_weights(descriptors: list[JsonObject]) -> list[JsonObject]:
@@ -149,6 +349,102 @@ class Operator:
         not_before = self.clock() + NOTICE + HOUR
         plan = ReleasePlan(
             hashes, REFERENCE, TCB_FLOOR, not_before, weights=model_weights(descriptors)
+        )
+        rel = release_entry(self.net.key("release"), plan)
+        self.log.append(rel)
+        rebuilders = (self.net.key("rebuild-ci"), self.net.key("rebuild-ext"))
+        for entry in rebuild_entries(rel, rebuilders):
+            self.log.append(entry)
+        return ReleaseFile(rel, descriptors, secrets.token_hex(16))
+
+    def release_gcp(
+        self,
+        *,
+        image_digest: str,
+        project_numbers: Sequence[str],
+        zones: Sequence[str],
+        embed_digest: str,
+        judge_digest: str,
+        embed_model: str = DEFAULT_EMBED_MODEL,
+        judge_model: str = DEFAULT_GCP_JUDGE_MODEL,
+        container_args: Sequence[str] = DEFAULT_GCP_CONTAINER_ARGS,
+        container_env: Mapping[str, str] | None = None,
+        hwmodel: str = DEFAULT_GCP_HWMODEL,
+        gpu: bool = False,
+        swname: str = DEFAULT_GCP_SWNAME,
+        restart_policy: str = DEFAULT_GCP_RESTART_POLICY,
+        swversion: int = DEFAULT_GCP_SWVERSION,
+        tcb_eval_number: int = DEFAULT_GCP_TCB_EVAL_NUMBER,
+        tcb_status: Sequence[str] = DEFAULT_GCP_TCB_STATUS,
+        gpu_driver: str | None = None,
+        gpu_vbios: str | None = None,
+        answer_day: int = 2,
+        min_people: int = 2,
+        min_nodes: int = 1,
+        commit: str = "0" * 40,
+        not_before: int | None = None,
+        successor_of: str | None = None,
+        max_instances: int = 2,
+    ) -> ReleaseFile:
+        """Log a spec-compliant `gcp-cs` (Intel TDX) release and both rebuild
+        records. Returns a new `ReleaseFile` with a fresh line ID."""
+        pins = self.net.pins()
+        if pins.profile != GCP_PROFILE:
+            raise ValueError(f"network pins profile is {pins.profile!r}, expected {GCP_PROFILE!r}")
+        if not _COMMIT_RE.match(commit):
+            raise ValueError("commit must be a 40-character lowercase hex git SHA")
+        cleaned_projects = [p.strip() for p in project_numbers if isinstance(p, str) and p.strip()]
+        if not cleaned_projects or any(not _PROJECT_NUMBER_RE.match(p) for p in cleaned_projects):
+            raise ValueError(
+                "project_numbers must be 1 to 16 numeric GCP project numbers (digits only, "
+                "not project IDs)"
+            )
+        reference = _build_gcp_reference(
+            image_digest=image_digest,
+            container_args=container_args,
+            container_env=container_env,
+            hwmodel=hwmodel,
+            gpu=gpu,
+            swname=swname,
+            restart_policy=restart_policy,
+        )
+        tcb_floor = _build_gcp_tcb_floor(
+            swversion=swversion,
+            tcb_eval_number=tcb_eval_number,
+            tcb_status=tcb_status,
+            gpu=gpu,
+            gpu_driver=gpu_driver,
+            gpu_vbios=gpu_vbios,
+        )
+        descriptors = gcp_descriptors(
+            pins.network,
+            pins.roster_key,
+            embed_digest=embed_digest,
+            judge_digest=judge_digest,
+            embed_model=embed_model,
+            judge_model=judge_model,
+            answer_day=answer_day,
+            min_people=min_people,
+            min_nodes=min_nodes,
+        )
+        hashes = sorted(dsc.descriptor_hash(d).hex() for d in descriptors)
+        nb = not_before if not_before is not None else self.clock() + NOTICE + HOUR
+        cloud: JsonObject = {
+            "project_numbers": list(project_numbers),
+            "zones": list(zones),
+        }
+        plan = ReleasePlan(
+            descriptor_hashes=hashes,
+            reference=reference,
+            tcb_floor=tcb_floor,
+            not_before=nb,
+            successor_of=successor_of,
+            max_instances=max_instances,
+            weights=model_weights(descriptors),
+            commit=commit,
+            profile=GCP_PROFILE,
+            cloud=cloud,
+            image_digest=image_digest,
         )
         rel = release_entry(self.net.key("release"), plan)
         self.log.append(rel)

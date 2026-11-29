@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
@@ -220,7 +221,10 @@ class NodeHome:
         cfg = self.enclave_config()
         if not cfg["enabled"]:
             return None
-        clock = clock or clock_from_env()
+        if clock is None:
+            clock = (
+                clock_from_env() if cfg["profile"] == "simulated" else (lambda: int(time.time()))
+            )
         extra = {"connect": connect} if connect is not None else {}
         return NodeEnclave.build(
             cfg, self.network_key(), self.dir / "enclave", lambda: int(clock()), **extra

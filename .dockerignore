@@ -26,5 +26,7 @@ docs
 packaging
 scripts
 deploy/anagram.env
+deploy/gcp-infra.env
 deploy/local-ca.crt
 deploy/.e2e
+keys/

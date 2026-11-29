@@ -1,0 +1,202 @@
+# syntax=docker/dockerfile:1.7
+# Reproducible Anagram matching enclave image for Google Confidential Space (gcp-cs).
+# Build context: the repository root.
+#
+# CPU build (default, Intel TDX Confidential Space VM):
+#   docker build -f deploy/Dockerfile.enclave \
+#     --build-arg PINS_FILE=network/devnet.json \
+#     --build-arg EMBED_MODEL_SHA256=sha256:<64-hex-sha256> \
+#     --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> \
+#     -t us-docker.pkg.dev/PROJECT/anagram/enclave:v1 .
+#
+# Confidential GPU build (future H100 flip; same codebase, CUDA llama.cpp):
+#   docker build -f deploy/Dockerfile.enclave \
+#     --build-arg ACCEL=cuda \
+#     --build-arg PINS_FILE=network/devnet.json \
+#     --build-arg EMBED_MODEL_SHA256=sha256:<64-hex-sha256> \
+#     --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> \
+#     -t us-docker.pkg.dev/PROJECT/anagram/enclave:v1-cuda .
+#
+# Security properties:
+# - Network trust pins (/app/pins.json) and model weights (/models/embed,
+#   /models/judge/model.gguf) are baked read-only (root:root) into the measured
+#   image digest; /app/pins.json is verified at build time as profile=gcp-cs
+#   with dev_root=None.
+# - build-essential and cmake stay strictly in the builder stage.
+# - Fixed ENTRYPOINT with no CMD/ENV overrides so writer and standby VMs share
+#   an identical Rule 1 measurement and satisfy Rule 3 (no launch_override).
+# - Per-VM untrusted wiring comes from non-tee-* GCE metadata attributes.
+
+ARG ACCEL=cpu
+ARG PYTHON_PATCH_VERSION=3.13.3
+ARG LLAMA_CPP_PYTHON_VERSION=0.3.16
+ARG EMBED_MODEL=BAAI/bge-small-en-v1.5
+ARG EMBED_MODEL_SHA256=
+ARG JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M
+ARG JUDGE_MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
+ARG JUDGE_MODEL_SHA256=
+ARG PINS_FILE=devnet/devnet.json
+ARG LOG_REDIRECT=debugonly
+
+# ---- CPU builder (default) -------------------------------------------------
+FROM python:3.13-slim-bookworm AS builder-cpu
+ARG LLAMA_CPP_PYTHON_VERSION
+COPY --from=ghcr.io/astral-sh/uv:0.7.20 /uv /bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git \
+    && rm -rf /var/lib/apt/lists/*
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+WORKDIR /src
+COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra node --no-install-project
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra node --no-editable
+# Portable x86-64 CPU build for Intel TDX VMs (avoid host-specific -march=native).
+RUN --mount=type=cache,target=/root/.cache/uv \
+    CMAKE_ARGS="-DGGML_NATIVE=off" FORCE_CMAKE=1 \
+    uv pip install --python /app/.venv/bin/python \
+        "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}"
+
+# ---- CUDA builder (Confidential GPU) ---------------------------------------
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS builder-cuda
+ARG PYTHON_PATCH_VERSION
+ARG LLAMA_CPP_PYTHON_VERSION
+COPY --from=ghcr.io/astral-sh/uv:0.7.20 /uv /bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git \
+    && rm -rf /var/lib/apt/lists/*
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/app/.python \
+    UV_PYTHON="${PYTHON_PATCH_VERSION}" \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+RUN uv python install "${PYTHON_PATCH_VERSION}"
+WORKDIR /src
+COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra node --no-install-project
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra node --no-editable
+# Build llama.cpp with NVIDIA CUDA support for H100 (sm_90) / L4 (sm_89).
+# Link temporarily against CUDA driver stubs so GPU-less build hosts succeed;
+# the stub symlink is removed immediately and never copied into runtime-cuda.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 \
+    && LIBRARY_PATH="/usr/local/cuda/lib64/stubs:${LIBRARY_PATH:-}" \
+       LD_LIBRARY_PATH="/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH:-}" \
+       CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89;90" FORCE_CMAKE=1 \
+       uv pip install --python /app/.venv/bin/python \
+           "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}" \
+    && rm -f /usr/local/cuda/lib64/stubs/libcuda.so.1
+
+# ---- Model baking stage (shared by CPU and CUDA) ---------------------------
+FROM builder-${ACCEL} AS builder
+ARG EMBED_MODEL
+ARG EMBED_MODEL_SHA256
+ARG JUDGE_MODEL_URL
+ARG JUDGE_MODEL_SHA256
+
+# Bake ONNX embedder weights into /models/embed, strip .locks/, materialize
+# any symlinks into clean regular files, and verify deterministic fingerprint
+# (failing closed on mismatch when EMBED_MODEL_SHA256 is set).
+RUN mkdir -p /models/embed /models/judge \
+    && /app/.venv/bin/python -c "\
+from pathlib import Path; \
+from anagram.models.embed import FastEmbedder; \
+FastEmbedder(model='${EMBED_MODEL}', cache_dir=Path('/models/embed')).embed(['warmup'])" \
+    && find /models/embed -name '.locks' -type d -exec rm -rf {} + \
+    && find /models/embed -type l -exec sh -c \
+        'for l; do cp --remove-destination "$(readlink -f "$l")" "$l"; done' _ {} + \
+    && /app/.venv/bin/python -c "\
+import sys; \
+from pathlib import Path; \
+from anagram.network.matching.enclave.real_engines import fingerprint_model_path; \
+got = fingerprint_model_path(Path('/models/embed')); \
+want = '${EMBED_MODEL_SHA256}'.strip(); \
+print('embed_digest:', got); \
+if want and got != want: sys.exit(f'ERROR: embed_digest mismatch: got {got}, expected {want}'); \
+if not want: print('WARNING: EMBED_MODEL_SHA256 not set; pin it for reproducible builds', file=sys.stderr)"
+
+# Download and SHA-256-verify GGUF judge weights into /models/judge/model.gguf.
+RUN test -n "${JUDGE_MODEL_SHA256}" \
+        || (echo "ERROR: --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> is required" >&2; exit 1) \
+    && curl -fsSL --proto '=https' --tlsv1.2 -o /models/judge/model.gguf "${JUDGE_MODEL_URL}" \
+    && echo "${JUDGE_MODEL_SHA256}  /models/judge/model.gguf" | sha256sum -c - \
+    && /app/.venv/bin/python -c "\
+from pathlib import Path; \
+from anagram.network.matching.enclave.real_engines import fingerprint_model_path; \
+print('judge_digest:', fingerprint_model_path(Path('/models/judge/model.gguf')))"
+
+# ---- CPU runtime (no compilers, no cmake) ----------------------------------
+FROM python:3.13-slim-bookworm AS runtime-cpu
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+ENV ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=0
+
+# ---- CUDA runtime (Confidential GPU; no compilers, no cmake) ---------------
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04 AS runtime-cuda
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder --chown=root:root /app/.python /app/.python
+ENV ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1
+
+# ---- Final sealed image ----------------------------------------------------
+FROM runtime-${ACCEL} AS final
+ARG EMBED_MODEL
+ARG JUDGE_MODEL
+ARG PINS_FILE
+ARG LOG_REDIRECT
+
+RUN useradd --system --uid 10001 --user-group --home-dir /app --no-create-home anagram \
+    && mkdir -p /app /models
+
+# Keep /app, /app/.venv, /app/pins.json, and /models owned by root:root and
+# strictly read-only so the unprivileged runtime user cannot mutate them.
+COPY --from=builder --chown=root:root /app/.venv /app/.venv
+COPY --from=builder --chown=root:root /models /models
+# Network trust roots baked into the measured image digest (never read from GCE metadata).
+COPY --chown=root:root --chmod=0444 "${PINS_FILE}" /app/pins.json
+
+# Verify baked pins at build time: must parse cleanly as profile="gcp-cs" with dev_root=None.
+RUN /app/.venv/bin/python -c "\
+import sys; \
+from anagram.network.matching.trust.pins import Pins; \
+pins = Pins.read('/app/pins.json'); \
+assert pins.profile == 'gcp-cs', f'expected gcp-cs profile, got {pins.profile!r}'; \
+assert pins.dev_root is None, 'gcp-cs pins must not include dev_root'; \
+print('verified baked pins:', pins.network, pins.profile)" \
+    && chmod -R a-w /app /models
+
+ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONUNBUFFERED=1 \
+    HF_HUB_OFFLINE=1 \
+    ANAGRAM_ENCLAVE_ENGINE=real \
+    ANAGRAM_ENCLAVE_EMBED_MODEL="${EMBED_MODEL}" \
+    ANAGRAM_ENCLAVE_EMBED_MODEL_PATH=/models/embed \
+    ANAGRAM_ENCLAVE_JUDGE_MODEL="${JUDGE_MODEL}" \
+    ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH=/models/judge/model.gguf \
+    ANAGRAM_ENCLAVE_JUDGE_CTX=4096
+
+# Confidential Space launch policy labels (Rule 3: no cmd/env overrides;
+# "debugonly" ensures C++ stderr never leaks to Cloud Logging on STABLE images).
+LABEL "tee.launch_policy.allow_cmd_override"="false" \
+      "tee.launch_policy.allow_env_override"="" \
+      "tee.launch_policy.log_redirect"="${LOG_REDIRECT}"
+
+USER anagram
+WORKDIR /app
+EXPOSE 8790
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/healthz', timeout=4)"]
+
+# Identical fixed command for both writer and standby VMs (Rule 1 parity).
+ENTRYPOINT ["anagram", "enclave", "serve", "--profile", "gcp-cs", "--config-from-gce-metadata", "--pins", "/app/pins.json", "--host", "0.0.0.0", "--port", "8790"]

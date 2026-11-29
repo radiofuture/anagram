@@ -1,0 +1,62 @@
+# Public HTTPS reverse proxy for the GCP control-plane VM
+# (deploy/compose.gcp-infra.yaml). Caddy obtains Let's Encrypt certificates
+# automatically when Cloudflare DNS records are set to DNS-only (grey cloud).
+#
+# Required environment variables:
+#   ANAGRAM_DOMAIN         for example node.example.org
+#   ANAGRAM_LOG_DOMAIN     for example log.example.org
+#   ANAGRAM_ROSTER_DOMAIN  for example roster.example.org
+
+{$ANAGRAM_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy node:8787
+}
+
+# Public read-only log API + static public release.json (never expose the
+# write API publicly; Confidential Space VMs write over the private VPC).
+{$ANAGRAM_LOG_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	@read {
+		method GET HEAD
+		path /log/checkpoint /log/checkpoint/* /log/entries /log/issuance /healthz
+	}
+	handle @read {
+		reverse_proxy log:8780
+	}
+	@release {
+		method GET HEAD
+		path /release.json
+	}
+	handle @release {
+		root * /srv/network
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Public read-only roster API.
+{$ANAGRAM_ROSTER_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	@read {
+		method GET HEAD
+		path /net/roster /net/roster/* /healthz
+	}
+	handle @read {
+		reverse_proxy roster:8782
+	}
+	handle {
+		respond 404
+	}
+}

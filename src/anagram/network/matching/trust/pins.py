@@ -93,8 +93,16 @@ class Pins:
             raise ValueError("not the pins of a network")
         if doc.get("profile") not in available_profiles():
             raise ValueError(f"this build verifies only the profiles {available_profiles()}")
+        dev_root = doc["dev_root"]
+        if dev_root is not None and (not isinstance(dev_root, str) or not dev_root):
+            raise ValueError("dev_root must be a non-empty string or null")
+        profile = doc["profile"]
+        if profile != "simulated" and dev_root is not None:
+            raise ValueError("non-simulated pins must not include dev_root")
+        if profile == "simulated" and dev_root is None:
+            raise ValueError("simulated pins require dev_root")
         pins = cls(
-            profile=doc["profile"],
+            profile=profile,
             network=doc["network"],
             roster_key=doc["roster_key"],
             origin=doc["origin"],
@@ -107,7 +115,7 @@ class Pins:
             ),
             release_key=doc["release_key"],
             rebuilders=tuple(doc["rebuilders"]),
-            dev_root=doc["dev_root"],
+            dev_root=dev_root,
         )
         if pins.roots.log_key.name != pins.origin:
             raise ValueError("the log key name is not the origin")

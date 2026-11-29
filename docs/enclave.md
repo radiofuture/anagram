@@ -8,10 +8,14 @@ protocol is in [spec/enclave-trust.md](../spec/enclave-trust.md),
 [spec/enclave-messages.md](../spec/enclave-messages.md) and
 [spec/network.md](../spec/network.md).
 
-## Read this first: the `simulated` profile
+## Read this first: `simulated` vs `gcp-cs`
 
-This build runs only the **`simulated` profile**. Use it for development and
-tests. **It does not protect anything.**
+For a real hardware-attested deployment on Google Cloud Confidential Space
+(Intel TDX, with an optional Confidential GPU path), follow
+[gcp-deploy.md](gcp-deploy.md).
+
+The remainder of this guide covers the **`simulated` profile** for local
+development and tests. **The `simulated` profile does not protect anything.**
 
 What the simulated profile **does**:
 
@@ -40,9 +44,10 @@ What the simulated profile **does not do**:
   (`ANAGRAM_DEV_CLOCK_FILE`). The test moves all processes across days with
   it. Never set it in a real deployment.
 
-Real privacy needs the **TEE profile** (attested hardware, independent
-witnesses, separate key holders). The TEE profile is not in this build.
-Do not give a simulated network to real people with real research plans.
+Real privacy needs a hardware TEE profile (such as `gcp-cs` in
+[gcp-deploy.md](gcp-deploy.md), with attested hardware, independent witnesses,
+and separate key holders). Do not give a `simulated` network to real people
+with real research plans.
 
 ## The processes
 

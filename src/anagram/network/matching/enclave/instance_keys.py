@@ -25,7 +25,7 @@ from anagram.network.matching.trust.attestation import ATTESTATION_SCHEMA, sign_
 from anagram.network.matching.trust.bundle import attestation_digest
 from anagram.network.matching.trust.entries import sign_entry
 from anagram.network.matching.trust.lines import MAX_LEASE
-from anagram.network.matching.trust.platform import Platform
+from anagram.network.matching.trust.platform import Platform, evidence_verifier
 from anagram.network.matching.trust.roots import Roots, quorum_times
 
 
@@ -45,6 +45,7 @@ class InstanceKeys:
     key_epoch: int = 0
     document: JsonObject | None = None
     lease_until: int = 0
+    token_valid_until: int | None = None
 
     @property
     def intake_public(self) -> bytes:
@@ -101,18 +102,23 @@ class InstanceKeys:
             },
             self.output,
         )
-        self.lease_until = now + MAX_LEASE
+        lease_until = now + MAX_LEASE
+        claims = evidence_verifier(platform.profile).claims(doc, roots)
+        raw_valid_until = claims.cpu.get("valid_until")
+        token_valid_until = raw_valid_until if type(raw_valid_until) is int else None
         fields = {
             "evidence_digest": evidence_digest(doc),
             "instance_id": self.instance_id,
             "intake_key": self.intake_public.hex(),
             "key_epoch": self.key_epoch,
-            "lease_until": fmt_time(self.lease_until),
+            "lease_until": fmt_time(lease_until),
             "line_id": line_id,
             "profile": platform.profile,
             "release": release.digest.hex(),
         }
         log.append_instance_key(sign_entry("enclave_instance_key", fields, self.output), doc)
+        self.lease_until = lease_until
+        self.token_valid_until = token_valid_until
         self.document = doc
 
     def record(self) -> JsonObject:
@@ -123,10 +129,13 @@ class InstanceKeys:
             "key_epoch": self.key_epoch,
             "lease_until": self.lease_until,
             "output": self.output.seed().hex(),
+            "token_valid_until": self.token_valid_until,
         }
 
     @classmethod
     def from_record(cls, record: JsonObject) -> InstanceKeys:
+        raw_valid_until = record.get("token_valid_until")
+        token_valid_until = raw_valid_until if type(raw_valid_until) is int else None
         return cls(
             output=SigningKey.from_seed(bytes.fromhex(record["output"])),
             intake=hpke.private_from_bytes(bytes.fromhex(record["intake_key"])),
@@ -134,4 +143,5 @@ class InstanceKeys:
             key_epoch=record["key_epoch"],
             document=record["document"],
             lease_until=record["lease_until"],
+            token_valid_until=token_valid_until,
         )

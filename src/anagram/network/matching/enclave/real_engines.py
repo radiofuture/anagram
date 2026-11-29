@@ -63,6 +63,8 @@ DEFAULT_EMBED_MODEL = FASTEMBED_MODEL
 DEFAULT_EMBED_DIM = FASTEMBED_DIM
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_TIMEOUT = 30.0
+DEFAULT_JUDGE_GPU_LAYERS = 0
+DEFAULT_JUDGE_CTX = 4096
 JUDGE_PROMPT_VERSION = "coffeehouse.v2"
 
 JUDGE_SYSTEM_PROMPT = (
@@ -415,6 +417,24 @@ def _extract_choice_content(body: object) -> object:
     return message.get("content") if isinstance(message, dict) else None
 
 
+def judge_descriptor_name(model: str) -> str:
+    """Canonical release descriptor name for an `LlmJointJudge` model."""
+    return f"anagram-llm-judge-v1:{model}"
+
+
+def _check_judge_runtime_opts(
+    n_gpu_layers: int,
+    n_ctx: int,
+    n_threads: int | None,
+) -> None:
+    if type(n_gpu_layers) is not int or n_gpu_layers < -1:
+        raise ValueError("n_gpu_layers must be an integer >= -1 (0 for CPU, -1 for all GPU layers)")
+    if type(n_ctx) is not int or n_ctx <= 0:
+        raise ValueError("n_ctx must be a positive integer")
+    if n_threads is not None and (type(n_threads) is not int or n_threads <= 0):
+        raise ValueError("n_threads must be a positive integer when set")
+
+
 def _require_in_process_runtime(model_path: Path | None) -> None:
     if model_path is None or not model_path.is_file():
         raise ValueError("in-process judge requires model_path pointing to a local GGUF model file")
@@ -450,6 +470,9 @@ class LlmJointJudge(JointJudge):
     complete_fn: CompleteFn | None = None
     timeout: float = DEFAULT_TIMEOUT
     transport: httpx.BaseTransport | None = None
+    n_gpu_layers: int = DEFAULT_JUDGE_GPU_LAYERS
+    n_ctx: int = DEFAULT_JUDGE_CTX
+    n_threads: int | None = None
     name: str = ""
     weights_sha256: str | None = field(default=None, init=False)
     digest: str = ""
@@ -460,6 +483,7 @@ class LlmJointJudge(JointJudge):
     _local_llm: object | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        _check_judge_runtime_opts(self.n_gpu_layers, self.n_ctx, self.n_threads)
         if self.base_url is not None and self.complete_fn is not None:
             raise ValueError("specify either base_url or complete_fn, not both")
         if self.base_url is not None:
@@ -471,7 +495,7 @@ class LlmJointJudge(JointJudge):
         if self.model_path is not None:
             self.weights_sha256 = fingerprint_model_path(self.model_path)
         if not self.name:
-            self.name = f"anagram-llm-judge-v1:{self.model}"
+            self.name = judge_descriptor_name(self.model)
         if not self.digest:
             if self.weights_sha256 is not None:
                 self.digest = self.weights_sha256
@@ -532,7 +556,15 @@ class LlmJointJudge(JointJudge):
             raise ValueError("in-process judge runtime requires a local GGUF model file")
         if self._local_llm is None:
             llama_mod = importlib.import_module("llama_cpp")
-            self._local_llm = llama_mod.Llama(model_path=str(self.model_path), verbose=False)
+            kwargs: dict[str, object] = {
+                "model_path": str(self.model_path),
+                "n_ctx": self.n_ctx,
+                "n_gpu_layers": self.n_gpu_layers,
+                "verbose": False,
+            }
+            if self.n_threads is not None:
+                kwargs["n_threads"] = self.n_threads
+            self._local_llm = llama_mod.Llama(**kwargs)
         completion_fn = getattr(self._local_llm, "create_chat_completion", None)
         if not callable(completion_fn):
             raise TypeError("local judge runtime lacks create_chat_completion")
@@ -614,8 +646,12 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     judge_timeout: float = DEFAULT_TIMEOUT,
     min_score: float = DEFAULT_MIN_SCORE,
     strict_descriptors: bool = True,
+    n_gpu_layers: int = DEFAULT_JUDGE_GPU_LAYERS,
+    n_ctx: int = DEFAULT_JUDGE_CTX,
+    n_threads: int | None = None,
 ) -> EngineFactory:
     """Build an `EngineFactory` backed by `OnnxEmbedder` and `LlmJointJudge`."""
+    _check_judge_runtime_opts(n_gpu_layers, n_ctx, n_threads)
     validated_url = check_local_judge_url(judge_url) if judge_url is not None else None
     if embed_fn is None:
         if embed_model_path is None:
@@ -646,6 +682,9 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
             complete_fn=judge_complete_fn,
             timeout=judge_timeout,
             transport=judge_transport,
+            n_gpu_layers=n_gpu_layers,
+            n_ctx=n_ctx,
+            n_threads=n_threads,
         )
         if strict_descriptors:
             by_role = {d["body"]["role"]: d["body"] for d in models}
@@ -664,6 +703,26 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     return factory
 
 
+def _parse_env_int(source: Mapping[str, str], name: str, default: int) -> int:
+    raw = source.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+
+
+def _parse_optional_env_int(source: Mapping[str, str], name: str) -> int | None:
+    raw = source.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+
+
 def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     """Choose the enclave engine factory from environment variables.
 
@@ -673,7 +732,10 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     `FastEmbedder`), and `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` (plus optional
     loopback-only `ANAGRAM_ENCLAVE_JUDGE_URL`; omit to run the local GGUF
     weights directly in-process via `llama_cpp`, which refuses to start if
-    `llama_cpp` is not installed).
+    `llama_cpp` is not installed). Optional llama.cpp runtime tuning:
+    `ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS` (default 0 for CPU, -1 for full GPU),
+    `ANAGRAM_ENCLAVE_JUDGE_CTX` (default 4096), and
+    `ANAGRAM_ENCLAVE_JUDGE_THREADS` (positive integer when set).
     """
     source = os.environ if env is None else env
     mode = source.get("ANAGRAM_ENCLAVE_ENGINE", "simulated").strip().lower()
@@ -699,6 +761,11 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     embed_model = source.get("ANAGRAM_ENCLAVE_EMBED_MODEL", DEFAULT_EMBED_MODEL).strip()
     min_raw = source.get("ANAGRAM_ENCLAVE_MIN_SCORE", "").strip()
     min_score = float(min_raw) if min_raw else DEFAULT_MIN_SCORE
+    n_gpu_layers = _parse_env_int(
+        source, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS", DEFAULT_JUDGE_GPU_LAYERS
+    )
+    n_ctx = _parse_env_int(source, "ANAGRAM_ENCLAVE_JUDGE_CTX", DEFAULT_JUDGE_CTX)
+    n_threads = _parse_optional_env_int(source, "ANAGRAM_ENCLAVE_JUDGE_THREADS")
     return real_engines(
         judge_model=judge_model,
         judge_url=judge_url,
@@ -706,4 +773,7 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
         embed_model=embed_model or DEFAULT_EMBED_MODEL,
         embed_model_path=embed_model_path,
         min_score=min_score,
+        n_gpu_layers=n_gpu_layers,
+        n_ctx=n_ctx,
+        n_threads=n_threads,
     )

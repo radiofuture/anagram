@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -47,9 +48,13 @@ from anagram.network.matching.trust.profiles.amd import (
 from anagram.network.matching.trust.release import version_key
 from anagram.network.matching.trust.roots import Roots
 
+PROFILE = "gcp-cs"
 ISSUER = "https://confidentialcomputing.googleapis.com"
 AUDIENCE = "anagram/v1/enclave"
 ROOT_CN = "Confidential Space Root CA"
+DEFAULT_TEESERVER_SOCKET = "/run/container_launcher/teeserver.sock"
+TOKEN_RENEW = 900  # refresh PKI token 15 min before its 1 h expiry
+_TEESERVER_URL = "http://localhost/v1/token"
 MIN_RSA_BITS = 2048
 # The DER AlgorithmIdentifier of sha256WithRSAEncryption (NULL parameters).
 # The outer copy is outside the signature, so only these exact bytes pass.
@@ -362,11 +367,93 @@ def gcp_claims(platform_evidence: object, gpu_evidence: object, roots: Roots) ->
     return Claims(cpu=cpu, gpu=gpu)
 
 
+def _read_token_response(response: httpx.Response) -> str:
+    if response.status_code != 200:
+        raise Refused(
+            "bad_attestation",
+            f"attestation launcher returned HTTP {response.status_code}",
+        )
+    raw = bytearray()
+    for chunk in response.iter_bytes():
+        raw.extend(chunk)
+        if len(raw) > MAX_TOKEN:
+            raise Refused("bad_attestation", "attestation token exceeds maximum size")
+    try:
+        token = bytes(raw).decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise Refused("bad_attestation", "attestation token is not ASCII") from exc
+    parts = token.split(".")
+    if (
+        not token
+        or len(token) > MAX_TOKEN
+        or len(parts) != 3
+        or any(not p or not _B64URL.match(p) for p in parts)
+    ):
+        raise Refused("bad_attestation", "attestation token is not a valid JWT")
+    return token
+
+
+@dataclass(frozen=True)
+class GcpConfidentialSpacePlatform:
+    """Live `gcp-cs` platform driver for Google Confidential Space VMs.
+
+    Requests a PKI attestation token from the Confidential Space container
+    launcher Unix domain socket (`/run/container_launcher/teeserver.sock`),
+    binding `binding.hex()` into `eat_nonce`. Supports both CPU (`gpu: false`)
+    and Confidential GPU (`gpu: true`) automatically because Confidential Space
+    embeds `submods.nvidia_gpu` inside the PKI token and `gpu_evidence` is
+    always `None` (spec/enclave-trust.md 4.5).
+    """
+
+    socket_path: str = DEFAULT_TEESERVER_SOCKET
+    timeout: float = 10.0
+    audience: str = AUDIENCE
+    transport: httpx.BaseTransport | None = None
+    profile: str = PROFILE
+
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError("timeout must be positive")
+
+    def evidence(self, binding: bytes) -> tuple[JsonObject, JsonObject | None]:
+        """Fetch a live PKI token carrying `binding.hex()` as `eat_nonce`."""
+        payload = {
+            "audience": self.audience,
+            "nonces": [binding.hex()],
+            "token_type": "PKI",
+        }
+        try:
+            if self.transport is None:
+                transport = httpx.HTTPTransport(uds=self.socket_path)
+                with httpx.Client(
+                    transport=transport,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=self.timeout,
+                ) as client:
+                    with client.stream("POST", _TEESERVER_URL, json=payload) as response:
+                        token = _read_token_response(response)
+            else:
+                client = httpx.Client(
+                    transport=self.transport,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=self.timeout,
+                )
+                with client.stream("POST", _TEESERVER_URL, json=payload) as response:
+                    token = _read_token_response(response)
+        except Refused:
+            raise
+        except (httpx.HTTPError, OSError) as exc:
+            raise Refused("bad_attestation", "attestation launcher request failed") from exc
+        return {"token": token}, None
+
+
 @dataclass(frozen=True)
 class GcpEvidence:
     """The evidence verifier of the `gcp-cs` profile."""
 
-    profile: str = "gcp-cs"
+    profile: str = PROFILE
     reason: str = "Google Confidential Space: a PKI attestation token chained to the pinned root"
     available: bool = True
 

@@ -35,11 +35,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator, MutableMapping
+from collections.abc import AsyncIterator, Callable, Iterator, MutableMapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Response
@@ -55,10 +55,11 @@ from anagram.network.matching.enclave.funnel import EngineFactory
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
 from anagram.network.matching.enclave.instance import EnclaveInstance
 from anagram.network.matching.enclave.real_engines import engines_from_env
-from anagram.network.matching.enclave.state import Host, Release
+from anagram.network.matching.enclave.state import Host, Release, Role
 from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
 from anagram.network.matching.hosting.runtime import Ticker, event
 from anagram.network.matching.hosting.tools.operator import ReleaseFile
+from anagram.network.matching.trust.platform import Platform
 from anagram.network.matching.trust.profiles.simulated import PROFILE, SimulatedPlatform
 from anagram.network.matching.trust.roots import Roots
 
@@ -138,6 +139,34 @@ class DiskBlobs(MutableMapping[str, bytes]):
         return sum(1 for p in self.dir.glob("*.blob") if BLOB_KEY.match(p.stem))
 
 
+class RecordSeal(Protocol):
+    """Where the host keeps the instance's sealed record."""
+
+    def read(self) -> JsonObject | None: ...
+
+    def write(self, record: JsonObject) -> None: ...
+
+
+class EphemeralSeal:
+    """In-RAM record holder for real confidential VMs (`gcp-cs`, etc.).
+
+    Keeps all private keys strictly inside encrypted VM RAM: never creates
+    `platform.key` or writes `instance.sealed` on disk.
+    """
+
+    def __init__(self) -> None:
+        self._last: bytes | None = None
+
+    def read(self) -> JsonObject | None:
+        if self._last is None:
+            return None
+        record: JsonObject = json.loads(self._last)
+        return record
+
+    def write(self, record: JsonObject) -> None:
+        self._last = canonical_json(record)
+
+
 class SealedFile:
     """The simulated platform's sealing: the record, encrypted with a key
     in the host's state directory. A TEE would seal it to its measurement;
@@ -200,14 +229,35 @@ class LockedFront(FrontEnd):
             return super().attestation(headers)
 
 
+def _resolve_storage(
+    snapshots: Path | None,
+    disk: MutableMapping[int, bytes] | None,
+    blobs: MutableMapping[str, bytes] | None,
+) -> tuple[MutableMapping[int, bytes], MutableMapping[str, bytes]]:
+    if disk is None:
+        if snapshots is None:
+            raise ValueError("snapshots path is required when disk is omitted")
+        resolved_disk: MutableMapping[int, bytes] = DiskSnapshots(snapshots)
+    else:
+        resolved_disk = disk
+    if blobs is None:
+        if snapshots is None:
+            raise ValueError("snapshots path is required when blobs is omitted")
+        resolved_blobs: MutableMapping[str, bytes] = DiskBlobs(snapshots / "blobs")
+    else:
+        resolved_blobs = blobs
+    return resolved_disk, resolved_blobs
+
+
 @dataclass
 class EnclaveHost:
     instance: EnclaveInstance
-    sealed: SealedFile
+    sealed: RecordSeal
     standby_of: httpx.Client | None = None  # the writer, for a standby
     lock: threading.RLock = field(default_factory=threading.RLock)
     # What `close` closes: the HTTP clients of the log and the control feed.
     closers: list[Callable[[], None]] = field(default_factory=list)
+    first_line: bool = False
     front: LockedFront = field(init=False)
     _role: str = field(init=False, default="")
     _health: JsonObject = field(init=False, default_factory=dict)
@@ -226,38 +276,54 @@ class EnclaveHost:
         log_client: HttpLog,
         feed: HttpFeed,
         clock: Callable[[], int],
-        dev_root: SigningKey,
-        snapshots: Path,
+        dev_root: SigningKey | None = None,
+        snapshots: Path | None = None,
         *,
+        platform: Platform | None = None,
+        seal: RecordSeal | None = None,
+        disk: MutableMapping[int, bytes] | None = None,
+        blobs: MutableMapping[str, bytes] | None = None,
         engines: EngineFactory | None = None,
+        closers: Sequence[Callable[[], None]] = (),
     ) -> EnclaveHost:
         """The instance of `state_dir`: the sealed record of an earlier run,
         or a new instance with new keys. `snapshots` is the directory of the
         sealed snapshots, shared by all instances of the line: a standby
         that takes over loads the writer's latest epoch from it."""
-        state_dir.mkdir(parents=True, exist_ok=True)
         rel = Release(release.release, tuple(release.descriptors))
-        reference = release.release["profiles"][PROFILE]["reference"]
-        platform = SimulatedPlatform(dev_root, reference)
+        if platform is None:
+            if dev_root is None:
+                raise ValueError("simulated profile requires dev_root when platform is omitted")
+            reference = release.release["profiles"][PROFILE]["reference"]
+            resolved_platform: Platform = SimulatedPlatform(dev_root, reference)
+        else:
+            resolved_platform = platform
+        if seal is not None:
+            resolved_seal = seal
+        elif resolved_platform.profile == PROFILE:
+            state_dir.mkdir(parents=True, exist_ok=True)
+            resolved_seal = SealedFile(state_dir)
+        else:
+            resolved_seal = EphemeralSeal()
+        resolved_disk, resolved_blobs = _resolve_storage(snapshots, disk, blobs)
         host = Host(
             log_client,
             feed,
             clock,
-            disk=DiskSnapshots(snapshots),
-            blobs=DiskBlobs(snapshots / "blobs"),
+            disk=resolved_disk,
+            blobs=resolved_blobs,
         )
-        sealed = SealedFile(state_dir)
         factory = engines if engines is not None else engines_from_env()
-        record = sealed.read()
+        record = resolved_seal.read()
         if record is not None:
             if record["line_id"] != release.line_id:
                 raise ValueError("the state directory holds another line")
-            inst = EnclaveInstance.resume(record, rel, platform, roots, host, factory)
+            inst = EnclaveInstance.resume(record, rel, resolved_platform, roots, host, factory)
             event(log, "resumed", role=inst.role, instance_id=inst.instance_id)
         else:
-            inst = EnclaveInstance(rel, platform, roots, host, release.line_id, factory)
+            inst = EnclaveInstance(rel, resolved_platform, roots, host, release.line_id, factory)
             event(log, "created", instance_id=inst.instance_id)
-        return cls(inst, sealed, closers=[log_client.http.close, feed.close])
+        return cls(inst, resolved_seal, closers=[log_client.http.close, feed.close, *closers])
 
     def save(self) -> None:
         with self.lock:
@@ -271,10 +337,11 @@ class EnclaveHost:
         """Log the instance key (a new instance), and start the line if this
         is its first instance."""
         with self.lock:
+            self.first_line = first_line
             inst = self.instance
             if inst.document is None:
                 inst.register()
-            if first_line and inst.role == "new":
+            if self.first_line and inst.role == Role.NEW:
                 inst.start_line()
             self.save()
 
@@ -285,8 +352,10 @@ class EnclaveHost:
         with self.lock:
             if self.instance.document is None:
                 self.instance.register()
+            if self.first_line and self.instance.role == Role.NEW:
+                self.instance.start_line()
             self.save()
-            ask = self.standby_of is not None and self.instance.role == "new"
+            ask = self.standby_of is not None and self.instance.role == Role.NEW
             document = self.instance.document
         if ask and self.standby_of is not None and document is not None:
             self._ask_for_standby(self.standby_of, document)
@@ -366,7 +435,10 @@ def enclave_app(
         host.close()
         event(log, "stopped", role=host.instance.role)
 
-    app = FastAPI(title="Anagram matching enclave (simulated profile)", lifespan=lifespan)
+    app = FastAPI(
+        title=f"Anagram matching enclave ({host.instance.platform.profile} profile)",
+        lifespan=lifespan,
+    )
     app.include_router(relay_router(host.front))
 
     @app.post("/v1/handoff/standby")

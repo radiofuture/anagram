@@ -64,10 +64,10 @@ function useAdd() {
 }
 
 /** Default bucket role for items from this source. */
-export function BucketPresetChoice({ value, onChange, id = 'source-preset' }) {
+export function BucketPresetChoice({ value, onChange, id = 'source-preset', hideLabel = false }) {
   return html`
     <div class="ag-source-preset">
-      <${Field} id=${id} label=${t('sources.preset_title')} help=${t('sources.preset_help')}>
+      <${Field} id=${id} label=${t('sources.preset_title')} help=${t('sources.preset_help')} hideLabel=${hideLabel}>
         <select class="rf-ui-input" id=${id} value=${value || 'auto'} onChange=${(e) => onChange(e.currentTarget.value)}>
           ${BUCKET_PRESETS.map((p) => html`<option key=${p} value=${p}>${t(`sources.preset_${p}`)}</option>`)}
         </select>

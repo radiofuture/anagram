@@ -12,7 +12,7 @@ import { mutate, optional, useResource } from '../core/resource.js';
 import { href } from '../core/router.js';
 import { provided } from '../core/slots.js';
 import { useAskSetup } from '../parts/ask.js';
-import { ActionButton, Button, Empty, Row, RowList, Screen, Section, Slot, TaskPanel } from '../components/index.js';
+import { ActionButton, Button, Row, RowList, Screen, Section, Slot, TaskPanel } from '../components/index.js';
 
 const ASK = ['home', 'ask'].join('.');
 const SECTIONS = ['home', 'sections'].join('.');
@@ -128,7 +128,18 @@ function View() {
             ${lead && html`<${Lead} key=${lead.id} draft=${lead} more=${open.length - 1} fresh=${fresh} />`}
             <${RowList} items=${lines} keyOf=${(l) => `${l.type} ${l.at}`} label=${t('home.new_title')}
               render=${(l) => html`<${Line} line=${l} />`}
-              empty=${lead ? null : html`<${Empty} text=${t(ask ? 'home.nothing_new_ask' : 'home.nothing_new')} />`} />
+              empty=${
+                lead
+                  ? null
+                  : html`
+                  <div class="ag-empty">
+                    <p>${t(ask ? 'home.nothing_new_ask' : 'home.nothing_new')}</p>
+                    <p class="ag-empty-links">
+                      <a href=${href('library')}>${t('library.nav')}</a>
+                      <a href=${href('sources')}>${t('sources.nav')}</a>
+                    </p>
+                  </div>`
+              } />
           <//>
           <${Slot} name=${SECTIONS} />`;
       }}

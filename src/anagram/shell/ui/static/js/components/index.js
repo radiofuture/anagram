@@ -1,4 +1,5 @@
 // The component set. A screen imports from this file.
+export { FourFrames } from './Brand.js';
 export { Screen } from './Screen.js';
 export { Section } from './Section.js';
 export { TaskPanel } from './TaskPanel.js';

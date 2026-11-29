@@ -126,6 +126,12 @@
     text-underline-offset: 4px;
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .rf-ui a.ag-row-link,
+  .rf-ui .ag-folder {
+    transition: background-color var(--rf-ui-press-time) var(--rf-ui-ease);
+  }
+}
 @media (max-width: 520px) {
   .ag-row {
     grid-template-columns: minmax(0, 1fr);
@@ -176,10 +182,13 @@
    on its own at a narrow width; the page does not. */
 
 .ag-tabs {
+  position: relative;
   margin: 8px 0;
   border-bottom: 1px solid var(--ag-rule);
 }
 .ag-tabs ul {
+  position: relative;
+  z-index: 1;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -206,6 +215,25 @@
   color: var(--ag-text);
   box-shadow: inset 0 -4px 0 var(--ag-selected);
 }
+.rf-ui .ag-tabs:has(.ag-tabs-mark[data-on="true"]) a[aria-current="page"] {
+  box-shadow: none;
+}
+.ag-tabs-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 4px;
+  transform-origin: 0 0;
+  transform: translate(var(--ag-mark-x, 0), var(--ag-mark-y, 0)) scaleX(var(--ag-mark-sx, 0));
+  background: var(--ag-selected);
+  opacity: 0;
+}
+.ag-tabs-mark[data-on="true"] {
+  opacity: 1;
+}
 @media (max-width: 760px) {
   .ag-tabs {
     margin-right: -16px;
@@ -221,6 +249,34 @@
   font-size: 0.8125rem;
   color: var(--ag-muted);
   font-variant-numeric: tabular-nums;
+}
+.ag-library-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 12px 0 16px;
+}
+.ag-library-sub .rf-ui-help {
+  margin: 0;
+  max-width: 34rem;
+}
+.ag-kind-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ag-kind-filter-label {
+  color: var(--ag-muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+.rf-ui select.ag-kind-select {
+  min-height: 44px;
+  font-size: 0.875rem;
+  padding: 6px 10px;
 }
 
 /* ---------------------------------------------------- Field, TextInput, TextArea */
@@ -349,6 +405,17 @@
 }
 p.ag-empty {
   margin: 8px 0 16px;
+}
+.ag-empty-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 8px;
+}
+.rf-ui .ag-empty-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 
 /* ---------------------------------------------------------------- Disclosure */
@@ -598,6 +665,15 @@ p.ag-empty {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ag-reindex {
+  margin: 12px 0 16px;
+  padding: 12px 16px;
+  background: var(--ag-surface);
+  border-left: 4px solid var(--ag-action);
+}
+.ag-reindex .ag-progress {
+  margin: 0;
 }
 .ag-count {
   font-variant-numeric: tabular-nums;

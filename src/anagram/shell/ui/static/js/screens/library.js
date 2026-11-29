@@ -3,15 +3,15 @@
 // come first, then the timestamped findings, then the proposals that you saw
 // before. When the item routes exist (`/api/kinds`,
 // `/api/items`), the kinds show above the list and each kind is one route.
-import { html, useEffect } from '../core/html.js';
+import { html, useEffect, useRef } from '../core/html.js';
 import { t, tx } from '../core/copy.js';
 import { baseName, cleanText, fmtDate, fmtRange } from '../core/format.js';
+import { useSlideMark } from '../core/motion.js';
 import { optional, useResource } from '../core/resource.js';
-import { href } from '../core/router.js';
-import { Empty, Row, RowList, Screen, Section, StatusLine } from '../components/index.js';
+import { href, navigate } from '../core/router.js';
+import { Count, Empty, Progress, RollingNumber, Row, RowList, Screen, Section } from '../components/index.js';
 
 const FINDINGS = 'findings';
-const ALL_KINDS = 'all';
 const BUCKET_IDS = new Set(['own_work', 'reading', 'confidential', 'clutter']);
 
 export function provenLine(version) {
@@ -135,17 +135,25 @@ function ReindexBanner({ reindex }) {
   if (!reindex?.active) return null;
   const pending = Object.values(reindex.pending || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
   const queued = Object.values(reindex.last?.queued || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
-  const text =
-    queued > 0 && queued >= pending
-      ? t('library.reindex_progress', { done: queued - pending, total: queued })
-      : t('library.reindex_active', { n: pending });
-  return html`<${StatusLine} state="pending" text=${text} />`;
+  const known = queued > 0 && queued >= pending;
+  const done = known ? queued - pending : 0;
+  const label = known
+    ? html`<${Count} n=${done} text=${t('library.reindex_progress', { done, total: queued })} />`
+    : html`<${Count} n=${pending} text=${t('library.reindex_active', { n: pending })} />`;
+  return html`
+    <div class="ag-reindex">
+      <${Progress} done=${done} total=${known ? queued : null} label=${label} />
+    </div>`;
 }
 
 function Buckets({ buckets, activeBucket, showingFindings }) {
+  const navRef = useRef(null);
+  const markRef = useRef(null);
+  const current = showingFindings ? 'proofs' : activeBucket || '';
+  useSlideMark(navRef, markRef, [current, buckets.map((b) => `${b.id}:${b.count}`).join(',')], { axis: 'tabs' });
   if (!buckets.length) return null;
   return html`
-    <nav class="ag-tabs" aria-label=${t('library.buckets')}>
+    <nav class="ag-tabs" aria-label=${t('library.buckets')} ref=${navRef}>
       <ul>
         <li key="proofs">
           <a href=${href('library')} aria-current=${showingFindings ? 'page' : undefined}>
@@ -158,11 +166,12 @@ function Buckets({ buckets, activeBucket, showingFindings }) {
             <a href=${href('library', {}, { bucket: b.id })}
               aria-current=${activeBucket === b.id ? 'page' : undefined}>
               ${BUCKET_IDS.has(b.id) ? t(`library.bucket_${b.id}`) : b.label}
-              ${Number.isFinite(b.count) ? html` <span class="ag-tab-count">${b.count}</span>` : null}
+              ${Number.isFinite(b.count) ? html` <span class="ag-tab-count"><${RollingNumber} value=${b.count} /></span>` : null}
             </a>
           </li>`,
         )}
       </ul>
+      <span class="ag-tabs-mark" aria-hidden="true" ref=${markRef}></span>
     </nav>`;
 }
 
@@ -173,29 +182,25 @@ function kindList(data) {
     .filter((k) => k.kind && k.kind !== FINDINGS && !(Number.isFinite(k.count) && k.count === 0));
 }
 
-function Kinds({ kinds, current, bucket }) {
+function KindFilter({ kinds, selectedKind, bucket }) {
   if (!kinds.length) return null;
-  const first = bucket
-    ? { kind: ALL_KINDS, label: t('library.kind_all') }
-    : { kind: FINDINGS, label: t('library.kind_findings') };
-  const all = [first, ...kinds];
+  const change = (val) => {
+    navigate(href('library', { kind: val || undefined }, bucket ? { bucket } : {}));
+  };
   return html`
-    <nav class="ag-tabs" aria-label=${t('library.kinds')}>
-      <ul>
-        ${all.map((k) => {
-          const isFirst = k.kind === first.kind;
-          const link = bucket
-            ? href('library', { kind: isFirst ? undefined : k.kind }, { bucket })
-            : href('library', { kind: isFirst ? undefined : k.kind });
-          return html`
-          <li key=${k.kind}>
-            <a href=${link} aria-current=${current === k.kind ? 'page' : undefined}>
-              ${k.label}${Number.isFinite(k.count) && !bucket ? html` <span class="ag-tab-count">${k.count}</span>` : null}
-            </a>
-          </li>`;
-        })}
-      </ul>
-    </nav>`;
+    <div class="ag-kind-filter">
+      <label class="ag-kind-filter-label" for="library-kind-filter">${t('library.kinds')}</label>
+      <select id="library-kind-filter" class="rf-ui-input ag-kind-select" value=${selectedKind || ''}
+        onChange=${(e) => change(e.currentTarget.value)}>
+        <option value="">${t('library.kind_all')}</option>
+        ${kinds.map(
+          (k) => html`
+          <option key=${k.kind} value=${k.kind}>
+            ${!bucket && Number.isFinite(k.count) ? `${k.label} (${k.count})` : k.label}
+          </option>`,
+        )}
+      </select>
+    </div>`;
 }
 
 function ItemsList({ bucket, kind, label }) {
@@ -257,24 +262,35 @@ function View({ params, query = {} }) {
   const kinds = kindList(optional(kindsRes));
   const activeBucket = query.bucket && BUCKET_IDS.has(query.bucket) ? query.bucket : null;
   const selectedKind = params.kind && kinds.some((k) => k.kind === params.kind) ? params.kind : null;
-  const currentKind = selectedKind || (activeBucket ? ALL_KINDS : FINDINGS);
   const showingFindings = !activeBucket && !selectedKind;
   const kindLabel = selectedKind ? kinds.find((k) => k.kind === selectedKind)?.label : null;
   const bucketLabel = activeBucket ? t(`library.bucket_${activeBucket}`) : null;
   const listLabel = kindLabel || bucketLabel || t('library.title');
+  const panelKey = `${activeBucket || 'proofs'}:${selectedKind || ''}`;
+  const lastPanel = useRef(panelKey);
+  const switched = lastPanel.current !== panelKey;
+  lastPanel.current = panelKey;
   return html`
     <${Screen} title=${t('library.title')} resources=${[drafts, findings]}>
       ${() => html`
         <${ReindexBanner} reindex=${reindex} />
         <${Buckets} buckets=${buckets} activeBucket=${activeBucket} showingFindings=${showingFindings} />
-        <${Kinds} kinds=${kinds} current=${currentKind} bucket=${activeBucket} />
-        ${activeBucket && html`<p class="rf-ui-help">${t(`library.bucket_${activeBucket}_help`)}</p>`}
-        ${
-          showingFindings
-            ? html`<${Findings} drafts=${drafts.data.value} findings=${findings.data.value} />`
-            : html`<${ItemsList} key=${`${activeBucket || ''}:${selectedKind || ''}`}
-                bucket=${activeBucket} kind=${selectedKind} label=${listLabel} />`
-        }`}
+        <div key=${panelKey} class=${switched ? 'ag-m-enter' : undefined}>
+          ${
+            !showingFindings &&
+            html`
+            <div class="ag-library-sub">
+              ${activeBucket ? html`<p class="rf-ui-help">${t(`library.bucket_${activeBucket}_help`)}</p>` : html`<span></span>`}
+              <${KindFilter} kinds=${kinds} selectedKind=${selectedKind} bucket=${activeBucket} />
+            </div>`
+          }
+          ${
+            showingFindings
+              ? html`<${Findings} drafts=${drafts.data.value} findings=${findings.data.value} />`
+              : html`<${ItemsList} key=${panelKey}
+                  bucket=${activeBucket} kind=${selectedKind} label=${listLabel} />`
+          }
+        </div>`}
     <//>`;
 }
 

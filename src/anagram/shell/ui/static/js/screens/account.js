@@ -119,26 +119,28 @@ function Devices({ acc }) {
     setRequest('');
   };
   return html`
-    <${Section} id="devices-title" title=${t('account.devices_title')}>
-      <${RowList} items=${acc.devices} keyOf=${(d) => d.id} label=${t('account.devices_title')}
-        render=${(d) => html`
-          <${Row} title=${d.this ? t('account.this_device') : t('account.other_device')}>
-            <${Disclosure} kind="details" summary=${t('account.device_key')}>
-              <${Facts} rows=${[[t('account.device_key'), d.id]]} />
-            <//>
-          <//>`} />
-      <${Disclosure} summary=${t('account.add_device')}>
-        <p class="rf-ui-help">${t('account.add_device_help')}</p>
-        <${Field} id="device-request" label=${t('account.device_request')}>
-          <${TextArea} value=${request} onInput=${setRequest} rows="3" spellcheck=${false} class="ag-code-area" />
+    <div id="devices-title">
+      <${Disclosure} kind="more" summary=${t('account.devices_title')}>
+        <${RowList} items=${acc.devices} keyOf=${(d) => d.id} label=${t('account.devices_title')}
+          render=${(d) => html`
+            <${Row} title=${d.this ? t('account.this_device') : t('account.other_device')}>
+              <${Disclosure} kind="details" summary=${t('account.device_key')}>
+                <${Facts} rows=${[[t('account.device_key'), d.id]]} />
+              <//>
+            <//>`} />
+        <${Disclosure} summary=${t('account.add_device')}>
+          <p class="rf-ui-help">${t('account.add_device_help')}</p>
+          <${Field} id="device-request" label=${t('account.device_request')}>
+            <${TextArea} value=${request} onInput=${setRequest} rows="3" spellcheck=${false} class="ag-code-area" />
+          <//>
+          <${ErrorLine} text=${error} />
+          <div class="rf-ui-actions">
+            <${ActionButton} kind="secondary" label=${t('account.add_device_action')} busyLabel=${t('account.add_device_busy')}
+              run=${add} errorTo=${setError} />
+          </div>
         <//>
-        <${ErrorLine} text=${error} />
-        <div class="rf-ui-actions">
-          <${ActionButton} kind="secondary" label=${t('account.add_device_action')} busyLabel=${t('account.add_device_busy')}
-            run=${add} errorTo=${setError} />
-        </div>
       <//>
-    <//>`;
+    </div>`;
 }
 
 function NewKit() {
@@ -231,13 +233,16 @@ function Requests({ acc }) {
 }
 
 function Recovery({ acc }) {
+  const needsAttention = !acc.kit_saved || acc.requests.length > 0;
   return html`
-    <${Section} id="recovery-title" title=${t('account.recovery_title')}>
-      <p>${t(acc.kit_saved ? 'account.kit_saved' : 'account.kit_unsaved')}</p>
-      <${NewKit} />
-      <${Guardians} acc=${acc} />
-      <${Requests} acc=${acc} />
-    <//>`;
+    <div id="recovery-title">
+      <${Disclosure} kind="more" open=${needsAttention} summary=${t('account.recovery_title')}>
+        <p>${t(acc.kit_saved ? 'account.kit_saved' : 'account.kit_unsaved')}</p>
+        <${NewKit} />
+        <${Guardians} acc=${acc} />
+        <${Requests} acc=${acc} />
+      <//>
+    </div>`;
 }
 
 // Only a person with an email address or an ORCID iD can be found by one.
@@ -302,10 +307,10 @@ function View({ query }) {
       ${() => html`
         <${Alerts} alerts=${acc.data.value.alerts} />
         <${Me} ov=${ov} />
+        <${Slot} name="account.sections" />
+        <${Findable} ov=${ov} />
         <${Devices} acc=${acc.data.value} />
         <${Recovery} acc=${acc.data.value} />
-        <${Findable} ov=${ov} />
-        <${Slot} name="account.sections" />
         <${SignOut} />`}
     <//>`;
 }

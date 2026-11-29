@@ -20,7 +20,6 @@
   "reindex_progress": "Refreshing index ({done} of {total}).",
   "kinds": "Kinds",
   "kind_all": "All kinds",
-  "kind_findings": "Findings",
   "kind_empty": "Nothing of this kind yet.",
   "connect": "Add a source",
   "untitled": "Item with no title",

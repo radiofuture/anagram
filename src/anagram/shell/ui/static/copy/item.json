@@ -5,7 +5,6 @@
   "kind": "Kind",
   "bucket": "Bucket",
   "bucket_saved": "Bucket changed to {bucket}.",
-  "bucket_reason": "Why it is here",
   "bucket_by_person": "Chosen by you",
   "date_proof": "Date proof",
   "date_proof_at": "Recorded {date}",

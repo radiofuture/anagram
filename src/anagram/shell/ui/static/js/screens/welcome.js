@@ -104,12 +104,14 @@ function SignInAgain({ status }) {
   const shown = error || (status.state === 'error' ? status.error : '');
   return html`
     <${Screen} title=${t('welcome.again_title')} lead=${t('welcome.again_lead')}>
-      <${ErrorLine} text=${shown} />
-      <${Working} status=${status} />
-      <div class="rf-ui-actions ag-actions">
-        <${ActionButton} label=${t('welcome.again_action')} busyLabel=${t('welcome.signin_busy')}
-          run=${start('/api/signin', () => ({}))} errorTo=${setError} />
-      </div>
+      <${TaskPanel} label=${t('welcome.again_title')}>
+        <${ErrorLine} text=${shown} />
+        <${Working} status=${status} />
+        <div class="rf-ui-actions">
+          <${ActionButton} label=${t('welcome.again_action')} busyLabel=${t('welcome.signin_busy')}
+            run=${start('/api/signin', () => ({}))} errorTo=${setError} />
+        </div>
+      <//>
     <//>`;
 }
 
@@ -178,26 +180,32 @@ function Invite() {
   return html`
     <${Screen} title=${words.title} lead=${words.lead} step=${{ n: 1, of: STEPS }} resources=${[info]}>
       ${() => html`
-        <${ErrorLine} text=${shown} />
-        <${Working} status=${status} />
+        <${TaskPanel} label=${words.title}>
+          <${ErrorLine} text=${shown} />
+          <${Working} status=${status} />
+          ${
+            !busy &&
+            html`
+            ${!pending && html`<${InviteField} value=${typed} onInput=${setTyped} help=${t('welcome.invite_help')} />`}
+            <${Field} id="join-name" label=${t('welcome.name_label')}>
+              <${TextInput} value=${shownName} onInput=${setName} autocomplete="name" />
+            <//>
+            ${
+              askEmail &&
+              html`
+              <${Field} id="join-email" label=${t('welcome.email_label')} help=${t('welcome.email_help')}>
+                <${TextInput} type="email" value=${email} onInput=${setEmail} autocomplete="email" />
+              <//>`
+            }
+            <div class="rf-ui-actions">
+              <${ActionButton} label=${t('welcome.join_action')} busyLabel=${t('welcome.working')}
+                run=${start('/api/join/start', body(pending ? undefined : typed))} errorTo=${setError} />
+            </div>`
+          }
+        <//>
         ${
           !busy &&
           html`
-          ${!pending && html`<${InviteField} value=${typed} onInput=${setTyped} help=${t('welcome.invite_help')} />`}
-          <${Field} id="join-name" label=${t('welcome.name_label')}>
-            <${TextInput} value=${shownName} onInput=${setName} autocomplete="name" />
-          <//>
-          ${
-            askEmail &&
-            html`
-            <${Field} id="join-email" label=${t('welcome.email_label')} help=${t('welcome.email_help')}>
-              <${TextInput} type="email" value=${email} onInput=${setEmail} autocomplete="email" />
-            <//>`
-          }
-          <div class="rf-ui-actions ag-actions">
-            <${ActionButton} label=${t('welcome.join_action')} busyLabel=${t('welcome.working')}
-              run=${start('/api/join/start', body(pending ? undefined : typed))} errorTo=${setError} />
-          </div>
           ${
             pending &&
             html`

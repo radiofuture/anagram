@@ -22,6 +22,7 @@ the formats are locked. A change makes a new version (`v2`). It never changes
 | [understanding.md](understanding.md) | Item kinds (`anagram.item_kind.v1`), model providers, the `understand` stage, proposals, scoped retrieval, Ask, timeline, assistant access (MCP) (draft; no committed format) |
 | [trust.md](trust.md) | Trust policy of a person (draft): tiers, allow and deny, signed document. Schema `anagram.trust_policy.v1` |
 | [pack.md](pack.md) | Matching enclave input (draft): pack `anagram.pack.v1` with size budgets, known object `anagram.known.v1` (binary), refresh, migration. Schema `schemas/pack.schema.json` |
+| [pack-v2.md](pack-v2.md) | Matching enclave input v2 (draft): pack `anagram.pack.v2` with delta-synced archive cards inside the 65,536-byte upload envelope and two-tier sealed enclave archive store. Schema `schemas/pack-v2.schema.json` |
 | [enclave-messages.md](enclave-messages.md) | App, node and enclave messages (draft): sealed request envelope, receipt, slot, answer, withdrawal, cover, fetch API, node request signature, error codes. Schema `schemas/enclave-messages.schema.json` |
 | [network.md](network.md) | Network roster, control events, node and member credentials (Biscuit, JSON fallback), person signing key and moves (draft). Schema `schemas/network.schema.json` |
 | [enclave-trust.md](enclave-trust.md) | Matching enclave trust (draft): release transparency log and entry kinds, attestation document `anagram.operator_attestation.v3`, verifier profiles, key custody, anti-rollback, tombstones, deletion |
@@ -83,6 +84,7 @@ verifier must refuse a schema that it does not know.
 | `anagram.recovery_request.v1`, `anagram.guardian_approval.v1` | vault.md |
 | `anagram.trust_policy.v1` (draft) | trust.md |
 | `anagram.pack.v1`, `anagram.known.v1` (draft) | pack.md |
+| `anagram.pack.v2` (draft) | pack-v2.md |
 | `anagram.enclave.receipt.v1`, `anagram.enclave.slot.v1`, `anagram.enclave.answer.v1`, `anagram.enclave.withdrawal.v1`, `anagram.enclave.cover.v1` (draft) | enclave-messages.md |
 | `anagram.control_event.v1`, `anagram.net.roster_checkpoint.v1`, `anagram.net.policy.v1`, `anagram.member_credential.v1`, `anagram.node_credential.v1`, `anagram.net.credential_request.v1` (draft) | network.md |
 

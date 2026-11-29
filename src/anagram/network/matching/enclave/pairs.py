@@ -20,6 +20,7 @@ from anagram.network.formats import enclave as m
 from anagram.network.formats import pack as packs
 from anagram.network.formats.roster import Network
 from anagram.network.formats.strict import Refused
+from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.funnel import PackMatch, Party, eligible
 from anagram.network.matching.enclave.ledger import Ledger
 from anagram.network.matching.enclave.slot_release import ReleaseDenied, check_item, check_reveal
@@ -32,6 +33,7 @@ class Matching:
     new_id: Callable[[], str]  # random proposal IDs
     count: Callable[[str], None]  # counts an event of the instance (`release_denied`)
     removals_at: int = -1  # control events applied at the last removal pass (7.1)
+    archive: ArchiveStore | None = None
 
     # ---- live packs ---------------------------------------------------------
 
@@ -44,7 +46,7 @@ class Matching:
         node = self.net.nodes.get(s.facts["node"])
         if node is None or not self._usable(subject, s.facts):
             return None
-        return Party(subject, s.facts["pid"], node, s.pack)
+        return Party(subject, s.facts["pid"], node, s.pack, archive_root=s.archive_root)
 
     def _member(self, subject: str, facts: JsonObject) -> cred.MemberFacts:
         return cred.MemberFacts(
@@ -84,7 +86,9 @@ class Matching:
             if facts is not None and self.net.removes(
                 self._member(subject, facts), self._token(facts)
             ):
-                ledger.erase(subject, s.version, now, "removed")
+                erased_archive = ledger.erase(subject, s.version, now, "removed")
+                if erased_archive is not None and self.archive is not None:
+                    self.archive.delete_archive(erased_archive)
         self.removals_at = applied
 
     # ---- the sweep and the reveal --------------------------------------------
@@ -149,7 +153,7 @@ class Matching:
             item = {"kind": "empty"}
             if s.item is not None:
                 try:
-                    item = check_item(ledger, s.subject, s.item)
+                    item = check_item(ledger, s.subject, s.item, archive=self.archive)
                 except ReleaseDenied:
                     self.count("release_denied")
             reply = bytes.fromhex(s.reply_key)

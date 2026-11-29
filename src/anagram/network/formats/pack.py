@@ -178,7 +178,7 @@ def size_of(value: Any) -> int:
     return len(canonical_json(value))
 
 
-def _budget(doc: JsonObject, name: str, limits: Limits) -> None:
+def check_budget(doc: JsonObject, name: str, limits: Limits) -> None:
     need(size_of(doc[name]) <= limits.budgets[name], "too_large", name)
 
 
@@ -208,7 +208,7 @@ def _lines(doc: JsonObject, limits: Limits) -> set[str]:
     return ids
 
 
-def _readings(doc: JsonObject, limits: Limits) -> None:
+def check_readings(doc: JsonObject, limits: Limits) -> None:
     items = doc["readings"]
     need(isinstance(items, list) and len(items) <= limits.readings, "bad_message", "readings")
     for r in items:
@@ -238,7 +238,7 @@ def _fact(f: Any) -> tuple[str, int, int, str]:
     return (kind, -1 if arg is None else 0, arg if isinstance(arg, int) else 0, str(arg))
 
 
-def _facts(doc: JsonObject) -> None:
+def check_facts(doc: JsonObject) -> None:
     items = doc["facts"]
     need(isinstance(items, list) and len(items) <= 150, "bad_message", "facts")
     keys = [_fact(f) for f in items]
@@ -260,7 +260,7 @@ def _charter(doc: JsonObject) -> None:
     intval(c["weekly_cap"], 1, WEEKLY_CAP_MAX, "weekly_cap")
 
 
-def _deny(doc: JsonObject) -> None:
+def check_deny(doc: JsonObject) -> None:
     d = exact(doc["deny"], {"domains", "nodes", "rors"}, "deny")
     patterns = {"domains": DOMAIN, "nodes": NODE_ID, "rors": ROR}
     total = 0
@@ -274,7 +274,7 @@ def _deny(doc: JsonObject) -> None:
 SUBJECT_REF = re.compile(r"^(person:[0-9a-f]{64}|pid:[0-9a-f]{32})$")
 
 
-def _block(doc: JsonObject, line_ids: set[str]) -> None:
+def check_block(doc: JsonObject, line_ids: set[str]) -> None:
     b = exact(doc["block"], {"hide", "people"}, "block")
     for v in sorted_unique(b["people"], 128, "block people"):
         hexval(v, SUBJECT_REF, "block people")
@@ -290,7 +290,7 @@ def _block(doc: JsonObject, line_ids: set[str]) -> None:
     need(len(b["people"]) + len(hide) <= 128, "bad_message", "block: at most 128 entries")
 
 
-def _header(doc: JsonObject, ctx: Context) -> None:
+def check_header(doc: JsonObject, ctx: Context) -> None:
     enum(doc["kind"], ("group", "person"), "kind")
     hexval(doc["subject"], HEX32, "subject")
     check_x25519_public(
@@ -376,22 +376,22 @@ def check_pack_bytes(body: bytes, ctx: Context) -> tuple[JsonObject, cred.Member
     need(isinstance(doc, dict), "bad_message", "object")
     need(doc.get("schema") in ctx.schemas, "unsupported_schema", str(doc.get("schema")))
     exact(doc, FIELDS, "pack")
-    _header(doc, ctx)
+    check_header(doc, ctx)
     limits = LIMITS[doc["kind"]]
     line_ids = _lines(doc, limits)
-    _readings(doc, limits)
-    _facts(doc)
+    check_readings(doc, limits)
+    check_facts(doc)
     _charter(doc)
     concepts(doc["topics"], 64, "topics")
-    _deny(doc)
-    _block(doc, line_ids)
+    check_deny(doc)
+    check_block(doc, line_ids)
     teasers = doc["teasers"]
     need(isinstance(teasers, list) and len(teasers) <= 3, "bad_message", "teasers")
     for t in teasers:
         text(t, 100, "teaser")
     need(ctx.teasers_allowed or not teasers, "bad_message", "teasers not allowed (E1 a)")
     for name in limits.budgets:
-        _budget(doc, name, limits)
+        check_budget(doc, name, limits)
     need(sig_ok(doc, TAG_SIGN, doc["subject"]), "bad_signature", "pack")
     facts = check_credential(doc, ctx)
     return doc, facts

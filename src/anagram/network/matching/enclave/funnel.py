@@ -87,6 +87,7 @@ class Party:
     pid: str | None
     node: JsonObject  # roster node record: "id", "domain", "ror", ...
     pack: JsonObject
+    archive_root: str | None = None
 
     @property
     def node_id(self) -> str:
@@ -309,9 +310,9 @@ class Sweep:
     disagreements: int = 0
 
 
-def line_digest(pack: JsonObject) -> str:
-    """Material change digest: the lines, readings, topics, charter, scope
-    and the lists that change the pair's input."""
+def line_digest(pack: JsonObject, archive_root: str | None = None) -> str:
+    """Material change digest: the lines, readings, topics, charter, scope,
+    lists that change the pair's input, and Tier-2 `archive_root` when present."""
     material: JsonObject = {
         "block": pack["block"],
         "charter": pack["charter"],
@@ -320,6 +321,8 @@ def line_digest(pack: JsonObject) -> str:
         "readings": pack.get("readings", []),
         "topics": pack.get("topics", []),
     }
+    if archive_root is not None:
+        material["archive_root"] = archive_root
     return hashlib.sha256(canonical_json(material)).hexdigest()
 
 
@@ -648,7 +651,10 @@ class PackMatch:
         ready: list[Proposal] = []
         candidates = self.stage1(parties, changed)
         for a, b in sorted({(a, b) for a, b, _ in candidates}):
-            digests = [line_digest(parties[a].pack), line_digest(parties[b].pack)]
+            digests = [
+                line_digest(parties[a].pack, parties[a].archive_root),
+                line_digest(parties[b].pack, parties[b].archive_root),
+            ]
             if ledger.decided.get(pair_key(a, b)) == digests:
                 continue  # one decision for each pair and material change
             ledger.decided[pair_key(a, b)] = digests
@@ -699,7 +705,10 @@ class PackMatch:
             a, b, kind = w["a"], w["b"], w["kind"]
             if (a, b, kind) in fresh or a not in parties or b not in parties:
                 continue  # judged again in this sweep, or a pack is dormant
-            digests = [line_digest(parties[a].pack), line_digest(parties[b].pack)]
+            digests = [
+                line_digest(parties[a].pack, parties[a].archive_root),
+                line_digest(parties[b].pack, parties[b].archive_root),
+            ]
             if digests != w["digests"] or not self._may(ledger, parties, a, b, kind, now):
                 del ledger.waiting[key]
                 continue
@@ -724,7 +733,10 @@ class PackMatch:
                 ledger.waiting[key] = {
                     "a": p.a,
                     "b": p.b,
-                    "digests": [line_digest(pa.pack), line_digest(pb.pack)],
+                    "digests": [
+                        line_digest(pa.pack, pa.archive_root),
+                        line_digest(pb.pack, pb.archive_root),
+                    ],
                     "kind": p.kind,
                     "reasons": p.reasons,
                     "score": round(p.score * SCORE_SCALE),
@@ -771,5 +783,5 @@ def _reasons(hits: list[Hit], subject: str) -> list[str]:
 
 def _evidence(a: Party, b: Party) -> str:
     """What the decision used, by hash only (spec/matching.md 4)."""
-    used = [[p.subject, p.pack["version"], line_digest(p.pack)] for p in (a, b)]
+    used = [[p.subject, p.pack["version"], line_digest(p.pack, p.archive_root)] for p in (a, b)]
     return tagged_hash(TAG_EVIDENCE, canonical_json(used)).hex()

@@ -268,6 +268,7 @@ class HandoffSteps:
         self.signed.max_seen = max(self.signed.max_seen, self.journal.ledger.max_seen)
         self.journal.counter = latest["counter"] + 1
         self.journal.cosigned = latest["counter"]
+        self.journal.gc_blobs_on_restart(keep_pending=False)
         self.pending_epoch = None
         self.last_digest = view.digests[view.entries.index(latest)].hex()
         self.role = Role.WRITER

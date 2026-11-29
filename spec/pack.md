@@ -7,7 +7,8 @@ Schema: [schemas/pack.schema.json](schemas/pack.schema.json). Vectors:
 `src/anagram/network/formats/pack.py`; the vector generator
 `src/anagram/vectors/net/` calls it.
 
-Related documents: [enclave-messages.md](enclave-messages.md) (how a pack
+Related documents: [pack-v2.md](pack-v2.md) (`anagram.pack.v2` and the two-tier
+enclave archive store), [enclave-messages.md](enclave-messages.md) (how a pack
 travels, receipts, errors), [network.md](network.md) (member credential,
 person key, roster), [enclave-trust.md](enclave-trust.md) (attestation,
 transparency log, key custody, replay, tombstones, deletion),
@@ -509,7 +510,7 @@ reveal gives ([enclave-messages.md](enclave-messages.md) section 6.4).
 
 - A receiver must refuse a `schema` that the release does not accept
   (`unsupported_schema`).
-- A new pack version (`anagram.pack.v2`) comes with a release. During the
+- A new pack version (`anagram.pack.v2`, defined in [pack-v2.md](pack-v2.md)) comes with a release. During the
   **overlap** of that release with the one before it (7 days), the enclave accepts both versions. `accepted_schemas` of the
   `matching` descriptor lists the accepted schemas.
 - The app changes to the new version at its next daily upload after it

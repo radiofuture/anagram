@@ -50,6 +50,7 @@ from anagram.core.crypto import aead
 from anagram.core.crypto.signing import SigningKey
 from anagram.core.files import atomic_write
 from anagram.network.formats.strict import Refused
+from anagram.network.matching.enclave.archive import BLOB_KEY
 from anagram.network.matching.enclave.funnel import EngineFactory
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
 from anagram.network.matching.enclave.instance import EnclaveInstance
@@ -98,6 +99,43 @@ class DiskSnapshots(MutableMapping[int, bytes]):
 
     def __len__(self) -> int:
         return sum(1 for _ in self.dir.glob("*.snapshot"))
+
+
+class DiskBlobs(MutableMapping[str, bytes]):
+    """Sealed Tier-2 archive blobs on the host disk, one immutable file per
+    `(archive_id, seq)` under `<snapshots>/blobs`. Filenames contain only the
+    random 16-byte hex `archive_id` and 12-digit sequence number (zero subject
+    key traces on untrusted disk)."""
+
+    def __init__(self, directory: Path) -> None:
+        self.dir = directory
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, key: str) -> Path:
+        if not BLOB_KEY.match(key):
+            raise KeyError(key)
+        return self.dir / f"{key}.blob"
+
+    def __getitem__(self, key: str) -> bytes:
+        try:
+            return self._path(key).read_bytes()
+        except FileNotFoundError:
+            raise KeyError(key) from None
+
+    def __setitem__(self, key: str, data: bytes) -> None:
+        atomic_write(self._path(key), data)
+
+    def __delitem__(self, key: str) -> None:
+        try:
+            self._path(key).unlink()
+        except FileNotFoundError:
+            raise KeyError(key) from None
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(p.stem for p in self.dir.glob("*.blob") if BLOB_KEY.match(p.stem)))
+
+    def __len__(self) -> int:
+        return sum(1 for p in self.dir.glob("*.blob") if BLOB_KEY.match(p.stem))
 
 
 class SealedFile:
@@ -201,7 +239,13 @@ class EnclaveHost:
         rel = Release(release.release, tuple(release.descriptors))
         reference = release.release["profiles"][PROFILE]["reference"]
         platform = SimulatedPlatform(dev_root, reference)
-        host = Host(log_client, feed, clock, disk=DiskSnapshots(snapshots))
+        host = Host(
+            log_client,
+            feed,
+            clock,
+            disk=DiskSnapshots(snapshots),
+            blobs=DiskBlobs(snapshots / "blobs"),
+        )
         sealed = SealedFile(state_dir)
         factory = engines if engines is not None else engines_from_env()
         record = sealed.read()

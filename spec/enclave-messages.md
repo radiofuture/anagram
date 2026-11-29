@@ -111,7 +111,7 @@ of the pack.
 
 | Class | Body |
 | --- | --- |
-| upload | the canonical JSON of one of: `anagram.pack.v1` ([pack.md](pack.md)), `anagram.enclave.withdrawal.v1` (section 7.1), `anagram.enclave.cover.v1` (section 7.2) |
+| upload | the canonical JSON of one of: `anagram.pack.v1` ([pack.md](pack.md)), `anagram.pack.v2` ([pack-v2.md](pack-v2.md), when listed in `accepted_schemas`), `anagram.enclave.withdrawal.v1` (section 7.1), `anagram.enclave.cover.v1` (section 7.2) |
 | known | the binary known object `anagram.known.v1` ([pack.md](pack.md) section 9) |
 | answer | the canonical JSON of `anagram.enclave.answer.v1` (section 5) or of `anagram.enclave.answer_filler.v1` (section 5.4) |
 
@@ -427,9 +427,11 @@ GET /enclave/slots/{address}      (node, member session)
   pair get different IDs; nothing links the two.
 - `type`: a match type ([pack.md](pack.md) section 3.3). `protocol`:
   `anagram.fit.<type>.v1`.
-- `reasons`: 1 to 4 line IDs **of my own pack** (the wants and offers of mine
-  that the decision used), ascending, no repeats. The app shows the text of
-  those lines from the pack of version `pack_version`, which it keeps. No
+- `reasons`: 1 to 4 line or archive card IDs **of my own pack or archive**
+  (Tier-1 wants and offers matching `^[ow](0[1-9]|1[0-9]|20)$`, or Tier-2
+  archive card IDs matching `^a[0-9a-f]{16}$` per [pack-v2.md](pack-v2.md)),
+  ascending, no repeats. The app shows the text of those lines or archive cards
+  from the pack of version `pack_version` (and local archive), which it keeps. No
   text of the peer, no score, rank, count, affiliation or known mark is in a
   proposal.
 - `checkpoints`: the three answer checkpoints of section 5.3, each as the

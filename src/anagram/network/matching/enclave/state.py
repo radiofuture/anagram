@@ -103,10 +103,12 @@ class Release:
 
 @dataclass
 class Host:
-    """What the operator gives a line: disk for sealed snapshots, the log,
-    the control feed and the host clock. All untrusted."""
+    """What the operator gives a line: disk for sealed snapshots, blobs for
+    sealed Tier-2 archives, the log, the control feed and the host clock.
+    All untrusted."""
 
     log: LogPort
     feed: FeedPort
     clock: Callable[[], int]
     disk: MutableMapping[int, bytes] = field(default_factory=dict)
+    blobs: MutableMapping[str, bytes] = field(default_factory=dict)

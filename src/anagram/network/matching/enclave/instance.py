@@ -45,6 +45,7 @@ from anagram.network.formats.strict import (
     parse_time,
 )
 from anagram.network.matching.enclave import intake
+from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.funnel import EngineFactory, PackMatch, Rules
 from anagram.network.matching.enclave.handoff_steps import Handoff, HandoffSteps
 from anagram.network.matching.enclave.instance_keys import InstanceKeys
@@ -95,14 +96,16 @@ class EnclaveInstance(HandoffSteps):
     nonces: dict[tuple[str, str], int] = field(default_factory=dict)  # (node, nonce) -> time
     issuance: Issuance = field(default_factory=Issuance)  # from the public log, not state
     net: Network = field(init=False)
+    archive: ArchiveStore = field(init=False)
     matching: Matching = field(init=False)
 
     def __post_init__(self) -> None:
         body = self.release.matching
         self.net = Network(body["network"], body["roster_key"])
+        self.archive = ArchiveStore(self.host.blobs)
         rules = Rules.of(self.release.kind("matching")[0])
         match = PackMatch(self.engines(self.release.kind("model")), rules)
-        self.matching = Matching(self.net, match, self.new_id, self._count)
+        self.matching = Matching(self.net, match, self.new_id, self._count, archive=self.archive)
 
     @property
     def log(self) -> LogPort:
@@ -158,7 +161,13 @@ class EnclaveInstance(HandoffSteps):
                 raise Refused("snapshot_unknown", "header")
             return body
 
-        return Journal(ledger=ledger, snapshots=self.host.disk, seal=seal, unseal=unseal)
+        return Journal(
+            ledger=ledger,
+            snapshots=self.host.disk,
+            blobs=self.host.blobs,
+            seal=seal,
+            unseal=unseal,
+        )
 
     def _restored(self) -> None:
         """The line state came back from a snapshot: run the removal pass
@@ -256,7 +265,8 @@ class EnclaveInstance(HandoffSteps):
         if self.journal is None:
             raise Refused("unavailable", "no line state")
         ledger = self.journal.ledger
-        ledger.expire(now)
+        for aid in ledger.expire(now):
+            self.archive.delete_archive(aid)
         for pair_id in ledger.ready_pairs(now):
             self.matching.try_reveal(ledger, pair_id, now)
         day = now // DAY + 1
@@ -397,6 +407,7 @@ class EnclaveInstance(HandoffSteps):
                 roster_fresh=self._roster_fresh(now),
                 issuance=self.issuance,
                 issuance_limit=policy_limit(self.net.policy_at(now)),
+                archive=self.archive,
             )
             if req.cls == m.CLASS_UPLOAD:
                 intake.take_upload(body, gate)

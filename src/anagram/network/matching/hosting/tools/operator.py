@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,13 +59,19 @@ def simulated_descriptors(
     min_people: int = 2,
     min_nodes: int = 1,
     statement: str = STATEMENT,
+    accepted_schemas: Sequence[str] | None = None,
 ) -> list[JsonObject]:
     """The descriptor set of a `simulated` release (spec/enclave-trust.md
     3.6): the matching rules, the vocabulary, and the two test engines."""
+    schemas = (
+        sorted(set(accepted_schemas))
+        if accepted_schemas is not None
+        else ["anagram.known.v1", "anagram.pack.v1"]
+    )
     docs = [
         {
             "body": {
-                "accepted_schemas": ["anagram.known.v1", "anagram.pack.v1"],
+                "accepted_schemas": schemas,
                 "anonymity_min_nodes": min_nodes,
                 "anonymity_min_people": min_people,
                 "answer_day": answer_day,

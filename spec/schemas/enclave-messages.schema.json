@@ -128,7 +128,7 @@
             "id": {"$ref": "#/$defs/hex16"},
             "type": {"$ref": "#/$defs/matchType"},
             "protocol": {"type": "string", "pattern": "^anagram\\.fit\\.[a-z_]+\\.v1$"},
-            "reasons": {"type": "array", "items": {"type": "string", "pattern": "^[ow](0[1-9]|1[0-9]|20)$"}, "minItems": 1, "maxItems": 4, "uniqueItems": true},
+            "reasons": {"type": "array", "items": {"type": "string", "pattern": "^[ow](0[1-9]|1[0-9]|20)$|^a[0-9a-f]{16}$"}, "minItems": 1, "maxItems": 4, "uniqueItems": true},
             "pack_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
             "checkpoints": {"type": "array", "items": {"$ref": "#/$defs/time"}, "minItems": 3, "maxItems": 3},
             "expires": {"$ref": "#/$defs/time"}

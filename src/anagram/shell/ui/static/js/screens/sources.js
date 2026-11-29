@@ -35,6 +35,7 @@ import {
   openSheet,
 } from '../components/index.js';
 import {
+  BucketPresetChoice,
   DriveChoice,
   KindGrid,
   MailChoice,
@@ -194,8 +195,19 @@ function List() {
   const [error, setError] = useState('');
   const [checked, setChecked] = useState('');
   const check = async () => {
-    const out = await mutate('POST', '/api/sources/refresh', undefined, { invalidate: ['/api/sources'] });
+    const out = await mutate('POST', '/api/sources/refresh', undefined, {
+      invalidate: ['/api/sources', '/api/buckets'],
+    });
     setChecked(t('sources.checked', { new: out.new, changed: out.changed }));
+  };
+  const reindex = async () => {
+    const out = await mutate(
+      'POST',
+      '/api/sources/reindex',
+      { stage: 'enrich' },
+      { invalidate: ['/api/sources', '/api/buckets'] },
+    );
+    setChecked(t('sources.reindexed', { n: out.queued }));
   };
   return html`
     <${Screen} title=${t('sources.title')} resources=${[sources]}>
@@ -216,8 +228,12 @@ function List() {
               html`
               <p class="rf-ui-help">${t('sources.helper', { time: hourOf(helper.last_cycle_at) })}</p>`
             }
-            <${ActionButton} kind="quiet" label=${t('sources.check')} busyLabel=${t('sources.check_busy')}
-              run=${check} errorTo=${setError} />
+            <div class="ag-sources-foot-actions">
+              <${ActionButton} kind="quiet" label=${t('sources.reindex')} busyLabel=${t('sources.reindex_busy')}
+                run=${reindex} errorTo=${setError} />
+              <${ActionButton} kind="quiet" label=${t('sources.check')} busyLabel=${t('sources.check_busy')}
+                run=${check} errorTo=${setError} />
+            </div>
           </div>
           <${ErrorLine} text=${error} />
           <${StatusLine} state="saved" text=${checked} />
@@ -385,6 +401,35 @@ function Include({ source, kind, open, onOpen }) {
     <//>`;
 }
 
+/** Default bucket role for a source (Gmail stays protected). */
+function BucketPreset({ source }) {
+  const [shown, setShown] = useState(null);
+  const [saved, setSaved] = useState('');
+  const [error, setError] = useState('');
+  if (source.kind === 'gmail') return null;
+  const value = shown || source.bucket_preset || 'auto';
+  const change = async (preset) => {
+    setShown(preset);
+    setSaved('');
+    setError('');
+    try {
+      await patchSource(source.id, { bucket_preset: preset });
+      const text = t('sources.preset_saved', { preset: t(`sources.preset_${preset}`) });
+      setSaved(text);
+      announce(text);
+    } catch (err) {
+      setError(err.message);
+    }
+    setShown(null);
+  };
+  return html`
+    <div class="ag-source-preset-block">
+      <${BucketPresetChoice} id="detail-preset" value=${value} onChange=${change} />
+      <${ErrorLine} text=${error} />
+      <${StatusLine} state="saved" text=${saved} />
+    </div>`;
+}
+
 /** Who can read a source: only you, or a lab. */
 function Space({ source, kind }) {
   const [error, setError] = useState('');
@@ -463,6 +508,7 @@ function Detail({ id }) {
           <${Work} source=${data} />
           <${Fault} source=${data} kind=${kind} onChoose=${() => setChoosing(true)} />
           ${!data.fault && html`<${Controls} source=${data} />`}
+          <${BucketPreset} source=${data} />
           <${Space} source=${data} kind=${kind} />
           <${Include} source=${data} kind=${kind} open=${choosing} onOpen=${setChoosing} />
           <${Skipped} source=${data} />

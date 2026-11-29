@@ -7,6 +7,19 @@
   "check": "Check sources now",
   "check_busy": "Reading your sources…",
   "checked": "New items: {new}. Changed items: {changed}.",
+  "reindex": "Refresh index",
+  "reindex_busy": "Refreshing index…",
+  "reindexed": {
+    "one": "Queued {n} item to refresh.",
+    "other": "Queued {n} items to refresh."
+  },
+  "preset_title": "Folder role",
+  "preset_help": "Choose how Anagram sorts items from this source.",
+  "preset_auto": "Auto-sort",
+  "preset_own_work": "Your work",
+  "preset_reading": "Reading",
+  "preset_confidential": "Confidential",
+  "preset_saved": "Folder role changed to {preset}.",
   "items": {
     "one": "{n} item",
     "other": "{n} items"

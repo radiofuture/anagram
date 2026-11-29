@@ -12,10 +12,12 @@ suggestions.
     PUT    /api/labs/{lab_id}/models            the lab model: {"profile", "lab_text"} (PI or admin)
     GET    /api/sources/{sid}/recipients        the models that may read a source
     PUT    /api/sources/{sid}/recipients
+    GET    /api/buckets?space=                  each bucket with its count and re-index status
     GET    /api/kinds?space=                    each kind with its count
-    GET    /api/items?space=&kind=&q=&cursor=&limit=
+    GET    /api/items?space=&kind=&bucket=&q=&cursor=&limit=
     GET    /api/items/{ref}                     claims, names, links, versions
     PUT    /api/items/{ref}/kind                the correction of the person
+    PUT    /api/items/{ref}/bucket              sticky bucket override + TrustPolicy sync
     GET    /api/suggestions                     proposed findings
     POST   /api/suggestions/{id}                {"action": "later" | "dismiss"}
     GET    /api/search?q=&space=&kind=&since=&k=  scoped search
@@ -99,6 +101,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     def set_recipients(sid: str, body: dict = Body(...)) -> dict:
         return models_ui.set_recipients(sid, body_dict(body).get("allow"))
 
+    @app.get("/api/buckets")
+    def buckets(space: str | None = None) -> dict:
+        return understanding.bucket_counts(space)
+
     @app.get("/api/kinds")
     def kinds(space: str | None = None) -> list[dict]:
         return understanding.kind_counts(space)
@@ -107,11 +113,12 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     def items(
         space: str | None = None,
         kind: str | None = None,
+        bucket: str | None = None,
         q: str | None = None,
         cursor: str | None = None,
         limit: str | None = None,  # the service parses it, for one error shape
     ) -> dict:
-        return understanding.items(space, kind, q, cursor, limit)
+        return understanding.items(space, kind, q, cursor, limit, bucket=bucket)
 
     @app.get("/api/items/{ref}")
     def item(ref: str) -> dict:
@@ -120,6 +127,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     @app.put("/api/items/{ref}/kind")
     def set_kind(ref: str, body: dict = Body(...)) -> dict:
         return understanding.set_kind(ref, body_dict(body).get("kind"))
+
+    @app.put("/api/items/{ref}/bucket")
+    def set_bucket(ref: str, body: dict = Body(...)) -> dict:
+        return understanding.set_bucket(ref, body_dict(body).get("bucket"))
 
     @app.get("/api/suggestions")
     def suggestions() -> list[dict]:

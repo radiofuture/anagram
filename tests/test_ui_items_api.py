@@ -21,10 +21,12 @@ pytestmark = pytest.mark.usefixtures("no_network")
 
 LAB = "lab:lab-0123456789abcdef"
 ROUTES = (
+    ("GET", "/api/buckets"),
     ("GET", "/api/kinds"),
     ("GET", "/api/items"),
     ("GET", "/api/items/item:1"),
     ("PUT", "/api/items/item:1/kind"),
+    ("PUT", "/api/items/item:1/bucket"),
     ("GET", "/api/suggestions"),
     ("POST", "/api/suggestions/some-id"),
 )
@@ -73,7 +75,7 @@ def test_item_routes_obey_the_local_ui_boundary(tmp_path):
         (m, r.path.replace("{ref}", "item:1").replace("{draft_id}", "some-id"))
         for r in ui.app.routes
         for m in getattr(r, "methods", None) or ()
-        if r.path.startswith(("/api/kinds", "/api/items", "/api/suggestions"))
+        if r.path.startswith(("/api/buckets", "/api/kinds", "/api/items", "/api/suggestions"))
     }
     assert paths == set(ROUTES)
     for method, path in ROUTES:
@@ -110,7 +112,11 @@ def test_items_have_kind_title_and_the_space_of_their_source(ui, tmp_path):
         space = spaces.space_of(idx, sid)
     for row in got["items"]:
         assert set(row) == {
+            "bucket",
+            "bucket_by",
+            "bucket_reason",
             "by",
+            "checkpointed_at",
             "confidence",
             "kind",
             "polarity",

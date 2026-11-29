@@ -1,23 +1,109 @@
-# Indexing: the background helper and plug-ins
+# Indexing: buckets, local OCR, upgrades, and plug-ins
 
-The full rules are in [spec/index.md](../spec/index.md). This page tells you
-how to run the helper and how to write a plug-in.
+When you connect a folder, Git repository, Obsidian vault, Zotero library,
+Google Drive, Gmail, or Notion workspace, Anagram indexes everything **on your
+computer** inside an encrypted SQLCipher store. The full protocol and schema
+rules are in [spec/index.md](../spec/index.md); this guide explains how Anagram
+sorts your files into buckets, reads slides and scanned documents, handles app
+upgrades, runs the background helper, and loads custom plug-ins.
+
+## How Anagram organizes indexed files (4 buckets)
+
+Research folders and connected accounts mix very different kinds of files: your
+own notes and scripts, published papers you are reading, private interviews or
+peer reviews, and system clutter. To keep priority proofs honest, matching
+useful, and sensitive material strictly on your device, Anagram classifies every
+indexed item into **one of four buckets**:
+
+```mermaid
+flowchart LR
+    Sources["Connected sources<br/>Folders · Git · Obsidian · Zotero<br/>Google Drive · Gmail · Notion"]
+    Classify["Local 4-bucket classifier<br/>(synchronous on scan,<br/>refined after conversion)"]
+
+    Own["Your work (own_work)<br/>Notes, code, data, slides,<br/>drafts, coauthored and<br/>agent-directed work"]
+    Read["Reading (reading)<br/>Zotero, papers/, arXiv/DOI<br/>PDFs, cloned third-party repos"]
+    Conf["Confidential (confidential)<br/>Received mail, other-owner Drive,<br/>AI web-research dumps,<br/>IRB/NDA/interview/review folders"]
+    Clut["Clutter (clutter)<br/>OS temp files, build noise,<br/>admin logistics"]
+
+    OutOwn["Priority proofs (auto-checkpointed)<br/>Complementarity matching<br/>Local search and Ask"]
+    OutRead["Local search and Ask<br/>Light topic context only<br/>(no proofs, no offers)"]
+    OutConf["Hard wall: local search only<br/>Blocked from proofs, matching,<br/>external models and MCP"]
+    OutClut["Hidden by default<br/>(never checkpointed or matched)"]
+
+    Sources --> Classify
+    Classify --> Own --> OutOwn
+    Classify --> Read --> OutRead
+    Classify --> Conf --> OutConf
+    Classify --> Clut --> OutClut
+```
+
+| Bucket ID | Library tab | What lands here by default | Priority proofs | Matching | Local search & Ask | External models & MCP |
+| --- | --- | --- | --- | --- | --- | --- |
+| `own_work` | **Your work** | Notes, code, datasets, slides, manuscripts, ORCID works, and coauthored or agent-directed work | Yes (auto-checkpointed) | Yes (drafts lines & inferred readings) | Yes | Only if you opt in |
+| `reading` | **Reading** | Zotero exports & libraries, `papers/` / `literature/` / `reading/` / `references/` folders, PDFs with arXiv or DOI headers, and cloned third-party Git repos | No | Light topic context only (never offers or needs) | Yes | Only if you opt in |
+| `confidential` | **Confidential** | Received mail, other-owner Drive files, web-scraped AI dumps (Perplexity, Deep Research), sensitive folders (`interviews/`, `IRB/`, `HIPAA/`, `NDA/`, `peer-review/`, `1on1/`, `private-notes/`), or items you mark Confidential | No | Never | Private local search only | **Hard wall (blocked)** |
+| `clutter` | **Clutter** | OS & editor temp files, build/system noise, and administrative logistics | No | Never | Hidden by default | Blocked / skipped |
+
+### How authorship and provenance are detected
+
+Classification runs in two passes—first synchronously during scan (so priority
+checkpoints know immediately what belongs to you) and then refined after
+conversion and rules enrichment:
+
+- **Zotero & bibliographies** (`zotero_file`, `zotero_web`, `.csl.json`,
+  `zotero-export.json`): always sorted into **Reading** (`literature`), never
+  priority-checkpointed.
+- **Git & GitHub repositories**: inspects commit author emails and AI
+  `Co-Authored-By:` trailers. Commits with an AI co-author trailer stay in
+  **Your work** as `agent_directed`; collaborator commits in your repo stay in
+  **Your work** as `coauthored`. When your owner emails are known and a cloned
+  repository has zero commits authored by you, the whole repo is sorted into
+  **Reading** (`literature`).
+- **Google Drive & Notion**: your own files and shared-drive collaborations stay
+  in **Your work**, while files owned solely by other people are marked
+  third-party and quarantined into **Confidential**.
+- **Received email & web-scraped AI research dumps**: received messages,
+  quoted replies, and scraped reports (e.g. Perplexity or Deep Research dumps)
+  are quarantined into **Confidential** and stored in `context_chunk` (separate
+  from your own text), so they never feed priority proofs, matching drafts,
+  external models, or MCP assistants.
+
+### Folder roles and sticky overrides
+
+You are always in control of how your files are sorted:
+
+- **Folder role presets (per source):** In **Sources**, each source has a
+  **Folder role** (`Auto-sort`, `Your work`, `Reading`, or `Confidential`). For
+  example, you can set a `Shared-Literature` folder to **Reading** or an
+  `IRB-Studies` folder to **Confidential** (`bucket_preset` on
+  `POST/PATCH /api/sources`). Third-party text and web-scraped AI dumps always
+  stay quarantined in **Confidential** regardless of folder preset.
+- **Sticky per-item overrides:** On any item in **Library**, you can see why
+  Anagram placed it in its bucket and move it to another bucket
+  (`PUT /api/items/{ref}/bucket`). Your choice is stored in `bucket_override` so
+  it survives file edits and index rebuilds. Moving an item to or from
+  **Confidential** also updates your signed local `TrustPolicy` automatically so
+  the confidential hard wall takes effect immediately.
+
+---
 
 ## Run the background helper
 
 The helper indexes your sources when the UI is closed. It watches your
-folders, checks all sources each 15 minutes, and does a full check each night.
+folders, checks all sources every 15 minutes, and does a full check each night.
 
-    uv run anagram indexer            # runs until you press Ctrl+C
-    uv run anagram indexer --once     # one check and all work, then stop
-    uv run anagram indexer --no-embed # no local embedding model
+```sh
+uv run anagram indexer            # runs until you press Ctrl+C
+uv run anagram indexer --once     # one check and all work, then stop
+uv run anagram indexer --no-embed # no local embedding model
+```
 
 - Join a community first (`anagram ui`). Until then, the helper waits.
-- The log is `<home>/logs/indexer.log`. The UI shows the progress and the files
-  that the helper did not read (Sources).
+- The log is `<home>/logs/indexer.log`. The UI shows progress and any files
+  the helper could not read in **Sources**.
 - The first run with embeddings downloads a small public model (about
-  70 MB) into `<home>/models/`. No user data goes out. Use `--no-embed` to
-  stop this.
+  70 MB) into `<home>/models/`. No user data leaves your computer. Use
+  `--no-embed` to skip this.
 - Only one helper runs for each data directory.
 
 To start the app and its background index helper automatically at login (via
@@ -31,11 +117,12 @@ uv run anagram app uninstall   # remove the login service and stop the app
 
 ---
 
-## Optional local OCR with Datalab Indra
+## Optional local OCR with Datalab Indra (PDFs, images, and `.pptx` slides)
 
 By default, Anagram converts PDFs and Office files with `markitdown` and its
-built-in standard-library extractors (`basic`). Scanned PDFs and images with
-text need optical character recognition (OCR).
+built-in standard-library extractors (`basic`). Scanned PDFs, images with text,
+and PowerPoint slide decks with figures or diagrams need optical character
+recognition (OCR).
 
 You can enable 100% local CPU and Apple Silicon OCR by installing **Datalab
 Indra** (`indra-ocr`), a lightweight (~76 MB) ONNX Runtime pipeline that runs
@@ -49,13 +136,19 @@ uv pip install indra-ocr
   images in memory via Pillow and renders PDF pages in memory via `pypdfium2` —
   no plaintext files are written to `/tmp`, and no user document bytes leave
   your computer.
+- **PowerPoint (`.pptx`) slide decks:** `IndraConverter` also reads `.pptx`
+  archives directly in memory (with bounded ZIP decompression limits and `.rels`
+  path-traversal protection), preserves slide order and `slide` spans,
+  deduplicates repeated slide logos/icons, and lazily runs local ONNX OCR over
+  embedded slide images so text inside figures and screenshots is indexed too.
 - **Automatic routing and fallback:** Once `indra-ocr` is installed, the
-  converter router tries `indra` ahead of `markitdown` and `basic` for PDFs and
-  images (`PNG`, `JPEG`, `WebP`, `TIFF`), recording page and bounding-box spans.
-  If `indra-ocr` is not installed, fails on a file, or runs with
-  `HF_HUB_OFFLINE=1` before its weights are cached locally, the router falls back
-  automatically to `markitdown` and `basic`. You can override per-source order
-  with `index.set_source_prefs(source_id, prefer=["markitdown"])`.
+  converter router tries `indra` ahead of `markitdown` and `basic` for PDFs,
+  `.pptx` slide decks, and images (`PNG`, `JPEG`, `WebP`, `TIFF`), recording
+  page/slide and bounding-box spans. If `indra-ocr` is not installed, fails on
+  a file, or runs with `HF_HUB_OFFLINE=1` before its weights are cached locally,
+  the router falls back automatically to `markitdown` and `basic`. You can
+  override per-source order with
+  `index.set_source_prefs(source_id, prefer=["markitdown"])`.
 - **Weights and licence note:** The first online run downloads Indra's ~76 MB
   ONNX weights from Hugging Face (`datalab-to/indra-ocr`). Indra's code is
   Apache 2.0, while its model weights use a modified OpenRAIL-M licence — that
@@ -70,10 +163,10 @@ uv pip install indra-ocr
 
 ---
 
-## Native `.ipynb` and `.tex` indexing
+## Native `.ipynb`, `.tex`, and research-format indexing
 
-Anagram's built-in `basic` converter extracts both Jupyter notebooks and LaTeX
-manuscripts using only the Python standard library:
+Anagram's built-in extractors handle common research formats out of the box
+using only the Python standard library:
 
 - **Jupyter notebooks (`.ipynb`):** Markdown cells are kept as Markdown headings
   and prose, code cells become language-tagged fenced code blocks, and concise
@@ -84,6 +177,43 @@ manuscripts using only the Python standard library:
   `%` comments (preserving `\%`), converts `\section` through `\paragraph` into
   Markdown headings, unwraps inline formatting macros, and keeps compact math
   expressions readable.
+- **Quarto (`.qmd`), R Markdown (`.rmd`), Stata (`.do`), and slide decks
+  (`.pptx`):** Recognized as research prose/drafts rather than skipped as
+  generic code, so the understanding pass extracts claims, methods, negative
+  results, and titles from them.
+
+---
+
+## Versioned upgrades and re-indexing
+
+Anagram tracks the app version (`app_version`) and three independent stage
+epochs inside `index.sqlite`:
+
+- `convert_epoch` — bumped when file converters improve (for example, new slide
+  OCR or format extractors).
+- `enrich_epoch` — bumped when deterministic rules or keyword enrichers change.
+- `understand_epoch` — bumped when local understanding prompts or taxonomies
+  change.
+
+When you open Anagram after an update, it checks those epochs atomically:
+
+- **Targeted background refresh:** If an epoch increased, Anagram queues
+  background jobs only for the affected stage (and only the affected media types
+  when targeted) and shows live progress in the **Library** banner. Brand-new
+  empty indexes stamp the current epochs immediately with zero queued jobs.
+- **Proofs and overrides stay untouched:** Automatic or manual re-indexing
+  refreshes only derived text, chunks, facts, and embeddings. It **never**
+  alters your evidence hashes, priority salts, stream checkpoints, findings, or
+  sticky bucket/kind overrides.
+- **Manual rebuild:** You can trigger a refresh anytime from **Sources → Refresh
+  index**, or from the command line:
+
+```sh
+uv run python -m anagram.shell.cli.index rebuild --stage all --run
+uv run python -m anagram.shell.cli.index rebuild --stage convert --source <source_id> --run
+```
+
+Valid `--stage` values are `all`, `convert`, `enrich`, and `understand`.
 
 ---
 
@@ -134,8 +264,9 @@ Rules:
   `markdown`.
 - If your plug-in sends data off the computer, set `external = True`, set
   `recipient` to the name of the party that reads the data, and set `paid`.
-  The index then uses it only for the sources where the user turns it on.
-  See [the disclosure recipient pattern](design/disclosure-recipient.md).
+  The index then uses it only for the sources where the user turns it on, and
+  never runs it on `confidential` items. See
+  [the disclosure recipient pattern](design/disclosure-recipient.md).
 - A built-in name always wins. Use a new name.
 - Plug-ins come after the built-ins. If a built-in reads the same type (here
   `basic` reads `text/x-tex`), the user can put your converter first for a

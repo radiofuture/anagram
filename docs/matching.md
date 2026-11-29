@@ -19,16 +19,24 @@ both sides say yes.
   anything else -> nobody sees anything
 ```
 
-1. Your local app drafts short statements of what you need and what you can
-   offer from your indexed work. You review, edit, and approve them, and choose
-   which match types you want: method help, data or material sharing, instrument
-   access, replication, co-supervision, or research fit.
-2. Your app seals your approved statements to the matching enclave's key and
+1. Your local app reads your **Your work** bucket (never **Confidential** or
+   **Clutter**) to draft short statements of what you need and what you can
+   offer, alongside inferred complementarity readings—what you are stuck on,
+   tacit skills you use repeatedly, negative or null results, and your project
+   stage/trajectory. Items in your **Reading** bucket contribute only light
+   topic context (never offers, needs, or priority claims). You review, edit,
+   and approve your lines, and choose which match types you want: method help,
+   data or material sharing, instrument access, replication, co-supervision, or
+   research fit. See [How indexing & buckets work](indexing.md#how-anagram-organizes-indexed-files-4-buckets)
+   for how files are sorted.
+2. Your app seals your approved pack to the matching enclave's key and
    sends fixed-size messages through your community node. Your node cannot read
    them.
-3. The enclave compares researchers across all participating nodes and sends
-   proposals showing only the match type and your own statements—never the other
-   person's identity.
+3. The enclave compares researchers across all participating nodes along three
+   complementary tracks—capability bridges (needs matched with offers),
+   complementary subproblems in the same area, and negative-result bridges—and
+   sends proposals showing only the match type and your own approved
+   statements, never the other person's identity.
 4. You answer **yes**, **not now**, or **no**. If both people answer **yes**,
    each receives the other's contact card (name, affiliation, and how to reach
    them).

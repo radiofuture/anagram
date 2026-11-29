@@ -42,10 +42,14 @@ seconds, and the introduction follows after you say yes. Stop anytime with
 
 ## How it works
 
-1. **Your app reads your work locally.** Connect folders, Git repos, Zotero
-   exports, or ORCID works. The app indexes them on your computer and drafts
-   short summaries of what you need and offer; you edit and approve them and
-   pick match types (such as method help, data sharing, or instrument access).
+1. **Your app reads and sorts your work locally.** Connect folders, Git repos,
+   Obsidian vaults, Zotero libraries, Google Drive, Gmail, or Notion. Anagram
+   indexes them locally into four buckets (**Your work**, **Reading**,
+   **Confidential**, and **Clutter**)—keeping confidential items off external
+   models, proofs, and matching—and drafts short summaries of what you need and
+   offer from your own work. You review, edit, and approve them and pick match
+   types (such as method help, data sharing, or instrument access). See
+   [docs/indexing.md](docs/indexing.md).
 2. **You join an invite-only community.** A lab, university, or organizer runs a
    small server (a *node*) that stores only encrypted backups and relays sealed
    messages it cannot read.
@@ -86,7 +90,7 @@ Details: [docs/enclave.md](docs/enclave.md) and [SECURITY.md](SECURITY.md).
 
 | Audience | Guides |
 | --- | --- |
-| **Researchers** | [Install & setup](docs/install.md) · [Demo guide](docs/demo.md) · [Matching rules](docs/matching.md) · [CLI priority proofs](docs/priority-proofs.md) · [Google Drive & Gmail](docs/google-client.md) |
+| **Researchers** | [Install & setup](docs/install.md) · [Demo guide](docs/demo.md) · [Indexing & buckets](docs/indexing.md) · [Matching rules](docs/matching.md) · [CLI priority proofs](docs/priority-proofs.md) · [Google Drive & Gmail](docs/google-client.md) |
 | **Server operators** | [System architecture](docs/architecture.md) · [Run a node](docs/deploy.md) · [Local Docker test](docs/local-test.md) · [Enclave guide](docs/enclave.md) |
 | **Contributors** | [Contributing & layout](CONTRIBUTING.md) · [Indexer & plug-ins](docs/indexing.md) · [Design notes](docs/design/README.md) · [Protocol specs](spec/README.md) |
 

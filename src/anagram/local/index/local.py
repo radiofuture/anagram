@@ -49,7 +49,7 @@ from anagram.local.index.enrich import ENRICHERS, Enricher, Fact, facts_to_chips
 from anagram.local.index.extract import Extracted
 from anagram.local.index.pipeline import JobRunner
 from anagram.local.index.scan import Scanner, ScanReport
-from anagram.local.index.store import IndexStore, dumps, loads
+from anagram.local.index.store import CACHE_MB, IndexStore, dumps, loads
 from anagram.local.index.store_port import RetrievalStore
 from anagram.local.index.streams import Streams
 from anagram.local.index.vec_store import SqliteVecStore
@@ -168,16 +168,19 @@ class LocalIndex:
         enrichers: Iterable[Enricher] | None = None,
         embedder: Embedder | None = None,
         sources: Iterable[type[Connector]] = (),
+        cache_mb: int = CACHE_MB,
+        check_same_thread: bool = True,
     ) -> None:
         """`sources`: source kinds of a higher layer, besides the registry
         (the composition root gives them; for example the lab space)."""
         self.kinds = SourceKinds(sources)
-        self.store = IndexStore(path, key)
+        self.store = IndexStore(path, key, cache_mb=cache_mb, check_same_thread=check_same_thread)
         # Vector and full-text search behind the retrieval store port.
         self.retrieval: RetrievalStore = SqliteVecStore(self.store)
         source_labels.migrate(self.store)  # no source label is a path
         self.vocab = vocab or default_vocabulary()
-        self.owner_emails = frozenset(e.lower() for e in owner_emails)
+        self._base_owner_emails = frozenset(e.lower() for e in owner_emails)
+        self.owner_emails = self._base_owner_emails
         self.secret = secret
         self.transport = transport
         self.http = http
@@ -195,6 +198,46 @@ class LocalIndex:
         self.streams = Streams(self)
         versioning.check_and_upgrade(self)
 
+    def bind_client(
+        self,
+        client: LocalClient,
+        *,
+        credentials: CredentialStore | None = None,
+        keep_secret: bool = False,
+    ) -> None:
+        """Bind a fresh `LocalClient` to an already-open `LocalIndex` so callers
+        can keep the SQLCipher page cache warm without holding stale `Vault`
+        or `CredentialStore` references from a closed client."""
+        if not keep_secret:
+
+            def secret(name: str) -> str:
+                value = client.keystore.get(name)
+                if value is None:
+                    raise KeyError(f"no {name} in the keystore")
+                return value.decode()
+
+            self.secret = secret
+        if credentials is None:
+            from anagram.local.sources.credentials import CredentialStore
+            from anagram.local.sources.oauth import client_resolver
+
+            credentials = CredentialStore(
+                client.keystore,
+                self.store,
+                self.http,
+                client_resolver(client.lab_context, client.home),
+                clock=self.clock,
+                publish=source_state.publisher(self.store, self.clock),
+            )
+        self.credentials = credentials
+        # Drop cached connectors so none retain a closed client's CredentialStore.
+        self.connectors.clear()
+        # The address of each connected Google account is the member's own:
+        # a received message from another sender is third-party text, and a
+        # Drive file of another owner is marked.
+        mine = {a.label.lower() for a in credentials.accounts() if "@" in a.label}
+        self.owner_emails = self._base_owner_emails | mine
+
     @classmethod
     def for_client(cls, client: LocalClient, **kwargs) -> LocalIndex:
         """Open the index in the client home. The key is `index-key` in the
@@ -202,14 +245,7 @@ class LocalIndex:
         layers come from the composition root (`client.index_sources`)."""
         key = client.keystore.get_or_create(INDEX_KEY, aead.new_key)
         kwargs.setdefault("sources", client.index_sources)
-
-        def secret(name: str) -> str:
-            value = client.keystore.get(name)
-            if value is None:
-                raise KeyError(f"no {name} in the keystore")
-            return value.decode()
-
-        kwargs.setdefault("secret", secret)
+        has_secret = "secret" in kwargs
         explicit_http = kwargs.get("http")
         if "http" not in kwargs:
             from anagram.local.sources import http as http_mod
@@ -221,26 +257,7 @@ class LocalIndex:
             kwargs["transport"] = http_mod.as_v1(explicit_http)
         given = kwargs.pop("credentials", None)
         idx = cls(Path(client.home) / INDEX_DB, key, **kwargs)
-        if given is None:
-            # Accounts of connected sources: tokens in the client
-            # keystore, the OAuth client from the lab, the build, or the home.
-            from anagram.local.sources.credentials import CredentialStore
-            from anagram.local.sources.oauth import client_resolver
-
-            given = CredentialStore(
-                client.keystore,
-                idx.store,
-                idx.http,
-                client_resolver(client.lab_context, client.home),
-                clock=idx.clock,
-                publish=source_state.publisher(idx.store, idx.clock),
-            )
-        idx.credentials = given
-        # The address of each connected Google account is the member's own:
-        # a received message from another sender is third-party text, and a
-        # Drive file of another owner is marked.
-        mine = {a.label.lower() for a in given.accounts() if "@" in a.label}
-        idx.owner_emails = idx.owner_emails | mine
+        idx.bind_client(client, credentials=given, keep_secret=has_secret)
         return idx
 
     def close(self) -> None:

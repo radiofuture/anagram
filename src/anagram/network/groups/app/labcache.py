@@ -22,6 +22,8 @@ from anagram.network.ports import AdmissionCheck
 CACHE_FILE = "labspace.sqlite"
 CACHE_KEY = "lab-cache-key"
 CACHE_INFO = b"anagram.labspace.sqlcipher.v1"
+# Bumped whenever _SCHEMA or _ADDED changes so read opens take zero write locks.
+_USER_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS roster (lab_id TEXT, seq INTEGER, entry TEXT, hash TEXT,
@@ -57,26 +59,31 @@ class LabCache:
         self.admission_check = admission_check
         key = keystore.get_or_create(CACHE_KEY, aead.new_key)
         self._db = connect(Path(home) / CACHE_FILE, key, CACHE_INFO)
-        self._db.executescript(_SCHEMA)
-        # Two threads can open a new cache at the same time: the write lock
-        # of BEGIN IMMEDIATE makes the second one see the added columns.
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
-            have = {r[1] for r in self._db.execute("PRAGMA table_info(lab)")}
-            for name, decl in _ADDED:
-                if name not in have:
-                    self._db.execute(f"ALTER TABLE lab ADD COLUMN {name} {decl}")
-            # The lab-space bridge: `auto` is 1 for an item that the lab-space bridge
-            # published because its source is in the lab space (it withdraws
-            # such an item when the source leaves the space), 0 for an item
-            # that the person put into the lab space by hand.
-            have = {r[1] for r in self._db.execute("PRAGMA table_info(published)")}
-            if "auto" not in have:
-                self._db.execute("ALTER TABLE published ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-        self._db.execute("COMMIT")
+        if int(self._db.execute("PRAGMA user_version").fetchone()[0]) != _USER_VERSION:
+            self._db.executescript(_SCHEMA)
+            # Two threads can open a new cache at the same time: the write lock
+            # of BEGIN IMMEDIATE makes the second one see the added columns.
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                if int(self._db.execute("PRAGMA user_version").fetchone()[0]) != _USER_VERSION:
+                    have = {r[1] for r in self._db.execute("PRAGMA table_info(lab)")}
+                    for name, decl in _ADDED:
+                        if name not in have:
+                            self._db.execute(f"ALTER TABLE lab ADD COLUMN {name} {decl}")
+                    # The lab-space bridge: `auto` is 1 for an item that the lab-space bridge
+                    # published because its source is in the lab space (it withdraws
+                    # such an item when the source leaves the space), 0 for an item
+                    # that the person put into the lab space by hand.
+                    have = {r[1] for r in self._db.execute("PRAGMA table_info(published)")}
+                    if "auto" not in have:
+                        self._db.execute(
+                            "ALTER TABLE published ADD COLUMN auto INTEGER NOT NULL DEFAULT 0"
+                        )
+                    self._db.execute(f"PRAGMA user_version = {_USER_VERSION}")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
         self._lock = threading.RLock()
 
     def close(self) -> None:

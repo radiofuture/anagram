@@ -205,6 +205,8 @@ class AppRuntime:
             self.server.stop()
         elif self.server is not None:
             self.server.sock.close()  # the start failed: free the bound port
+        if self.service is not None:
+            self.service.close()
         if self._started:
             log.info("app stopped")
         self._started = False

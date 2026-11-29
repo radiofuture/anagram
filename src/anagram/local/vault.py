@@ -10,6 +10,7 @@ the first open.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -108,6 +109,13 @@ CREATE TABLE IF NOT EXISTS kv (
 """
 
 
+def _schema_version(tables: Sequence[str]) -> int:
+    """Deterministic positive 31-bit schema tag so already-initialized vaults
+    skip DDL and write locks on read opens."""
+    digest = hashlib.sha256("\0".join((SCHEMA, *tables)).encode()).digest()
+    return (int.from_bytes(digest[:4], "big") & 0x7FFF_FFFF) or 1
+
+
 class Vault:
     def __init__(self, path: str | Path, key: bytes, tables: Sequence[str] = ()) -> None:
         """`tables`: SQL scripts of other layers that keep their tables in
@@ -117,9 +125,12 @@ class Vault:
             localdb.encrypt_in_place(path, key, DB_KEY_INFO)
         self._db = localdb.connect(path, key, DB_KEY_INFO)
         localdb.erase_plain_leftovers(path)
-        self._db.executescript(SCHEMA)
-        for script in tables:
-            self._db.executescript(script)
+        want = _schema_version(tables)
+        if int(self._db.execute("PRAGMA user_version").fetchone()[0]) != want:
+            self._db.executescript(SCHEMA)
+            for script in tables:
+                self._db.executescript(script)
+            self._db.execute(f"PRAGMA user_version = {want}")
 
     @property
     def db(self) -> sqlcipher3.Connection:

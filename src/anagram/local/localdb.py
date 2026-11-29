@@ -43,20 +43,36 @@ def _pragma_key(raw: bytes) -> str:
 
 
 def connect(
-    path: str | Path, key: bytes, info: bytes, *, timeout_ms: int = BUSY_TIMEOUT_MS
+    path: str | Path,
+    key: bytes,
+    info: bytes,
+    *,
+    timeout_ms: int = BUSY_TIMEOUT_MS,
+    check_same_thread: bool = True,
 ) -> sqlcipher3.Connection:
     """Open (or make) an encrypted store. Raise `LocalDBError` if the file
     does not open with this key."""
     if len(key) != KEY_LEN:
         raise LocalDBError("a store key must be 32 bytes")
-    db = sqlcipher3.connect(str(path), isolation_level=None, timeout=timeout_ms / 1000)
+    is_memory = str(path) == ":memory:"
+    db = sqlcipher3.connect(
+        str(path),
+        isolation_level=None,
+        timeout=timeout_ms / 1000,
+        check_same_thread=check_same_thread,
+    )
     try:
         db.execute(f"PRAGMA key = {_pragma_key(db_key(key, info))}")
         db.execute("SELECT count(*) FROM sqlite_master").fetchone()
         db.execute(f"PRAGMA busy_timeout = {int(timeout_ms)}")
-        db.execute("PRAGMA journal_mode = DELETE")
-        with contextlib.suppress(OSError):
-            os.chmod(path, 0o600)
+        # SQLCipher does not encrypt SQLite temp files: keep sorts/temp tables in RAM.
+        db.execute("PRAGMA temp_store = MEMORY")
+        if not is_memory:
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(mode).lower() != "wal":
+                db.execute("PRAGMA journal_mode = WAL")
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o600)
     except sqlcipher3.DatabaseError as exc:
         db.close()
         raise LocalDBError(f"{Path(path).name} does not open (wrong key or changed file)") from exc
@@ -122,6 +138,7 @@ def encrypt_in_place(path: str | Path, key: bytes, info: bytes) -> None:
     try:
         db = sqlcipher3.connect(str(path), isolation_level=None)
         try:
+            db.execute("PRAGMA temp_store = MEMORY")
             db.execute(
                 f"ATTACH DATABASE ? AS enc KEY {_pragma_key(db_key(key, info))}", (str(tmp),)
             )

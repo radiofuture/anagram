@@ -14,21 +14,27 @@ The data that makes proofs work goes with the person, not with one laptop:
 - `send_person_keys()` / `adopt_person_keys()`: the vault key and the index key
   go to a new device of the same person, sealed with HPKE to its X25519 key.
 
-A snapshot is opaque bytes. The client makes it with the SQLite backup API. If
-the file is not plain SQLite (for example an encrypted database), the client
-copies the file bytes.
+A snapshot is opaque bytes. The client makes it with the SQLCipher online
+backup API (or the SQLite backup API for a plain database), into an encrypted
+private temp file that is removed immediately, so a live database in WAL mode
+never produces a torn copy and no plaintext touches disk.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import hmac
+import os
 import secrets
 import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any, Protocol
+
+import sqlcipher3
 
 from anagram.core.canonical import canonical_json
 from anagram.core.crypto import hpke
@@ -59,29 +65,120 @@ VAULT_KINDS = (KIND_PERSON, KIND_FINDING, KIND_SEALED, KIND_RING, KIND_GRANT)
 
 # Snapshot name -> file in the client home. The file is opaque bytes here.
 SNAPSHOT_FILES = {"index": "index.sqlite"}
+# Domain separation for SQLCipher raw page key derivation (matches local/index/store.py).
+INDEX_DB_KEY_INFO = b"anagram.index.sqlcipher.v1"
+SNAPSHOT_KEY_INFO = {"index": INDEX_DB_KEY_INFO}
 SNAPSHOT_CHUNK = 1 << 20
 SNAPSHOT_INTERVAL = 3600  # automatic sync sends a new snapshot at most once an hour
+_BACKUP_BUSY_MS = 30_000
+_BACKUP_CACHE_KIB = 8 * 1024  # lightweight 8 MiB cache for snapshot backup connections
+_HASH_CHUNK = 1 << 20
 
 
-def snapshot_file(path: Path) -> bytes | None:
-    """A consistent copy of a database file as bytes, or None if it is absent."""
+def _sqlcipher_db_key(key: bytes, info: bytes) -> bytes:
+    if len(key) != 32:
+        raise ClientError("snapshot key must be 32 bytes")
+    return hmac.new(key, info, hashlib.sha256).digest()
+
+
+def _source_fingerprint(path: Path) -> str | None:
+    """Streaming SHA-256 over the database file and its WAL sidecar (if present).
+    Used to skip redundant SQLCipher backups (which generate a fresh salt per
+    backup) when the source database has not changed on disk."""
     if not path.exists():
         return None
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "snapshot"
+    h = hashlib.sha256()
+    wal = path.with_name(path.name + "-wal")
+    for tag, target in ((b"main", path), (b"wal", wal)):
+        if not target.exists():
+            continue
+        size = 0
         try:
-            src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            with target.open("rb") as f:
+                h.update(tag)
+                while block := f.read(_HASH_CHUNK):
+                    h.update(block)
+                    size += len(block)
+        except FileNotFoundError:
+            if target == path:
+                return None
+            continue
+        h.update(size.to_bytes(8, "big"))
+    return h.hexdigest()
+
+
+def snapshot_sqlcipher(
+    path: Path, key: bytes, *, key_info: bytes = INDEX_DB_KEY_INFO
+) -> bytes | None:
+    """An atomic encrypted copy of a live SQLCipher database via `.backup()`,
+    or None if `path` is absent. Never writes plaintext to disk and never falls
+    back to raw file reads."""
+    if not path.exists():
+        return None
+    raw_hex = _sqlcipher_db_key(key, key_info).hex()
+    pragma_key = f"\"x'{raw_hex}'\""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".snapshot-") as tmp:
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o700)
+        out = Path(tmp) / "snapshot.sqlite"
+        fd = os.open(out, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        os.close(fd)
+        try:
+            src = sqlcipher3.connect(
+                str(path), isolation_level=None, timeout=_BACKUP_BUSY_MS / 1000
+            )
             try:
-                dst = sqlite3.connect(str(out))
+                src.execute(f"PRAGMA key = {pragma_key}")
+                src.execute(f"PRAGMA busy_timeout = {_BACKUP_BUSY_MS}")
+                src.execute("PRAGMA temp_store = MEMORY")
+                src.execute(f"PRAGMA cache_size = -{_BACKUP_CACHE_KIB}")
+                src.execute("PRAGMA query_only = ON")
+                src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                dst = sqlcipher3.connect(
+                    str(out), isolation_level=None, timeout=_BACKUP_BUSY_MS / 1000
+                )
                 try:
+                    dst.execute(f"PRAGMA key = {pragma_key}")
+                    dst.execute("PRAGMA temp_store = MEMORY")
+                    dst.execute(f"PRAGMA cache_size = -{_BACKUP_CACHE_KIB}")
                     src.backup(dst)
                 finally:
                     dst.close()
             finally:
                 src.close()
             return out.read_bytes()
-        except sqlite3.DatabaseError:
-            return path.read_bytes()  # not plain SQLite: the file bytes as they are
+        except sqlcipher3.DatabaseError as exc:
+            raise ClientError(f"cannot snapshot encrypted store {path.name}: {exc}") from exc
+
+
+def snapshot_file(
+    path: Path, *, key: bytes | None = None, key_info: bytes = INDEX_DB_KEY_INFO
+) -> bytes | None:
+    """A consistent copy of a database file as bytes, or None if it is absent.
+    When `key` is given, uses SQLCipher online `.backup()` into an encrypted
+    destination so live WAL databases are never torn and zero plaintext touches
+    disk."""
+    if not path.exists():
+        return None
+    if key is not None:
+        return snapshot_sqlcipher(path, key, key_info=key_info)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".snapshot-") as tmp:
+        out = Path(tmp) / "snapshot.sqlite"
+        try:
+            src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                src.execute("PRAGMA temp_store = MEMORY")
+                dst = sqlite3.connect(str(out))
+                try:
+                    dst.execute("PRAGMA temp_store = MEMORY")
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+            return out.read_bytes()
+        except sqlite3.DatabaseError as exc:
+            raise ClientError(f"cannot snapshot {path.name}: {exc}") from exc
 
 
 def _digest(value: Any) -> str:
@@ -225,13 +322,32 @@ class PersonalStore:
         st = self.device.keys.store_snapshots.load(ref) or {}
         if due_only and st.get("at") and self.device.clock() - st["at"] < SNAPSHOT_INTERVAL:
             return "not_due"
-        data = snapshot_file(self.device.home / SNAPSHOT_FILES[name])
+        path = self.device.home / SNAPSHOT_FILES[name]
+        if not path.exists():
+            return "absent"
+        mid = keys.record_id(KIND_SNAPSHOT, ref)
+        fp_before = _source_fingerprint(path)
+        if (
+            fp_before is not None
+            and st.get("source_fp") == fp_before
+            and remote.get(mid) == st.get("version")
+        ):
+            st["at"] = self.device.clock()
+            self.device.keys.store_snapshots.dump(ref, st)
+            return "unchanged"
+        key_info = SNAPSHOT_KEY_INFO.get(name)
+        data = (
+            snapshot_file(path, key=self.device.index_key(), key_info=key_info)
+            if key_info is not None
+            else snapshot_file(path)
+        )
         if data is None:
             return "absent"
         sha = hashlib.sha256(data).hexdigest()
-        mid = keys.record_id(KIND_SNAPSHOT, ref)
         if st.get("sha256") == sha and remote.get(mid) == st.get("version"):
             st["at"] = self.device.clock()
+            if fp_before is not None:
+                st["source_fp"] = fp_before
             self.device.keys.store_snapshots.dump(ref, st)
             return "unchanged"
         old = self._remote_manifest(keys, mid) if mid in remote else None
@@ -258,7 +374,10 @@ class PersonalStore:
                 except NodeHTTPError as exc:
                     if exc.status != 404:
                         raise
+        fp_after = _source_fingerprint(path)
         st = {"at": self.device.clock(), "sha256": sha, "version": version}
+        if fp_before is not None and fp_after == fp_before:
+            st["source_fp"] = fp_after
         self.device.keys.store_snapshots.dump(ref, st)
         return "sent"
 
@@ -394,6 +513,10 @@ class PersonalStore:
         target = path if not path.exists() else path.with_name(path.name + ".restored")
         atomic_write(target, data, mode=0o600)
         st = {"at": self.device.clock(), "sha256": manifest["sha256"], "version": remote[mid]}
+        if target == path:
+            fp = _source_fingerprint(target)
+            if fp is not None:
+                st["source_fp"] = fp
         self.device.keys.store_snapshots.dump(ref, st)
         return "restored" if target == path else f"restored to {target.name}"
 

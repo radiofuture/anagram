@@ -43,6 +43,7 @@ from anagram.local.understanding.profile.combine import (
     parse_openalex_topic_id,
     recency,
 )
+from anagram.local.understanding.profile.items import DEFAULT_MAX_LLM_ITEMS, select_llm_items
 from anagram.local.understanding.profile.schema import (
     CLASSES,
     MATCH,
@@ -190,15 +191,28 @@ def extract_openalex_topics(
     return []
 
 
+_READING_KIND_ORDER = (
+    "stuck_on",
+    "asks",
+    "offers",
+    "tacit_skill",
+    "negative_result",
+    "stage",
+    "trajectory",
+)
+
+
 def _format_pack_readings(
     readings: Sequence[Reading],
     *,
     limit: int = PACK_MAX_READINGS,
     max_bytes: int = PACK_READINGS_BYTES,
 ) -> list[dict]:
-    """Serialize `Reading`s into `pack.v1` reading dicts (<= 40, <= 11,264B)."""
+    """Serialize `Reading`s into `pack.v1` reading dicts (<= 40, <= 11,264B),
+    interleaving across `READINGS` kinds so recent items in one kind do not
+    starve durable readings in other kinds."""
     ranked = sorted(readings, key=lambda r: (-r.weight, r.kind, r.text))
-    out: list[dict] = []
+    by_kind: dict[str, list[dict]] = {kind: [] for kind in _READING_KIND_ORDER}
     seen: set[tuple[str, str]] = set()
     for r in ranked:
         if r.kind not in READINGS:
@@ -218,10 +232,26 @@ def _format_pack_readings(
             "kind": r.kind,
             "text": text,
         }
-        candidate = [*out, entry]
-        if len(candidate) > limit or len(canonical_json(candidate)) > max_bytes:
-            continue
-        out = candidate
+        by_kind.setdefault(r.kind, []).append(entry)
+
+    out: list[dict] = []
+    idx = 0
+    while len(out) < limit:
+        advanced = False
+        for kind in _READING_KIND_ORDER:
+            bucket = by_kind.get(kind) or ()
+            if idx >= len(bucket):
+                continue
+            advanced = True
+            candidate = [*out, bucket[idx]]
+            if len(candidate) > limit or len(canonical_json(candidate)) > max_bytes:
+                continue
+            out = candidate
+            if len(out) >= limit:
+                break
+        if not advanced:
+            break
+        idx += 1
     return out
 
 
@@ -356,12 +386,14 @@ class ProfileLens:
         embedder: Embedder,
         *,
         answers: MutableMapping[str, str] | None = None,
+        max_llm_items: int = DEFAULT_MAX_LLM_ITEMS,
     ) -> None:
         if model.external:
             raise TierRefused("the profile lens runs on a local model only")
         self.model = model
         self.embedder = embedder
         self.answers = answers if answers is not None else {}  # model answer cache
+        self.max_llm_items = max(0, int(max_llm_items))
         self._signals: dict[str, ItemSignals] = {}  # by _item_key
         self._views: dict[str, ProfileView] = {}
 
@@ -371,7 +403,14 @@ class ProfileLens:
         inputs = _digest(*sorted(_item_key(i) + i.tier for i in items))
         pub = _digest(*sorted(published or ()))
         return _digest(
-            self.name, self.version, PROMPT_VERSION, inputs, POLICY_VERSION, str(today), pub
+            self.name,
+            self.version,
+            PROMPT_VERSION,
+            inputs,
+            POLICY_VERSION,
+            str(today),
+            pub,
+            str(self.max_llm_items),
         )
 
     def view(
@@ -393,10 +432,19 @@ class ProfileLens:
         key = self.cache_key(usable, today, published)
         if key in self._views:
             return self._views[key]
+        own_work = [i for i in usable if i.bucket == "own_work" and i.role != "reading"]
+        llm_ids: set[str] | None = None
+        if len(own_work) > self.max_llm_items:
+            llm_ids = {
+                i.id for i in select_llm_items(own_work, today=today, limit=self.max_llm_items)
+            }
         got: dict[str, ItemSignals] = {}
         read = calls = errors = 0
         for item in usable:
             if item.bucket != "own_work" or item.role == "reading":
+                got[item.id] = ItemSignals(item.id)
+                continue
+            if llm_ids is not None and item.id not in llm_ids:
                 got[item.id] = ItemSignals(item.id)
                 continue
             k = _item_key(item)
@@ -409,7 +457,7 @@ class ProfileLens:
                 s = self._signals[k]
             got[item.id] = s
         readings = combine(usable, got, self.embedder, today)
-        offers, wants = draft(readings, published)
+        offers, wants = draft(readings, published, today=today)
         topics = extract_openalex_topics(usable, today=today)
         facts = _format_pack_facts(readings)
         out = ProfileView(readings, offers, wants, read, calls, errors, got, topics, facts)

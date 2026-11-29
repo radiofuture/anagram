@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import email.utils
 import re
+from collections.abc import Sequence
 from datetime import UTC, date
 from typing import TYPE_CHECKING
 
@@ -214,3 +215,140 @@ def fast_subset(items: list[LensItem], today: str, limit: int = FAST_LIMIT) -> l
     pick.sort(key=lambda i: i.date, reverse=True)
     pick.sort(key=_fast_rank)
     return pick[:limit]
+
+
+DEFAULT_MAX_LLM_ITEMS = 500
+RECENT_TRIAGE_DAYS = 180
+_TRIAGE_TEXT_PREFIX = 4000
+
+_ARTIFACT_PRIORITY: dict[str, float] = {
+    "working_asset": 3.0,
+    "plan_or_thesis": 2.5,
+    "synthesis_draft": 2.0,
+    "atomic_finding": 1.5,
+    "published_record": 0.5,
+}
+_ROLE_PRIORITY: dict[str, float] = {
+    "protocol": 1.0,
+    "notebook": 1.0,
+    "code": 1.0,
+    "doc": 0.75,
+    "sent": 0.5,
+    "publication": 0.25,
+}
+_ACTION_CUE = re.compile(
+    r"\b(?:could you|need help|looking for|we can|can share|happy to share"
+    r"|can offer|we offer|send us|lend us)\b",
+    re.IGNORECASE,
+)
+_SOLVED_CUE = re.compile(
+    r"\b(?:solved|fixed|resolved|worked around|workaround|overcame"
+    r"|now works|finally worked)\b",
+    re.IGNORECASE,
+)
+_METHOD_CUE = re.compile(
+    r"\b(?:protocol|workflow|pipeline|calibration|procedure|step \d"
+    r"|script|algorithm|recipe|assay)\b",
+    re.IGNORECASE,
+)
+_BLOCKER_CUE = re.compile(
+    r"\b(?:still missing|still failing|blocked on|stuck on|fails? to"
+    r"|does not work|doesn't work|unsolved|bottleneck|broken)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_day(value: str) -> date | None:
+    if not value or len(value) < 10:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def _triage_score(item: LensItem) -> float:
+    score = _ARTIFACT_PRIORITY.get(item.artifact_class, 1.0)
+    score += _ROLE_PRIORITY.get(item.role, 0.25)
+    if item.polarity == "negative":
+        score += 2.5
+    elif item.polarity == "positive":
+        score += 0.5
+    score += min(3, len(item.claims)) * 1.0
+    head = item.text[:_TRIAGE_TEXT_PREFIX]
+    if head:
+        if _ACTION_CUE.search(head):
+            score += 1.5
+        if _SOLVED_CUE.search(head):
+            score += 2.0
+        if _METHOD_CUE.search(head):
+            score += 1.5
+        if _BLOCKER_CUE.search(head):
+            score += 1.5
+    return score
+
+
+def select_llm_items(
+    own_items: Sequence[LensItem],
+    *,
+    today: date | str,
+    limit: int = DEFAULT_MAX_LLM_ITEMS,
+) -> list[LensItem]:
+    """Deterministic time-stratified pre-triage for `ProfileLens` LLM calls.
+
+    When `len(own_items) <= limit`, returns all items unchanged. Otherwise,
+    scores items using cheap metadata and bounded text cues, then allocates
+    stratified quota across recent (<= 180d) and multi-year historical (> 180d)
+    buckets so evergreen solved problems and methods are always sampled.
+    """
+    if limit <= 0:
+        return []
+    if len(own_items) <= limit:
+        return list(own_items)
+    today_date = date.fromisoformat(today[:10]) if isinstance(today, str) else today
+    recent: list[tuple[float, int, LensItem]] = []
+    historical_by_year: dict[int, list[tuple[float, int, LensItem]]] = {}
+    for item in own_items:
+        score = _triage_score(item)
+        day = _parse_day(item.date)
+        ord_day = day.toordinal() if day is not None else 0
+        if day is not None and (today_date - day).days <= RECENT_TRIAGE_DAYS:
+            recent.append((score, ord_day, item))
+        else:
+            year = day.year if day is not None else 0
+            historical_by_year.setdefault(year, []).append((score, ord_day, item))
+
+    def _sort_key(row: tuple[float, int, LensItem]) -> tuple[float, int, str]:
+        return (-row[0], -row[1], row[2].id)
+
+    recent.sort(key=_sort_key)
+    for rows in historical_by_year.values():
+        rows.sort(key=_sort_key)
+
+    historical: list[tuple[float, int, LensItem]] = []
+    years = sorted(historical_by_year, reverse=True)
+    idx = 0
+    while True:
+        added = False
+        for y in years:
+            bucket = historical_by_year[y]
+            if idx < len(bucket):
+                historical.append(bucket[idx])
+                added = True
+        if not added:
+            break
+        idx += 1
+
+    recent_target = limit - (limit // 2)
+    hist_target = limit - recent_target
+    recent_take = min(len(recent), recent_target)
+    hist_take = min(len(historical), hist_target)
+    rem = limit - (recent_take + hist_take)
+    if rem > 0:
+        extra_r = min(rem, len(recent) - recent_take)
+        recent_take += extra_r
+        rem -= extra_r
+        extra_h = min(rem, len(historical) - hist_take)
+        hist_take += extra_h
+
+    return [row[2] for row in recent[:recent_take]] + [row[2] for row in historical[:hist_take]]

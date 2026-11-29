@@ -254,7 +254,9 @@ def _nonce(payload: dict[str, Any]) -> str:
 
 def _tcb(payload: dict[str, Any]) -> dict[str, object]:
     """The floor items: `swversion` from the one value of `swversion`, and
-    the TDX items from the one object of `tdx` (absent unless TDX)."""
+    the TDX items from `tdx` (absent unless TDX). Live Confidential Space
+    tokens emit `tdx` as a JSON object; the legacy 1-element array form is
+    also accepted."""
     sw = _strings(payload.get("swversion"), "swversion")
     if len(sw) != 1 or not _DIGITS.match(sw[0]):
         raise Refused("bad_attestation", "token claim swversion")
@@ -262,13 +264,17 @@ def _tcb(payload: dict[str, Any]) -> dict[str, object]:
     tdx = payload.get("tdx")
     if tdx is None:
         return out
-    if not isinstance(tdx, list) or len(tdx) != 1:
+    if isinstance(tdx, dict):
+        tdx_obj: object = tdx
+    elif isinstance(tdx, list) and len(tdx) == 1 and isinstance(tdx[0], dict):
+        tdx_obj = tdx[0]
+    else:
         raise Refused("bad_attestation", "token claim tdx")
-    number = _get(tdx[0], "tcb_evaluation_data_number", int)
+    number = _get(tdx_obj, "tcb_evaluation_data_number", int)
     if not 0 <= number < 2**32:
         raise Refused("bad_attestation", "token claim tdx.tcb_evaluation_data_number")
     out["tcb_evaluation_data_number"] = number
-    out["tcb_status"] = _get(tdx[0], "gcp_attester_tcb_status", str)
+    out["tcb_status"] = _get(tdx_obj, "gcp_attester_tcb_status", str)
     return out
 
 
@@ -332,11 +338,22 @@ def gcp_claims(platform_evidence: object, gpu_evidence: object, roots: Roots) ->
     p = token.payload
     container = _get(p, "submods.container", dict)
     gpu = _gpu(p)
+    env = _string_map(_get(container, "env", dict, optional=True) or {}, "submods.container.env")
+    gce = _get(p, "submods.gce", dict, optional=True)
+    # Confidential Space / containerd injects HOSTNAME=<gce.instance_name> per VM;
+    # exclude that instance-specific default so writer and standby VMs share one
+    # Rule 1 measurement matching the container image config.
+    if isinstance(gce, dict):
+        instance_name = gce.get("instance_name")
+        if (
+            isinstance(instance_name, str)
+            and instance_name
+            and env.get("HOSTNAME") == instance_name
+        ):
+            env.pop("HOSTNAME", None)
     reference: JsonObject = {
         "args": _strings(_get(container, "args", list), "submods.container.args"),
-        "env": _string_map(
-            _get(container, "env", dict, optional=True) or {}, "submods.container.env"
-        ),
+        "env": env,
         "gpu": gpu is not None,
         "hwmodel": _get(p, "hwmodel", str),
         "image_digest": _get(container, "image_digest", str),

@@ -76,8 +76,9 @@ gcloud storage buckets create "gs://${BUCKET}" \
 ```
 
 Create a least-privilege service account for the Confidential Space VMs and
-grant it object access to the snapshot bucket and read access to Artifact
-Registry:
+grant it object access to the snapshot bucket, read access to Artifact
+Registry, and `roles/confidentialcomputing.workloadUser` (required by the
+Confidential Space launcher to obtain hardware attestation tokens):
 
 ```sh
 export ENCLAVE_SA="anagram-enclave@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -95,6 +96,10 @@ gcloud artifacts repositories add-iam-policy-binding "$REPO" \
   --member="serviceAccount:${ENCLAVE_SA}" \
   --role="roles/artifactregistry.reader" \
   --project="$PROJECT_ID"
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${ENCLAVE_SA}" \
+  --role="roles/confidentialcomputing.workloadUser"
 ```
 
 Create VPC firewall rules so only the control-plane VM (`anagram-infra`) and
@@ -313,9 +318,9 @@ uv run anagram enclave release \
 > **First bring-up tip:** On your first staging bring-up, inspect the live
 > Confidential Space PKI token's `submods.container.args` and
 > `submods.container.env` claims to confirm they match `./image-config.json`
-> exactly (some Confidential Space launcher versions inject runtime defaults
-> such as `HOSTNAME`); if any launcher-injected env key differs, capture it in
-> `image-config.json` before logging the production release.
+> exactly. The verifier automatically excludes the per-VM containerd default
+> `HOSTNAME=<submods.gce.instance_name>` so writer and standby VMs share one
+> Rule 1 measurement—do **not** add `HOSTNAME` to `image-config.json`.
 
 Copy `./network/release.json` to the control-plane VM so Caddy serves it at
 `https://log.example.org/release.json` (the enclave still cryptographically

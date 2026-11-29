@@ -52,6 +52,7 @@ from anagram.network.matching.enclave.state import EPOCH, Host, Release, Role
 from anagram.network.matching.hosting.enclave import (
     EnclaveHost,
     EphemeralSeal,
+    SealedFile,
     enclave_app,
 )
 from anagram.network.matching.hosting.tools.operator import ReleaseFile, model_weights
@@ -260,6 +261,7 @@ class GcpWorld:
         self.launcher_calls.append(
             {
                 "body": body,
+                "headers": {k.lower(): v for k, v in request.headers.items()},
                 "method": request.method,
                 "url": str(request.url),
             }
@@ -321,6 +323,7 @@ def test_gcp_platform_constants_and_request_shape() -> None:
     call = world.launcher_calls[0]
     assert call["method"] == "POST"
     assert call["url"] == "http://localhost/v1/token"
+    assert call["headers"]["accept-encoding"] == "identity"
     assert call["body"] == {
         "audience": AUDIENCE,
         "nonces": [binding.hex()],
@@ -860,11 +863,15 @@ def test_judge_descriptor_name_and_llama_cpp_cpu_and_gpu_kwargs(
     ("kwargs", "match"),
     [
         ({"n_gpu_layers": -2}, "n_gpu_layers"),
+        ({"n_gpu_layers": 1025}, "n_gpu_layers"),
         ({"n_gpu_layers": True}, "n_gpu_layers"),
         ({"n_ctx": 0}, "n_ctx"),
+        ({"n_ctx": 511}, "n_ctx"),
+        ({"n_ctx": 131_073}, "n_ctx"),
         ({"n_ctx": -512}, "n_ctx"),
         ({"n_ctx": False}, "n_ctx"),
         ({"n_threads": 0}, "n_threads"),
+        ({"n_threads": 1025}, "n_threads"),
         ({"n_threads": -4}, "n_threads"),
         ({"n_threads": True}, "n_threads"),
     ],
@@ -894,11 +901,19 @@ def test_llm_judge_and_real_engines_reject_invalid_runtime_options(
     ("env_override", "match"),
     [
         ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "-2"}, "n_gpu_layers"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "1025"}, "n_gpu_layers"),
         ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "all"}, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "١٦"}, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS"),
         ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "0"}, "n_ctx"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "511"}, "n_ctx"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "131073"}, "n_ctx"),
         ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "abc"}, "ANAGRAM_ENCLAVE_JUDGE_CTX"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "４０９６"}, "ANAGRAM_ENCLAVE_JUDGE_CTX"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_CTX": "4_096"}, "ANAGRAM_ENCLAVE_JUDGE_CTX"),
         ({"ANAGRAM_ENCLAVE_JUDGE_THREADS": "0"}, "n_threads"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_THREADS": "1025"}, "n_threads"),
         ({"ANAGRAM_ENCLAVE_JUDGE_THREADS": "many"}, "ANAGRAM_ENCLAVE_JUDGE_THREADS"),
+        ({"ANAGRAM_ENCLAVE_JUDGE_THREADS": "1234567890"}, "ANAGRAM_ENCLAVE_JUDGE_THREADS"),
     ],
 )
 def test_engines_from_env_rejects_invalid_judge_tuning(
@@ -920,3 +935,544 @@ def test_engines_from_env_rejects_invalid_judge_tuning(
     }
     with pytest.raises(ValueError, match=match):
         engines_from_env(env)
+
+
+# ---- 5. Security audit regression tests (H-1..L-3) --------------------------
+
+
+def test_h1_enclave_host_open_strict_profile_seal_and_dev_root_guards(tmp_path: Path) -> None:
+    world = GcpWorld(gpu=False)
+    dummy = type(
+        "Dummy",
+        (),
+        {"http": type("H", (), {"close": lambda _s: None})(), "close": lambda _s: None},
+    )()
+
+    # 1. Both platform and dev_root passed -> rejected.
+    with pytest.raises(ValueError, match="either platform or dev_root"):
+        EnclaveHost.open(
+            tmp_path / "s1",
+            world.release_file,
+            world.roots,
+            dummy,  # type: ignore[arg-type]
+            dummy,  # type: ignore[arg-type]
+            world.now,
+            dev_root=key("some-dev-root"),
+            platform=world.platform,
+            disk={},
+            blobs={},
+        )
+
+    # 2. Platform profile missing from release.profiles -> rejected.
+    wrong_profile = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="a.b.c")),
+        profile="raw-tdx",
+    )
+    with pytest.raises(ValueError, match="does not include profile"):
+        EnclaveHost.open(
+            tmp_path / "s2",
+            world.release_file,
+            world.roots,
+            dummy,  # type: ignore[arg-type]
+            dummy,  # type: ignore[arg-type]
+            world.now,
+            platform=wrong_profile,
+            disk={},
+            blobs={},
+        )
+
+    # 3. Non-simulated profile with roots.dev_root set -> rejected.
+    roots_with_dev = Roots(
+        log_key=world.roots.log_key,
+        witnesses=world.roots.witnesses,
+        release_key=world.roots.release_key,
+        rebuilders=world.roots.rebuilders,
+        dev_root=key("dev-root").public_bytes().hex(),
+        gcp_cs_root=world.roots.gcp_cs_root,
+    )
+    with pytest.raises(ValueError, match="forbids roots.dev_root"):
+        EnclaveHost.open(
+            tmp_path / "s3",
+            world.release_file,
+            roots_with_dev,
+            dummy,  # type: ignore[arg-type]
+            dummy,  # type: ignore[arg-type]
+            world.now,
+            platform=world.platform,
+            disk={},
+            blobs={},
+        )
+
+    # 4. Non-simulated profile with SealedFile on disk -> rejected.
+    seal_dir = tmp_path / "seal-dir"
+    seal_dir.mkdir()
+    with pytest.raises(ValueError, match="forbids SealedFile"):
+        EnclaveHost.open(
+            seal_dir,
+            world.release_file,
+            world.roots,
+            dummy,  # type: ignore[arg-type]
+            dummy,  # type: ignore[arg-type]
+            world.now,
+            platform=world.platform,
+            seal=SealedFile(seal_dir),
+            disk={},
+            blobs={},
+        )
+
+
+def test_h2_start_line_is_atomic_idempotency_guarded_and_recovers(tmp_path: Path) -> None:
+    world = GcpWorld(gpu=False)
+
+    class FlakyEpochLog:
+        def __init__(self, inner: SimulatedLog) -> None:
+            self._inner = inner
+            self.origin = inner.origin
+            self.fail_epoch = True
+            self.http = type("H", (), {"close": lambda _s: None})()
+
+        def view(self) -> Any:
+            return self._inner.view()
+
+        def checkpoint(self) -> str:
+            return self._inner.checkpoint()
+
+        def append(self, entry: JsonObject) -> int:
+            if self.fail_epoch and entry["kind"] == "enclave_state_epoch":
+                raise Refused("unavailable", "transient epoch append failure")
+            return self._inner.append(entry)
+
+        def append_instance_key(self, entry: JsonObject, document: JsonObject) -> int:
+            return self._inner.append_instance_key(entry, document)
+
+        def root_at(self, size: int) -> bytes:
+            return self._inner.root_at(size)
+
+    class StubFeed:
+        def __init__(self, inner: Feed) -> None:
+            self._inner = inner
+
+        def events(self, chain: str, after: int) -> list[JsonObject]:
+            return self._inner.events(chain, after)
+
+        def close(self) -> None:
+            pass
+
+    flaky = FlakyEpochLog(world.log)
+    host = EnclaveHost.open(
+        tmp_path / "unused",
+        world.release_file,
+        world.roots,
+        flaky,  # type: ignore[arg-type]
+        StubFeed(world.feed),  # type: ignore[arg-type]
+        world.now,
+        platform=world.platform,
+        disk=world.disk,
+        blobs=world.blobs,
+        engines=simulated_engines,
+    )
+
+    # Register succeeds, then _write_epoch fails: state_key, journal, and role MUST roll back!
+    with pytest.raises(Refused, match="unavailable"):
+        host.start(first_line=True)
+    assert host.instance.document is not None
+    assert host.instance.role == Role.NEW
+    assert host.instance.state_key is None
+    assert host.instance.journal is None
+    assert world.disk == {}
+
+    # Log recovers -> host.tick() retries start_line() cleanly and promotes to WRITER!
+    flaky.fail_epoch = False
+    host.tick()
+    world.log.publish()
+    assert host.instance.role == Role.WRITER
+    assert host.instance.state_key is not None
+    assert host.instance.journal is not None and host.instance.journal.counter == 1
+
+    # Calling start_line() again when not NEW refuses.
+    with pytest.raises(Refused, match="not new"):
+        host.instance.start_line()
+
+    # A second fresh NEW instance refuses start_line() because the line already has an epoch.
+    second = world.make_instance("second-new")
+    second.register()
+    world.log.publish()
+    with pytest.raises(Refused, match="already has a state epoch"):
+        second.start_line()
+    assert second.role == Role.NEW
+    assert second.state_key is None
+    assert second.journal is None
+
+
+def test_m1_gcp_platform_strict_binding_timeout_encoding_and_streaming() -> None:
+    # Timeout & socket_path validation.
+    for bad_timeout in (0, -1.0, float("nan"), float("inf"), float("-inf"), True):
+        with pytest.raises(ValueError, match="timeout"):
+            GcpConfidentialSpacePlatform(timeout=bad_timeout)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="socket_path"):
+        GcpConfidentialSpacePlatform(socket_path="   ")
+
+    # Non-32-byte binding rejected.
+    platform = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="a.b.c"))
+    )
+    for bad_binding in (b"", b"\x01" * 31, b"\x01" * 33, "00" * 32):
+        with pytest.raises(ValueError, match="32 bytes"):
+            platform.evidence(bad_binding)  # type: ignore[arg-type]
+
+    # Compressed Content-Encoding rejected before reading stream; explicit identity accepted.
+    for enc in ("gzip", "GZIP", "br", "deflate"):
+        p_enc = GcpConfidentialSpacePlatform(
+            transport=httpx.MockTransport(
+                lambda _r, e=enc: httpx.Response(
+                    200,
+                    stream=httpx.ByteStream(b"aa.bb.cc"),
+                    headers={"Content-Encoding": e},
+                )
+            )
+        )
+        with pytest.raises(Refused, match="compressed"):
+            p_enc.evidence(b"\x01" * 32)
+
+    p_ident = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200, content=b"aa.bb.cc", headers={"Content-Encoding": "IDENTITY"}
+            )
+        )
+    )
+    assert p_ident.evidence(b"\x01" * 32) == ({"token": "aa.bb.cc"}, None)
+
+    # Oversized Content-Length rejected upfront before reading chunks.
+    read_called = False
+
+    class _ExplodingStream(httpx.SyncByteStream):
+        def __iter__(self) -> Any:
+            nonlocal read_called
+            read_called = True
+            yield b"a.b.c"
+
+    p_cl = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                headers={"Content-Length": str(MAX_TOKEN + 1)},
+                stream=_ExplodingStream(),
+            )
+        )
+    )
+    with pytest.raises(Refused, match="maximum size"):
+        p_cl.evidence(b"\x01" * 32)
+    assert read_called is False
+
+    # Streaming response > MAX_TOKEN without Content-Length stops via iter_raw before growing past MAX_TOKEN.
+    chunks_yielded = 0
+
+    class _OversizedStream(httpx.SyncByteStream):
+        def __iter__(self) -> Any:
+            nonlocal chunks_yielded
+            for _ in range(100):
+                chunks_yielded += 1
+                yield b"a" * 4096
+
+    p_stream = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, stream=_OversizedStream()))
+    )
+    with pytest.raises(Refused, match="maximum size"):
+        p_stream.evidence(b"\x01" * 32)
+    assert chunks_yielded <= (MAX_TOKEN // 4096) + 1
+
+
+def test_m2_register_self_verifies_binding_and_validity_before_log_append() -> None:
+    world = GcpWorld(gpu=False)
+    append_calls = 0
+
+    class CountingLog:
+        def __init__(self, inner: SimulatedLog) -> None:
+            self._inner = inner
+            self.origin = inner.origin
+
+        def view(self) -> Any:
+            return self._inner.view()
+
+        def checkpoint(self) -> str:
+            return self._inner.checkpoint()
+
+        def append(self, entry: JsonObject) -> int:
+            return self._inner.append(entry)
+
+        def append_instance_key(self, entry: JsonObject, document: JsonObject) -> int:
+            nonlocal append_calls
+            append_calls += 1
+            return self._inner.append_instance_key(entry, document)
+
+        def root_at(self, size: int) -> bytes:
+            return self._inner.root_at(size)
+
+    counting = CountingLog(world.log)
+    inst = world.make_instance("self-check", log_port=counting)
+    inst.register()
+    assert append_calls == 1
+    good_doc = inst.document
+    assert good_doc is not None
+
+    # 1. Replayed token with wrong eat_nonce -> Refused("binding_mismatch") BEFORE append!
+    wrong_nonce_token = world.google.token(
+        changed(eat_nonce=["00" * 32], exp=world.t + 3600, iat=world.t, nbf=world.t)
+    )
+    inst.platform = GcpConfidentialSpacePlatform(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=wrong_nonce_token))
+    )
+    with pytest.raises(Refused) as exc_bind:
+        inst.register()
+    assert exc_bind.value.code == "binding_mismatch"
+    assert append_calls == 1
+    assert inst.document == good_doc
+
+    # 2. Already-expired token -> Refused("evidence_expired") BEFORE append!
+    def _expired_handler(req: httpx.Request) -> httpx.Response:
+        nonces = json.loads(req.content)["nonces"]
+        tok = world.google.token(
+            changed(eat_nonce=nonces, exp=world.t, iat=world.t - 3600, nbf=world.t - 3600)
+        )
+        return httpx.Response(200, text=tok)
+
+    inst.platform = GcpConfidentialSpacePlatform(transport=httpx.MockTransport(_expired_handler))
+    with pytest.raises(Refused) as exc_exp:
+        inst.register()
+    assert exc_exp.value.code == "evidence_expired"
+    assert append_calls == 1
+    assert inst.document == good_doc
+
+    # 3. Not-yet-valid token (nbf > now + 300) -> Refused("evidence_expired") BEFORE append!
+    def _future_handler(req: httpx.Request) -> httpx.Response:
+        nonces = json.loads(req.content)["nonces"]
+        tok = world.google.token(
+            changed(eat_nonce=nonces, nbf=world.t + 301, iat=world.t + 301, exp=world.t + 3901)
+        )
+        return httpx.Response(200, text=tok)
+
+    inst.platform = GcpConfidentialSpacePlatform(transport=httpx.MockTransport(_future_handler))
+    with pytest.raises(Refused) as exc_fut:
+        inst.register()
+    assert exc_fut.value.code == "evidence_expired"
+    assert append_calls == 1
+    assert inst.document == good_doc
+
+
+def test_m3_host_clock_lead_backwards_cooldown_and_clock_unsafe_cold_boot(tmp_path: Path) -> None:
+    # 1. Host clock leads log quorum by +5s -> lease_until uses min(now, quorum_lower) + MAX_LEASE
+    #    and passes full verify_attestation without "lease longer than 24 h"!
+    world = GcpWorld(gpu=False)
+    host_offset = 5
+    inst = EnclaveInstance(
+        release=world.release,
+        platform=world.platform,
+        roots=world.roots,
+        host=Host(
+            world.log,
+            world.feed,
+            lambda: world.t + host_offset,
+            disk=world.disk,
+            blobs=world.blobs,
+        ),
+        line_id=LINE_ID,
+        engines=simulated_engines,
+    )
+    inst.register()
+    world.log.publish()
+    inst.start_line()
+    world.log.publish()
+    assert inst.keys.lease_until == world.t + 86_400
+    assert inst.document is not None
+    verify_attestation(inst.document, world.release_entry, world.log.view(), world.roots, world.t)
+
+    # 2. Stepping host clock backwards after a failed renewal does NOT bypass RENEW_COOLDOWN!
+    world.launcher_fail = True
+    world.t = T0 + 3600 - TOKEN_RENEW
+    world.log.publish()
+    calls_before = len(world.launcher_calls)
+    inst.tick()
+    assert len(world.launcher_calls) == calls_before + 1
+
+    # Host clock steps backwards by 120s (signed_now is still T0 + 2700): MUST stay throttled!
+    host_offset = -120
+    inst.tick()
+    assert len(world.launcher_calls) == calls_before + 1
+
+    # 3. Cold-boot tick() refuses to register in clock_unsafe and cools down on failed attempts.
+    world2 = GcpWorld(gpu=False)
+    world2.launcher_fail = True
+
+    class _StubLog:
+        def __init__(self, inner: SimulatedLog) -> None:
+            self._inner = inner
+            self.origin = inner.origin
+            self.http = type("H", (), {"close": lambda _s: None})()
+
+        def view(self) -> Any:
+            return self._inner.view()
+
+        def checkpoint(self) -> str:
+            return self._inner.checkpoint()
+
+        def append(self, entry: JsonObject) -> int:
+            return self._inner.append(entry)
+
+        def append_instance_key(self, entry: JsonObject, document: JsonObject) -> int:
+            return self._inner.append_instance_key(entry, document)
+
+        def root_at(self, size: int) -> bytes:
+            return self._inner.root_at(size)
+
+    class _StubFeed:
+        def __init__(self, inner: Feed) -> None:
+            self._inner = inner
+
+        def events(self, chain: str, after: int) -> list[JsonObject]:
+            return self._inner.events(chain, after)
+
+        def close(self) -> None:
+            pass
+
+    host_clock = world2.t + 10_000  # far ahead of checkpoint -> clock_unsafe!
+    host = EnclaveHost.open(
+        tmp_path / "cold-boot-unused",
+        world2.release_file,
+        world2.roots,
+        _StubLog(world2.log),  # type: ignore[arg-type]
+        _StubFeed(world2.feed),  # type: ignore[arg-type]
+        lambda: host_clock,
+        platform=world2.platform,
+        disk=world2.disk,
+        blobs=world2.blobs,
+        engines=simulated_engines,
+    )
+    host.first_line = True
+    # In clock_unsafe: tick() must NOT call launcher or raise!
+    host.tick()
+    assert len(world2.launcher_calls) == 0
+    assert host.instance.document is None
+
+    # Restore valid clock; launcher still returns 500 -> first tick attempts once and catches Refused.
+    host_clock = world2.t
+    host.tick()
+    assert len(world2.launcher_calls) == 1
+    assert host.instance.document is None
+
+    # 10s later (inside RENEW_COOLDOWN): tick() is throttled and does not hammer launcher.
+    host_clock = world2.t + 10
+    host.tick()
+    assert len(world2.launcher_calls) == 1
+
+    # 60s later with launcher recovered: cold boot succeeds and starts the line!
+    world2.launcher_fail = False
+    world2.t += RENEW_COOLDOWN
+    host_clock = world2.t
+    world2.log.publish()
+    host.tick()
+    assert len(world2.launcher_calls) == 2
+    assert host.instance.role == Role.WRITER
+
+
+@pytest.mark.parametrize(
+    "bad_model",
+    [
+        "",
+        "   ",
+        " qwen2.5:7b",
+        "qwen2.5:7b ",
+        "qwen\n2.5",
+        "qwen\x00model",
+        "qwen\x7fmodel",
+        "anagram-llm-judge-v1:qwen2.5:7b",
+        "m" * 120,
+    ],
+)
+def test_l1_judge_descriptor_name_validation(bad_model: str) -> None:
+    with pytest.raises(ValueError):
+        judge_descriptor_name(bad_model)
+
+
+def test_l2_ephemeral_seal_clear_and_resilient_close(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    world = GcpWorld(gpu=False)
+    seal = EphemeralSeal()
+    seal.write({"line_id": LINE_ID, "role": "writer"})
+    assert seal.read() is not None
+    seal.clear()
+    assert seal.read() is None
+
+    events_seen: list[str] = []
+
+    class _StubLog:
+        def __init__(self, inner: SimulatedLog) -> None:
+            self._inner = inner
+            self.origin = inner.origin
+            self.http = type("H", (), {"close": lambda _s: events_seen.append("log")})()
+
+        def view(self) -> Any:
+            return self._inner.view()
+
+        def checkpoint(self) -> str:
+            return self._inner.checkpoint()
+
+        def append(self, entry: JsonObject) -> int:
+            return self._inner.append(entry)
+
+        def append_instance_key(self, entry: JsonObject, document: JsonObject) -> int:
+            return self._inner.append_instance_key(entry, document)
+
+        def root_at(self, size: int) -> bytes:
+            return self._inner.root_at(size)
+
+    class _StubFeed:
+        def __init__(self, inner: Feed) -> None:
+            self._inner = inner
+
+        def events(self, chain: str, after: int) -> list[JsonObject]:
+            return self._inner.events(chain, after)
+
+        def close(self) -> None:
+            events_seen.append("feed")
+
+    def _boom_closer() -> None:
+        events_seen.append("boom")
+        raise RuntimeError("closer error")
+
+    class _TrackingEphemeralSeal(EphemeralSeal):
+        def __init__(self) -> None:
+            super().__init__()
+            self.writes = 0
+
+        def write(self, record: JsonObject) -> None:
+            self.writes += 1
+            super().write(record)
+
+    tracked = _TrackingEphemeralSeal()
+    host = EnclaveHost.open(
+        tmp_path / "never-created",
+        world.release_file,
+        world.roots,
+        _StubLog(world.log),  # type: ignore[arg-type]
+        _StubFeed(world.feed),  # type: ignore[arg-type]
+        world.now,
+        platform=world.platform,
+        seal=tracked,
+        disk=world.disk,
+        blobs=world.blobs,
+        engines=simulated_engines,
+        closers=(_boom_closer, lambda: events_seen.append("after-boom")),
+    )
+    host.standby_of = type("S", (), {"close": lambda _s: events_seen.append("standby")})()  # type: ignore[assignment]
+
+    # Run enclave_app lifespan: startup saves once, shutdown MUST NOT call write() again,
+    # MUST clear EphemeralSeal, and MUST run all closers despite _boom_closer raising!
+    with TestClient(enclave_app(host, first_line=True, tick_every=1_000)) as client:
+        assert client.get("/healthz").status_code == 200
+        writes_before_shutdown = tracked.writes
+        assert tracked.read() is not None
+    assert tracked.writes == writes_before_shutdown
+    assert tracked.read() is None
+    assert events_seen == ["log", "feed", "boom", "after-boom", "standby"]

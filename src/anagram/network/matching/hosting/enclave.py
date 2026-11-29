@@ -53,7 +53,7 @@ from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.archive import BLOB_KEY
 from anagram.network.matching.enclave.funnel import EngineFactory
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
-from anagram.network.matching.enclave.instance import EnclaveInstance
+from anagram.network.matching.enclave.instance import RENEW_COOLDOWN, EnclaveInstance
 from anagram.network.matching.enclave.real_engines import engines_from_env
 from anagram.network.matching.enclave.state import Host, Release, Role
 from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
@@ -166,6 +166,10 @@ class EphemeralSeal:
     def write(self, record: JsonObject) -> None:
         self._last = canonical_json(record)
 
+    def clear(self) -> None:
+        """Drop the in-RAM serialized copy of the instance record."""
+        self._last = None
+
 
 class SealedFile:
     """The simulated platform's sealing: the record, encrypted with a key
@@ -229,6 +233,42 @@ class LockedFront(FrontEnd):
             return super().attestation(headers)
 
 
+def _resolve_platform_and_seal(
+    state_dir: Path,
+    release: ReleaseFile,
+    roots: Roots,
+    dev_root: SigningKey | None,
+    platform: Platform | None,
+    seal: RecordSeal | None,
+) -> tuple[Platform, RecordSeal]:
+    if platform is not None and dev_root is not None:
+        raise ValueError("specify either platform or dev_root, not both")
+    if platform is None:
+        if dev_root is None:
+            raise ValueError("simulated profile requires dev_root when platform is omitted")
+        if PROFILE not in release.release["profiles"]:
+            raise ValueError(f"release does not include profile {PROFILE!r}")
+        reference = release.release["profiles"][PROFILE]["reference"]
+        resolved_platform: Platform = SimulatedPlatform(dev_root, reference)
+    else:
+        resolved_platform = platform
+        if resolved_platform.profile not in release.release["profiles"]:
+            raise ValueError(f"release does not include profile {resolved_platform.profile!r}")
+    if resolved_platform.profile != PROFILE:
+        if roots.dev_root is not None:
+            raise ValueError("non-simulated profile forbids roots.dev_root")
+        if isinstance(seal, SealedFile):
+            raise ValueError("non-simulated profile forbids SealedFile on untrusted disk")
+    if seal is not None:
+        resolved_seal = seal
+    elif resolved_platform.profile == PROFILE:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        resolved_seal = SealedFile(state_dir)
+    else:
+        resolved_seal = EphemeralSeal()
+    return resolved_platform, resolved_seal
+
+
 def _resolve_storage(
     snapshots: Path | None,
     disk: MutableMapping[int, bytes] | None,
@@ -261,6 +301,7 @@ class EnclaveHost:
     front: LockedFront = field(init=False)
     _role: str = field(init=False, default="")
     _health: JsonObject = field(init=False, default_factory=dict)
+    _last_cold_boot_attempt: int | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.front = LockedFront(self.instance.release, [self.instance], self.lock)
@@ -291,20 +332,9 @@ class EnclaveHost:
         sealed snapshots, shared by all instances of the line: a standby
         that takes over loads the writer's latest epoch from it."""
         rel = Release(release.release, tuple(release.descriptors))
-        if platform is None:
-            if dev_root is None:
-                raise ValueError("simulated profile requires dev_root when platform is omitted")
-            reference = release.release["profiles"][PROFILE]["reference"]
-            resolved_platform: Platform = SimulatedPlatform(dev_root, reference)
-        else:
-            resolved_platform = platform
-        if seal is not None:
-            resolved_seal = seal
-        elif resolved_platform.profile == PROFILE:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            resolved_seal = SealedFile(state_dir)
-        else:
-            resolved_seal = EphemeralSeal()
+        resolved_platform, resolved_seal = _resolve_platform_and_seal(
+            state_dir, release, roots, dev_root, platform, seal
+        )
         resolved_disk, resolved_blobs = _resolve_storage(snapshots, disk, blobs)
         host = Host(
             log_client,
@@ -345,15 +375,49 @@ class EnclaveHost:
                 inst.start_line()
             self.save()
 
+    def _cold_boot_step(self) -> None:
+        """Retry cold-boot registration and `start_line`, gated by signed time
+        (spec 6.4) and `RENEW_COOLDOWN`."""
+        need_register = self.instance.document is None
+        need_start = self.first_line and self.instance.role == Role.NEW
+        if not need_register and not need_start:
+            return
+        try:
+            signed_now = self.instance.observe()
+        except Refused as exc:
+            event(log, "start_waiting", logging.WARNING, error=exc.code)
+            return
+        if signed_now is None:
+            return
+        effective_now = max(signed_now, self.instance.host.clock())
+        if (
+            self._last_cold_boot_attempt is not None
+            and effective_now - self._last_cold_boot_attempt < RENEW_COOLDOWN
+        ):
+            return
+        self._last_cold_boot_attempt = (
+            effective_now
+            if self._last_cold_boot_attempt is None
+            else max(self._last_cold_boot_attempt, effective_now)
+        )
+        try:
+            if self.instance.document is None:
+                self.instance.register()
+            if (
+                self.first_line
+                and self.instance.document is not None
+                and self.instance.role == Role.NEW
+            ):
+                self.instance.start_line()
+        except Refused as exc:
+            event(log, "start_waiting", logging.WARNING, error=exc.code)
+
     def tick(self) -> None:
         # The new entries come in before the lock: under it, a log read
         # fetches only the checkpoint and what was added since.
         self.instance.host.log.view()
         with self.lock:
-            if self.instance.document is None:
-                self.instance.register()
-            if self.first_line and self.instance.role == Role.NEW:
-                self.instance.start_line()
+            self._cold_boot_step()
             self.save()
             ask = self.standby_of is not None and self.instance.role == Role.NEW
             document = self.instance.document
@@ -393,11 +457,20 @@ class EnclaveHost:
             self.save()
 
     def close(self) -> None:
-        """Close the HTTP clients (at the end of the lifespan)."""
-        for close in self.closers:
-            close()
+        """Close the HTTP clients and drop any ephemeral in-RAM record."""
+        callbacks = list(self.closers)
         if self.standby_of is not None:
-            self.standby_of.close()
+            callbacks.append(self.standby_of.close)
+        try:
+            for cb in callbacks:
+                try:
+                    cb()
+                except Exception:
+                    log.warning("enclave host closer failed", exc_info=True)
+        finally:
+            if isinstance(self.sealed, EphemeralSeal):
+                with self.lock:
+                    self.sealed.clear()
 
     def health(self) -> JsonObject:
         """The health at the last save. No lock: `/healthz` answers while
@@ -431,7 +504,8 @@ def enclave_app(
         event(log, "started", role=host.instance.role, instance_id=host.instance.instance_id)
         yield
         ticker.stop()
-        await run_in_threadpool(host.save)
+        if not isinstance(host.sealed, EphemeralSeal):
+            await run_in_threadpool(host.save)
         host.close()
         event(log, "stopped", role=host.instance.role)
 

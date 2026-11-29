@@ -72,9 +72,9 @@ from anagram.network.matching.trust.entries import entry_digest, sign_entry
 from anagram.network.matching.trust.issuance import Issuance, policy_limit
 from anagram.network.matching.trust.lines import latest_epoch, line_writer
 from anagram.network.matching.trust.platform import Platform
+from anagram.network.matching.trust.profiles.gcp import TOKEN_RENEW as TOKEN_RENEW
 from anagram.network.matching.trust.roots import Roots, quorum_times
 
-TOKEN_RENEW = 900  # refresh short-lived attestation tokens 15 min before expiry
 RENEW_COOLDOWN = 60  # minimum seconds between automatic renewal attempts
 
 
@@ -156,7 +156,13 @@ class EnclaveInstance(HandoffSteps):
         lease of 24 hours. Called at start, every 12 hours, and before any
         short-lived attestation token expires."""
         now = self.host.clock()
-        self._last_register_attempt = now
+        signed = self.signed.now(now)
+        effective_now = max(signed, now) if signed is not None else now
+        self._last_register_attempt = (
+            effective_now
+            if self._last_register_attempt is None
+            else max(self._last_register_attempt, effective_now)
+        )
         note = self.log.checkpoint()
         self.keys.register(
             self.line_id, self.release, self.platform, self.roots, self.log, note, now
@@ -165,10 +171,19 @@ class EnclaveInstance(HandoffSteps):
     def start_line(self) -> None:
         """The first instance of an authorised line: a new state key and the
         epoch at counter 0 (section 5.5)."""
+        if self.role != Role.NEW:
+            raise Refused("unavailable", "instance is not new")
+        if latest_epoch(self.log.view(), self.line_id) is not None:
+            raise Refused("unavailable", "line already has a state epoch")
         self.state_key = aead.new_key()
         self.journal = self._journal(Ledger())
+        try:
+            self._write_epoch(next_writer=None, holders=[self.instance_id])
+        except Exception:
+            self.state_key = None
+            self.journal = None
+            raise
         self.role = Role.WRITER
-        self._write_epoch(next_writer=None, holders=[self.instance_id])
 
     def _journal(self, ledger: Ledger) -> Journal:
         key = self.state_key
@@ -283,27 +298,31 @@ class EnclaveInstance(HandoffSteps):
 
     # ---- the tick ----------------------------------------------------------
 
-    def _needs_renewal(self, host_now: int) -> bool:
-        if self.keys.lease_until - host_now < RENEW:
+    def _needs_renewal(self, effective_now: int) -> bool:
+        if self.keys.lease_until - effective_now < RENEW:
             return True
         valid_until = self.keys.token_valid_until
-        return valid_until is not None and valid_until - host_now <= TOKEN_RENEW
+        return valid_until is not None and valid_until - effective_now <= TOKEN_RENEW
 
-    def _maybe_renew(self) -> None:
+    def _maybe_renew(self, signed_now: int) -> None:
         eligible = self.role in (Role.WRITER, Role.HOLDER) or (
             self.role == Role.NEW and self.keys.document is not None
         )
         if not eligible:
             return
-        host_now = self.host.clock()
-        if not self._needs_renewal(host_now):
+        effective_now = max(signed_now, self.host.clock())
+        if not self._needs_renewal(effective_now):
             return
         if (
             self._last_register_attempt is not None
-            and 0 <= host_now - self._last_register_attempt < RENEW_COOLDOWN
+            and effective_now - self._last_register_attempt < RENEW_COOLDOWN
         ):
             return
-        self._last_register_attempt = host_now
+        self._last_register_attempt = (
+            effective_now
+            if self._last_register_attempt is None
+            else max(self._last_register_attempt, effective_now)
+        )
         if self.keys.document is None:
             self.register()
             return
@@ -322,7 +341,7 @@ class EnclaveInstance(HandoffSteps):
         if self.role == Role.WRITER and writer not in (self.instance_id, None):
             self._retire()  # a failover named another holder (5.7)
             return
-        self._maybe_renew()
+        self._maybe_renew(now)
         if self.role == Role.HOLDER:
             self._take_over()
         elif self.role == Role.WRITER:

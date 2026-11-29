@@ -23,6 +23,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -373,11 +374,24 @@ def _read_token_response(response: httpx.Response) -> str:
             "bad_attestation",
             f"attestation launcher returned HTTP {response.status_code}",
         )
-    raw = bytearray()
-    for chunk in response.iter_bytes():
-        raw.extend(chunk)
-        if len(raw) > MAX_TOKEN:
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding and encoding != "identity":
+        raise Refused("bad_attestation", "attestation launcher returned compressed response")
+    content_length = response.headers.get("content-length")
+    if content_length is not None:
+        cl = content_length.strip()
+        if cl.isascii() and cl.isdigit() and int(cl) > MAX_TOKEN:
             raise Refused("bad_attestation", "attestation token exceeds maximum size")
+    chunks = (
+        response.iter_bytes(chunk_size=4096)
+        if response.is_stream_consumed
+        else response.iter_raw(chunk_size=4096)
+    )
+    raw = bytearray()
+    for chunk in chunks:
+        if len(raw) + len(chunk) > MAX_TOKEN:
+            raise Refused("bad_attestation", "attestation token exceeds maximum size")
+        raw.extend(chunk)
     try:
         token = bytes(raw).decode("ascii").strip()
     except UnicodeDecodeError as exc:
@@ -412,16 +426,27 @@ class GcpConfidentialSpacePlatform:
     profile: str = PROFILE
 
     def __post_init__(self) -> None:
-        if self.timeout <= 0:
-            raise ValueError("timeout must be positive")
+        if (
+            type(self.timeout) not in (int, float)
+            or not math.isfinite(self.timeout)
+            or self.timeout <= 0
+        ):
+            raise ValueError("timeout must be a finite positive number")
+        if self.transport is None and (
+            not isinstance(self.socket_path, str) or not self.socket_path.strip()
+        ):
+            raise ValueError("socket_path must be non-empty when transport is omitted")
 
     def evidence(self, binding: bytes) -> tuple[JsonObject, JsonObject | None]:
         """Fetch a live PKI token carrying `binding.hex()` as `eat_nonce`."""
+        if not isinstance(binding, bytes) or len(binding) != 32:
+            raise ValueError("binding must be 32 bytes")
         payload = {
             "audience": self.audience,
             "nonces": [binding.hex()],
             "token_type": "PKI",
         }
+        headers = {"Accept-Encoding": "identity"}
         try:
             if self.transport is None:
                 transport = httpx.HTTPTransport(uds=self.socket_path)
@@ -431,16 +456,22 @@ class GcpConfidentialSpacePlatform:
                     follow_redirects=False,
                     timeout=self.timeout,
                 ) as client:
-                    with client.stream("POST", _TEESERVER_URL, json=payload) as response:
+                    with client.stream(
+                        "POST", _TEESERVER_URL, json=payload, headers=headers
+                    ) as response:
                         token = _read_token_response(response)
             else:
+                # Caller owns the injected transport (e.g. reusable test transport);
+                # only close the response stream, not the caller-owned transport.
                 client = httpx.Client(
                     transport=self.transport,
                     trust_env=False,
                     follow_redirects=False,
                     timeout=self.timeout,
                 )
-                with client.stream("POST", _TEESERVER_URL, json=payload) as response:
+                with client.stream(
+                    "POST", _TEESERVER_URL, json=payload, headers=headers
+                ) as response:
                     token = _read_token_response(response)
         except Refused:
             raise

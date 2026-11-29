@@ -64,7 +64,13 @@ DEFAULT_EMBED_DIM = FASTEMBED_DIM
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_JUDGE_GPU_LAYERS = 0
+MAX_JUDGE_GPU_LAYERS = 1024
 DEFAULT_JUDGE_CTX = 4096
+MIN_JUDGE_CTX = 512
+MAX_JUDGE_CTX = 131_072
+MAX_JUDGE_THREADS = 1024
+JUDGE_DESCRIPTOR_PREFIX = "anagram-llm-judge-v1:"
+MAX_JUDGE_DESCRIPTOR_NAME = 128
 JUDGE_PROMPT_VERSION = "coffeehouse.v2"
 
 JUDGE_SYSTEM_PROMPT = (
@@ -101,6 +107,7 @@ JUDGE_SYSTEM_PROMPT = (
 )
 
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_ENV_INT = re.compile(r"\A[+-]?[0-9]{1,9}\Z")
 _FIT_VALUES = frozenset({"fit", "pass"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LOOPBACK_ERR = "judge must run inside the enclave on loopback only (127.0.0.1 / ::1 / localhost)"
@@ -419,7 +426,21 @@ def _extract_choice_content(body: object) -> object:
 
 def judge_descriptor_name(model: str) -> str:
     """Canonical release descriptor name for an `LlmJointJudge` model."""
-    return f"anagram-llm-judge-v1:{model}"
+    if (
+        not isinstance(model, str)
+        or not model
+        or model != model.strip()
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in model)
+    ):
+        raise ValueError(
+            "judge model name must be a non-empty trimmed string without control chars"
+        )
+    if model.startswith(JUDGE_DESCRIPTOR_PREFIX):
+        raise ValueError(f"judge model name must not repeat prefix {JUDGE_DESCRIPTOR_PREFIX!r}")
+    name = f"{JUDGE_DESCRIPTOR_PREFIX}{model}"
+    if len(name) > MAX_JUDGE_DESCRIPTOR_NAME:
+        raise ValueError(f"judge descriptor name exceeds {MAX_JUDGE_DESCRIPTOR_NAME} characters")
+    return name
 
 
 def _check_judge_runtime_opts(
@@ -427,12 +448,17 @@ def _check_judge_runtime_opts(
     n_ctx: int,
     n_threads: int | None,
 ) -> None:
-    if type(n_gpu_layers) is not int or n_gpu_layers < -1:
-        raise ValueError("n_gpu_layers must be an integer >= -1 (0 for CPU, -1 for all GPU layers)")
-    if type(n_ctx) is not int or n_ctx <= 0:
-        raise ValueError("n_ctx must be a positive integer")
-    if n_threads is not None and (type(n_threads) is not int or n_threads <= 0):
-        raise ValueError("n_threads must be a positive integer when set")
+    if type(n_gpu_layers) is not int or not -1 <= n_gpu_layers <= MAX_JUDGE_GPU_LAYERS:
+        raise ValueError(
+            f"n_gpu_layers must be an integer in -1..{MAX_JUDGE_GPU_LAYERS} "
+            "(0 for CPU, -1 for all GPU layers)"
+        )
+    if type(n_ctx) is not int or not MIN_JUDGE_CTX <= n_ctx <= MAX_JUDGE_CTX:
+        raise ValueError(f"n_ctx must be an integer in {MIN_JUDGE_CTX}..{MAX_JUDGE_CTX}")
+    if n_threads is not None and (
+        type(n_threads) is not int or not 1 <= n_threads <= MAX_JUDGE_THREADS
+    ):
+        raise ValueError(f"n_threads must be an integer in 1..{MAX_JUDGE_THREADS} when set")
 
 
 def _require_in_process_runtime(model_path: Path | None) -> None:
@@ -707,20 +733,18 @@ def _parse_env_int(source: Mapping[str, str], name: str, default: int) -> int:
     raw = source.get(name, "").strip()
     if not raw:
         return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+    if not _ENV_INT.match(raw):
+        raise ValueError(f"{name} must be an ASCII integer, got {raw!r}")
+    return int(raw)
 
 
 def _parse_optional_env_int(source: Mapping[str, str], name: str) -> int | None:
     raw = source.get(name, "").strip()
     if not raw:
         return None
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+    if not _ENV_INT.match(raw):
+        raise ValueError(f"{name} must be an ASCII integer, got {raw!r}")
+    return int(raw)
 
 
 def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:

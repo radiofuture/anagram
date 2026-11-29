@@ -59,10 +59,11 @@ export function Screen({ id, title, back, lead, step, resources = [], loadingTex
   if (state === 'error') body = html`<${LoadError} resources=${resources} />`;
   else if (state === 'loading') body = html`<${Loading} text=${loadingText || t('common.loading')} />`;
   else body = typeof children === 'function' ? children() : children;
+  const longTitle = typeof title === 'string' && title.length > 60;
   return html`
     ${back && html`<p class="ag-back"><a href=${back.href}>${back.label}</a></p>`}
     ${step && html`<p class="ag-step">${t('common.step', step)}</p>`}
-    <h1 class="ag-title" tabindex="-1">${title}</h1>
+    <h1 class="ag-title" data-long=${longTitle ? 'true' : undefined} tabindex="-1">${title}</h1>
     ${lead && html`<p class="ag-lead">${lead}</p>`}
     ${body}`;
 }

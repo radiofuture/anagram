@@ -7,13 +7,12 @@ import { store } from '../core/store.js';
 import { href, isCurrent, navItems, route, screenOf } from '../core/router.js';
 import { retryNow } from '../core/events.js';
 import { useSlideMark } from '../core/motion.js';
-import { FourFrames } from './Brand.js';
+import { RadiofutureWordmark } from './Brand.js';
 import { SheetHost, Sheet, openSheet } from './Sheet.js';
 
 function Brand() {
   return html`
     <a class="ag-brand" href="#/" aria-label=${t('common.brand_home')}>
-      <${FourFrames} class="ag-mark" />
       <span class="ag-brand-name">${t('common.product')}</span>
     </a>`;
 }
@@ -129,6 +128,9 @@ export function Shell() {
           </nav>
           <${PhoneBar} open=${open} />
           <${Connection} />
+          <div class="ag-rail-brand" role="img" aria-label=${t('common.by_radiofuture')}>
+            <${RadiofutureWordmark} class="ag-rf-wordmark" />
+          </div>
         </div>
       </header>
       <main id="main" tabindex="-1">

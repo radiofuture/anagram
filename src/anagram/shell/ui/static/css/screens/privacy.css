@@ -3,13 +3,28 @@
   list-style: none;
   padding: 0;
   margin: 16px 0 0;
+  display: grid;
+  gap: 12px;
 }
 .ag-flow {
-  padding: 12px 0 16px;
-  border-top: 1px solid var(--ag-rule);
+  padding: 16px 20px;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-rule);
+}
+.ag-flow--local {
+  border-left: 3px solid var(--ag-selected);
+}
+.ag-flow--active {
+  border-left: 3px solid var(--ag-action);
 }
 .ag-flow--optional {
-  padding: 0;
+  padding: 0 16px;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-rule);
+}
+.ag-flow--optional .ag-disclosure--more {
+  margin: 0;
+  padding-top: 0;
   border-top: 0;
 }
 .ag-flow-title {
@@ -18,6 +33,10 @@
   line-height: 1.35;
   font-weight: 500;
 }
+.ag-flow .ag-facts {
+  margin: 4px 0 0;
+}
 .ag-flow .ag-facts > div:last-child {
   border-bottom: 0;
+  padding-bottom: 0;
 }

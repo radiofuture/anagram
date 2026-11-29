@@ -67,6 +67,13 @@ function TrashButton({ label, onClick, disabled }) {
     </button>`;
 }
 
+function RefreshIcon() {
+  return html`
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true" focusable="false">
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v3h-3" />
+    </svg>`;
+}
+
 function SideTag({ side }) {
   const kind = side === 'offer' ? 'offer' : side === 'want' ? 'want' : 'reading';
   const key = side === 'offer' ? 'netmatch.tag_offer' : side === 'want' ? 'netmatch.tag_want' : 'netmatch.tag_other';
@@ -178,8 +185,8 @@ function Pledge({ c }) {
     })}</p>`;
 }
 
-/** Top scope bar showing indexed scope boundary + single ambient toggle. */
-function ScopeStrip({ scope, showToggle, ambientChecked, ambientBusy, onToggle }) {
+/** Top scope bar showing indexed scope boundary, optional refresh icon, and ambient toggle. */
+function ScopeStrip({ scope, showToggle, ambientChecked, ambientBusy, onToggle, showRefresh, refreshBusy, onRefresh }) {
   const count = scope?.own_work_count || 0;
   const sources = scope?.source_count || 0;
   const manage = html`<a class="ag-nm-scope-link" href=${href('sources')}>${t('netmatch.manage_sources')}</a>`;
@@ -191,17 +198,28 @@ function ScopeStrip({ scope, showToggle, ambientChecked, ambientBusy, onToggle }
           manage,
         })
       : tx('netmatch.scope_empty', { manage });
+  const refreshLabel = t(refreshBusy ? 'netmatch.drafting' : 'netmatch.draft');
   return html`
     <div class="ag-nm-scope">
       <p class="ag-nm-scope-text">${summary}</p>
-      ${
-        showToggle &&
-        html`
-        <div class="ag-nm-scope-toggle">
-          <${Switch} id="nm-ambient" label=${t('netmatch.ambient_toggle')}
-            checked=${ambientChecked} disabled=${ambientBusy} onChange=${onToggle} />
-        </div>`
-      }
+      <div class="ag-nm-scope-actions">
+        ${
+          showRefresh &&
+          html`
+          <button type="button" class="ag-nm-refresh" aria-label=${refreshLabel} title=${t('netmatch.draft')}
+            disabled=${refreshBusy} onClick=${onRefresh}>
+            <${RefreshIcon} />
+          </button>`
+        }
+        ${
+          showToggle &&
+          html`
+          <div class="ag-nm-scope-toggle">
+            <${Switch} id="nm-ambient" label=${t('netmatch.ambient_toggle')}
+              checked=${ambientChecked} disabled=${ambientBusy} onChange=${onToggle} />
+          </div>`
+        }
+      </div>
     </div>`;
 }
 
@@ -303,6 +321,7 @@ function MatchingPanel({ s }) {
   const [wantAmbient, setWantAmbient] = useState(() => s.mode === 'ambient' && Boolean(s.can_ambient));
   const [pendingAmbient, setPendingAmbient] = useState(false);
   const [ambientBusy, setAmbientBusy] = useState(false);
+  const [draftBusy, setDraftBusy] = useState(false);
   const [busyRow, setBusyRow] = useState('');
   const [error, setError] = useState('');
   const lastServerKey = useRef(serverDraftKey);
@@ -456,9 +475,17 @@ function MatchingPanel({ s }) {
   };
 
   const draftFromWork = async () => {
-    const out = await call('POST', '/api/enclave/draft');
-    setLines(normalizeDraft(out.draft));
-    setDirty(false);
+    setDraftBusy(true);
+    setError('');
+    try {
+      const out = await call('POST', '/api/enclave/draft');
+      setLines(normalizeDraft(out.draft));
+      setDirty(false);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDraftBusy(false);
+    }
   };
 
   const ambientChecked = s.on ? isAmbient || pendingAmbient : wantAmbient;
@@ -475,7 +502,10 @@ function MatchingPanel({ s }) {
         showToggle=${showToggle}
         ambientChecked=${ambientChecked}
         ambientBusy=${ambientBusy}
-        onToggle=${onAmbientToggle} />
+        onToggle=${onAmbientToggle}
+        showRefresh=${!s.on}
+        refreshBusy=${draftBusy}
+        onRefresh=${draftFromWork} />
       ${
         pendingAmbient &&
         html`
@@ -496,7 +526,7 @@ function MatchingPanel({ s }) {
             (row, idx) => html`
             <li class="ag-nm-row" key=${`${row.side}-${row.index}`}>
               <${SideTag} side=${row.tag} />
-              <input type="text" class="ag-nm-inline-input" maxLength=${140}
+              <textarea rows="1" class="ag-nm-inline-input" maxLength=${140}
                 aria-label=${t('netmatch.line', { n: idx + 1 })}
                 value=${row.text}
                 onInput=${(e) => editRow(row.side, row.index, e.currentTarget.value)}
@@ -506,7 +536,7 @@ function MatchingPanel({ s }) {
                     e.preventDefault();
                     e.currentTarget.blur();
                   }
-                }} />
+                }}></textarea>
               <${TrashButton} label=${t('netmatch.remove_line_name', { n: idx + 1 })}
                 disabled=${busyRow === `${row.side}-${row.index}`}
                 onClick=${() => removeRow(row)} />
@@ -541,14 +571,6 @@ function MatchingPanel({ s }) {
         </div>`
       }
       <${BackgroundMemory} readings=${s.readings} />
-      ${
-        !s.on &&
-        html`
-        <div class="rf-ui-actions">
-          <${ActionButton} kind="secondary" label=${t('netmatch.draft')} busyLabel=${t('netmatch.drafting')}
-            run=${draftFromWork} errorTo=${setError} />
-        </div>`
-      }
       ${
         s.on &&
         html`

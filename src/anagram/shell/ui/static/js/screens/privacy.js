@@ -37,7 +37,7 @@ function FlowCard({ f, group }) {
   const heading = flowHeading(f, group);
   const displayRows = group === 'local' && heading === f.what ? rows.slice(1) : rows;
   return html`
-    <li class="ag-flow" key=${f.id}>
+    <li class=${`ag-flow ag-flow--${group}`} key=${f.id}>
       <h3 class="ag-flow-title">${heading}</h3>
       <${Facts} rows=${displayRows} />
     </li>`;

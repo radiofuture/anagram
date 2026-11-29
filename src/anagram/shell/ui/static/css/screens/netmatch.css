@@ -16,13 +16,12 @@
   border: 1px solid var(--ag-rule);
 }
 
-/* Scope strip: indexed-work summary + single ambient toggle. */
+/* Scope strip: indexed-work summary + refresh icon / ambient toggle. */
 .ag-nm-scope {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
+  gap: 10px 12px;
   margin: 12px 0 16px;
   padding: 10px 14px;
   background: var(--ag-stock);
@@ -40,6 +39,43 @@
   color: var(--ag-action);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.ag-nm-scope-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.rf-ui .ag-nm-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ag-muted);
+  cursor: pointer;
+}
+.rf-ui .ag-nm-refresh:hover {
+  color: var(--ag-text);
+  border-color: var(--ag-rule);
+  background: var(--ag-surface);
+}
+.rf-ui .ag-nm-refresh:focus-visible {
+  outline: 3px solid var(--ag-action);
+  outline-offset: 0;
+}
+.rf-ui .ag-nm-refresh[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ag-nm-refresh svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 .ag-nm-scope-toggle {
   flex: 0 0 auto;
@@ -73,10 +109,10 @@
 .ag-nm-row {
   display: grid;
   grid-template-columns: 4.5rem minmax(0, 1fr) auto;
-  align-items: center;
+  align-items: start;
   gap: 12px;
   min-height: 44px;
-  padding: 6px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--ag-rule);
 }
 .ag-nm-inline-input {
@@ -86,9 +122,13 @@
   padding: 6px 8px;
   font: inherit;
   font-size: 0.9375rem;
+  line-height: 1.4;
   color: var(--ag-text);
   background: transparent;
   border: 1px solid transparent;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
 }
 .ag-nm-inline-input:hover {
   border-color: var(--ag-rule);
@@ -126,6 +166,9 @@
 .ag-nm-tag--reading {
   background: transparent;
   color: var(--ag-muted);
+}
+.ag-nm-row > .ag-nm-tag {
+  margin-top: 6px;
 }
 
 /* Vertically aligned trash icon button. */

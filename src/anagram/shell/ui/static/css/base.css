@@ -94,9 +94,10 @@ body.rf-ui {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 18px;
   height: 100vh;
-  padding: 32px 0 20px;
+  padding: 28px 0 18px;
+  box-sizing: border-box;
   overflow-y: auto;
 }
 .rf-ui .ag-brand {
@@ -210,7 +211,8 @@ body.rf-ui {
 }
 .ag-nav-list--foot {
   margin-top: auto;
-  padding-top: 24px;
+  padding-top: 16px;
+  gap: 0;
 }
 .rf-ui .ag-nav-list a {
   display: flex;
@@ -226,11 +228,23 @@ body.rf-ui {
   text-underline-offset: 4px;
 }
 .rf-ui .ag-nav-list--foot a {
+  min-height: 32px;
   font-size: 0.875rem;
   color: var(--ag-muted);
 }
 .rf-ui .ag-nav-list--foot a[aria-current="page"] {
   color: var(--ag-text);
+}
+.ag-rail-brand {
+  padding: 14px 24px 0;
+  border-top: 1px solid var(--ag-rule);
+  color: var(--ag-text);
+  opacity: 0.78;
+}
+.ag-rf-wordmark {
+  display: block;
+  width: 104px;
+  height: auto;
 }
 /* The selection: one element that moves to the current item (motion.css, T2). */
 .ag-nav-mark {
@@ -318,7 +332,8 @@ main {
     margin: 0;
   }
   .rf-ui .ag-community,
-  .ag-rail .ag-nav {
+  .ag-rail .ag-nav,
+  .ag-rail-brand {
     display: none;
   }
   .ag-brand-name {
@@ -386,6 +401,13 @@ main {
   margin: 0 0 16px;
   overflow-wrap: anywhere;
   text-wrap: balance;
+}
+.ag-title[data-long="true"] {
+  font-size: 1.375rem;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  max-width: 38rem;
+  text-wrap: pretty;
 }
 .rf-ui .ag-title:focus,
 .rf-ui .ag-title:focus-visible {

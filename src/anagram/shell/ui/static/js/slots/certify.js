@@ -17,6 +17,7 @@ import {
   Check,
   CheckList,
   CopyField,
+  Disclosure,
   ErrorLine,
   Field,
   Sheet,
@@ -221,11 +222,16 @@ function PreprintSheet({ finding, close }) {
     <//>`;
 }
 
-function PreprintAction({ finding }) {
+function PreprintSection({ finding }) {
   if (!isProven(finding)) return null;
   return html`
-    <${Button} kind="secondary" onClick=${() => openSheet(PreprintSheet, { finding })}>${t('certify.draft_open')}<//>`;
+    <${Disclosure} kind="more" summary=${t('certify.draft_title')}>
+      <p class="rf-ui-help">${t('certify.draft_help')}</p>
+      <div class="rf-ui-actions">
+        <${Button} kind="secondary" onClick=${() => openSheet(PreprintSheet, { finding })}>${t('certify.draft_open')}<//>
+      </div>
+    <//>`;
 }
 
 provide('finding.actions', { order: 5, View: SaveCertificate });
-provide('finding.actions', { order: 20, View: PreprintAction });
+provide('finding.sections', { order: 80, View: PreprintSection });

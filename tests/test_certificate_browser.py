@@ -107,9 +107,11 @@ def test_save_from_the_finding_screen(browser, net, tmp_path):
         text = saved.read_text()
         assert "Adaeze Okafor" not in text and CLAIM in text
 
-        # The preprint draft is one action that opens a sheet.
+        # The preprint draft is tucked in a collapsed section below the proof card.
+        expect(panel.get_by_role("button", name=copy("certify.draft_open"))).to_have_count(0)
         expect(page.get_by_label(copy("certify.draft_authors"))).to_have_count(0)
-        panel.get_by_role("button", name=copy("certify.draft_open")).click()
+        page.locator("summary", has_text=copy("certify.draft_title")).click()
+        page.get_by_role("button", name=copy("certify.draft_open")).click()
         draft = page.locator("dialog")
         expect(draft.get_by_role("heading", name=copy("certify.draft_title"))).to_be_visible()
         expect(draft.get_by_text(copy("certify.draft_help"))).to_be_visible()

@@ -232,11 +232,14 @@ def enclave_from_env(env: Mapping[str, str]) -> dict | None:
         pins = json.loads(Path(pins_path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SetupError(f"ANAGRAM_ENCLAVE_PINS: cannot read the pins ({exc})") from None
+    profile = pins.get("profile") if isinstance(pins, dict) else None
+    if not isinstance(profile, str) or not profile:
+        raise SetupError("ANAGRAM_ENCLAVE_PINS: pins file is missing 'profile'")
     return {
         "enabled": True,
         "log_url": (env.get("ANAGRAM_ENCLAVE_LOG_URL") or "").strip(),
         "pins": pins,
-        "profile": "simulated",
+        "profile": profile,
         "record": {
             "admin": (env.get("ANAGRAM_ENCLAVE_ADMIN") or "").strip(),
             "affiliation": (env.get("ANAGRAM_ENCLAVE_AFFILIATION") or "").strip(),
@@ -256,10 +259,12 @@ def enclave_line(nh: NodeHome) -> str:
     cfg = nh.enclave_config()
     if not cfg["enabled"]:
         return "Matching enclave: off."
-    return (
-        f"Matching enclave: on ({cfg['profile']} profile: DEVELOPMENT ONLY, no privacy);"
-        f" node ID {nh.node_record()['id']}"
-    )
+    profile = cfg["profile"]
+    if profile == "simulated":
+        detail = "simulated profile: DEVELOPMENT ONLY, no privacy"
+    else:
+        detail = f"{profile} profile"
+    return f"Matching enclave: on ({detail}); node ID {nh.node_record()['id']}"
 
 
 def prepare(

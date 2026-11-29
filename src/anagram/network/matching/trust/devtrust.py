@@ -26,7 +26,9 @@ from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto.signing import SigningKey
 from anagram.network.formats.strict import fmt_time
 from anagram.network.matching.trust import binding as b
-from anagram.network.matching.trust.entries import entry_digest, sign_entry
+from anagram.network.matching.trust.entries import PROFILES, entry_digest, sign_entry
+from anagram.network.matching.trust.policy import CLOUD_PINS
+from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
 from anagram.network.matching.trust.profiles.simulated import PROFILE, SimulatedPlatform
 from anagram.network.matching.trust.roots import Roots, Witness
 from anagram.network.matching.trust.translog import (
@@ -91,11 +93,59 @@ class ReleasePlan:
     max_instances: int = 2
     weights: list[JsonObject] = field(default_factory=list)
     commit: str = "0" * 40
+    profile: str = PROFILE
+    cloud: JsonObject | None = None
+    image_digest: str | None = None
+
+
+def _normalize_cloud_pins(profile: str, cloud: JsonObject | None) -> JsonObject:
+    """Validate and sort/deduplicate `cloud` pins for a non-simulated profile."""
+    if cloud is None:
+        raise ValueError(f"profile {profile!r} requires cloud pins")
+    expected = CLOUD_PINS[profile]
+    if set(cloud) != set(expected):
+        raise ValueError(f"cloud pins for {profile!r} must have exact keys {expected}")
+    normalized: JsonObject = {}
+    for name in expected:
+        raw = cloud[name]
+        if not isinstance(raw, list | tuple) or not all(isinstance(v, str) for v in raw):
+            raise ValueError(f"cloud pin {name!r} must be a list of strings")
+        cleaned = sorted({v.strip() for v in raw if v.strip()})
+        if not (1 <= len(cleaned) <= 16):
+            raise ValueError(f"cloud pin {name!r} requires 1 to 16 non-empty values")
+        normalized[name] = cleaned
+    return normalized
+
+
+def _resolve_release_image_digest(plan: ReleasePlan) -> str:
+    if plan.image_digest is not None:
+        if plan.profile == GCP_PROFILE and plan.reference.get("image_digest") != plan.image_digest:
+            raise ValueError("image_digest must match reference['image_digest']")
+        return plan.image_digest
+    if plan.profile == GCP_PROFILE:
+        ref_digest = plan.reference.get("image_digest")
+        if not isinstance(ref_digest, str) or not ref_digest:
+            raise ValueError("gcp-cs release requires image_digest in reference or plan")
+        return ref_digest
+    return "sha256:" + hashlib.sha256(canonical_json(plan.reference)).hexdigest()
 
 
 def release_entry(release_key: SigningKey, plan: ReleasePlan) -> JsonObject:
-    """An `enclave_release` of the `simulated` profile (section 2.3)."""
-    image = "sha256:" + hashlib.sha256(canonical_json(plan.reference)).hexdigest()
+    """An `enclave_release` entry for `plan.profile` (section 2.3)."""
+    profile = plan.profile
+    if profile not in PROFILES:
+        raise ValueError(f"unknown release profile {profile!r}")
+    image = _resolve_release_image_digest(plan)
+    profile_body: JsonObject = {
+        "measurement": b.measurement(profile, plan.reference).hex(),
+        "reference": plan.reference,
+        "tcb_floor": plan.tcb_floor,
+    }
+    if profile == PROFILE:
+        if plan.cloud is not None:
+            raise ValueError("simulated profile does not accept cloud pins")
+    else:
+        profile_body["cloud"] = _normalize_cloud_pins(profile, plan.cloud)
     return sign_entry(
         "enclave_release",
         {
@@ -109,13 +159,7 @@ def release_entry(release_key: SigningKey, plan: ReleasePlan) -> JsonObject:
             "max_instances": plan.max_instances,
             "min_app_version": "0.0.0",
             "not_before": fmt_time(plan.not_before),
-            "profiles": {
-                PROFILE: {
-                    "measurement": b.measurement(PROFILE, plan.reference).hex(),
-                    "reference": plan.reference,
-                    "tcb_floor": plan.tcb_floor,
-                }
-            },
+            "profiles": {profile: profile_body},
             "security_fix": False,
             "source_commit": plan.commit,
             "successor_of": plan.successor_of,
@@ -128,12 +172,15 @@ def release_entry(release_key: SigningKey, plan: ReleasePlan) -> JsonObject:
 
 def rebuild_entries(release: JsonObject, rebuilders: tuple[SigningKey, ...]) -> list[JsonObject]:
     """One `enclave_rebuild` of each rebuilder that found the same image (2.5)."""
+    measurements: JsonObject = {
+        profile: body["measurement"] for profile, body in release["profiles"].items()
+    }
     return [
         sign_entry(
             "enclave_rebuild",
             {
                 "image_digest": release["image_digest"],
-                "measurements": {PROFILE: release["profiles"][PROFILE]["measurement"]},
+                "measurements": measurements,
                 "release": entry_digest(release).hex(),
                 "same": True,
             },

@@ -1,0 +1,222 @@
+# Single-VM untrusted control plane for a Google Confidential Space (gcp-cs)
+# Anagram network. See docs/gcp-deploy.md for the step-by-step setup guide.
+#
+# Runs on one small GCP VM (for example e2-medium) alongside two separate
+# Intel TDX Confidential Space VMs (writer + standby) and one GCS bucket:
+#   - caddy:     automatic HTTPS for the community node, public log read API,
+#                and public roster read API
+#   - node:      Anagram community node (relays sealed packs to the enclaves)
+#   - log:       transparency log (write API bound to VPC/internal interface)
+#   - roster:    network roster (bound to VPC/internal interface for enclaves)
+#   - witness-1..3: log cosigners (in full multi-party production, run
+#                independent witnesses 2 and 3 on separate organizations' hosts)
+#
+# Expected layout on the control-plane VM (see docs/gcp-deploy.md):
+#   ./gcp-infra.env          environment variables (domains, enclave internal URLs)
+#   ./network/devnet.json    public pins generated with --profile gcp-cs
+#   ./network/release.json   logged gcp-cs release (served read-only if desired)
+#   ./keys/<service>/key.json  per-service keys (chmod 700, mounted read-only per service)
+
+x-service: &service
+  image: ${ANAGRAM_NODE_IMAGE:-anagram-node:local}
+  restart: unless-stopped
+  volumes:
+    - ./network:/network:ro
+
+x-health: &health
+  interval: 10s
+  timeout: 4s
+  retries: 15
+  start_period: 10s
+
+services:
+  log:
+    <<: *service
+    command:
+      - log
+      - serve
+      - --devnet
+      - /network
+      - --key
+      - /key/key.json
+      - --state
+      - /data/log
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8780"
+      - --witness
+      - http://witness-1:8781
+      - --witness
+      - http://witness-2:8781
+      - --witness
+      - http://witness-3:8781
+    ports:
+      # Bind only to the VM's internal VPC IP (never 0.0.0.0 public Internet!)
+      # so Confidential Space VMs can write entries over the private VPC.
+      - "${INTERNAL_BIND_IP:-127.0.0.1}:8780:8780"
+    volumes:
+      - ./network:/network:ro
+      - ./keys/log:/key:ro
+      - log-data:/data
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/healthz', timeout=2)"]
+
+  witness-1: &witness
+    <<: *service
+    command:
+      - witness
+      - serve
+      - --devnet
+      - /network
+      - --key
+      - /key/key.json
+      - --number
+      - "1"
+      - --state
+      - /data/witness
+      - --log-url
+      - http://log:8780
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8781"
+    volumes:
+      - ./network:/network:ro
+      - ./keys/witness-1:/key:ro
+      - witness-1-data:/data
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/healthz', timeout=2)"]
+
+  witness-2:
+    <<: *witness
+    command:
+      - witness
+      - serve
+      - --devnet
+      - /network
+      - --key
+      - /key/key.json
+      - --number
+      - "2"
+      - --state
+      - /data/witness
+      - --log-url
+      - http://log:8780
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8781"
+    volumes:
+      - ./network:/network:ro
+      - ./keys/witness-2:/key:ro
+      - witness-2-data:/data
+
+  witness-3:
+    <<: *witness
+    command:
+      - witness
+      - serve
+      - --devnet
+      - /network
+      - --key
+      - /key/key.json
+      - --number
+      - "3"
+      - --state
+      - /data/witness
+      - --log-url
+      - http://log:8780
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8781"
+    volumes:
+      - ./network:/network:ro
+      - ./keys/witness-3:/key:ro
+      - witness-3-data:/data
+
+  roster:
+    <<: *service
+    command:
+      - roster
+      - serve
+      - --devnet
+      - /network
+      - --key
+      - /key/key.json
+      - --state
+      - /data/roster
+      - --log-url
+      - http://log:8780
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8782"
+    ports:
+      # Bind only to the VM's internal VPC IP for Confidential Space VMs.
+      - "${INTERNAL_BIND_IP:-127.0.0.1}:8782:8782"
+    volumes:
+      - ./network:/network:ro
+      - ./keys/roster:/key:ro
+      - roster-data:/data
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8782/healthz', timeout=2)"]
+
+  node:
+    image: ${ANAGRAM_NODE_IMAGE:-anagram-node:local}
+    restart: unless-stopped
+    depends_on:
+      log:
+        condition: service_healthy
+      roster:
+        condition: service_healthy
+    env_file:
+      - path: ./gcp-infra.env
+        required: true
+    environment:
+      ANAGRAM_ENCLAVE_LOG_URL: http://log:8780
+      ANAGRAM_ENCLAVE_PINS: /network/devnet.json
+      ANAGRAM_FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - node-data:/data
+      - ./network:/network:ro
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2.10.0-alpine
+    restart: unless-stopped
+    depends_on:
+      node:
+        condition: service_healthy
+      log:
+        condition: service_healthy
+      roster:
+        condition: service_healthy
+    environment:
+      ANAGRAM_DOMAIN: ${ANAGRAM_DOMAIN}
+      ANAGRAM_LOG_DOMAIN: ${ANAGRAM_LOG_DOMAIN}
+      ANAGRAM_ROSTER_DOMAIN: ${ANAGRAM_ROSTER_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.gcp-infra:/etc/caddy/Caddyfile:ro
+      - ./network:/srv/network:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  log-data:
+  witness-1-data:
+  witness-2-data:
+  witness-3-data:
+  roster-data:
+  node-data:
+  caddy-data:
+  caddy-config:

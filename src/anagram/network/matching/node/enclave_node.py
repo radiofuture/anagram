@@ -103,7 +103,9 @@ def enclave_config(raw: JsonObject | None) -> JsonObject:
         raise ValueError("enclave.log_url must be the http(s) URL of the enclave log")
     if not isinstance(cfg["pins"], dict):
         raise ValueError("enclave.pins must hold the network pins (devnet.json)")
-    Pins.from_json(cfg["pins"])
+    parsed_pins = Pins.from_json(cfg["pins"])
+    if parsed_pins.profile != cfg["profile"]:
+        raise ValueError("enclave.profile must match enclave.pins.profile")
     if not isinstance(cfg["tick_seconds"], int | float) or cfg["tick_seconds"] <= 0:
         raise ValueError("enclave.tick_seconds must be a positive number")
     if not cfg["record"]["affiliation"] or not cfg["record"]["admin"]:

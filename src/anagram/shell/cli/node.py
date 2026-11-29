@@ -166,12 +166,19 @@ def cmd_node_enclave(args) -> int:
 
     nh = _home(args)
     if args.action == "setup":
+        try:
+            pins = json.loads(Path(args.pins).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ClientError(f"cannot read pins file {args.pins}: {exc}") from None
+        profile = pins.get("profile") if isinstance(pins, dict) else None
+        if not isinstance(profile, str) or not profile:
+            raise ClientError("pins file is missing 'profile'")
         nh.set_enclave(
             {
                 "enabled": True,
                 "log_url": args.log_url,
-                "pins": json.loads(Path(args.pins).read_text()),
-                "profile": "simulated",
+                "pins": pins,
+                "profile": profile,
                 "record": {
                     "admin": args.admin,
                     "affiliation": args.affiliation,
@@ -181,7 +188,10 @@ def cmd_node_enclave(args) -> int:
                 "urls": args.url or [],
             }
         )
-        print("Matching through the enclave: on (simulated profile, development only).")
+        if profile == "simulated":
+            print("Matching through the enclave: on (simulated profile, development only).")
+        else:
+            print(f"Matching through the enclave: on ({profile} profile).")
         print("Restart the node, then give `anagram node enclave record` to the roster operator.")
         return 0
     if args.action == "off":

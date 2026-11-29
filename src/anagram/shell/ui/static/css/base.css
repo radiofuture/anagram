@@ -214,6 +214,9 @@ body.rf-ui {
   padding-top: 16px;
   gap: 0;
 }
+.ag-nav-list--foot li + li {
+  margin-top: -8px;
+}
 .rf-ui .ag-nav-list a {
   display: flex;
   align-items: center;
@@ -228,7 +231,6 @@ body.rf-ui {
   text-underline-offset: 4px;
 }
 .rf-ui .ag-nav-list--foot a {
-  min-height: 32px;
   font-size: 0.875rem;
   color: var(--ag-muted);
 }
@@ -376,6 +378,9 @@ main {
 }
 .ag-menu .ag-nav-list--foot {
   margin-top: 24px;
+}
+.ag-menu .ag-nav-list--foot li + li {
+  margin-top: 0;
 }
 .rf-ui .ag-menu .ag-nav-list a {
   min-height: 52px;

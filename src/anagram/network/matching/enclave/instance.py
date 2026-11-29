@@ -63,6 +63,7 @@ from anagram.network.matching.enclave.state import (
     Release,
     Role,
 )
+from anagram.network.matching.enclave.vector_index import VectorIndex
 from anagram.network.matching.trust import descriptor as dsc
 from anagram.network.matching.trust import snapshot as snap
 from anagram.network.matching.trust.bundle import make_bundle
@@ -96,16 +97,35 @@ class EnclaveInstance(HandoffSteps):
     nonces: dict[tuple[str, str], int] = field(default_factory=dict)  # (node, nonce) -> time
     issuance: Issuance = field(default_factory=Issuance)  # from the public log, not state
     net: Network = field(init=False)
+    vector_index: VectorIndex = field(init=False)
     archive: ArchiveStore = field(init=False)
     matching: Matching = field(init=False)
 
     def __post_init__(self) -> None:
         body = self.release.matching
         self.net = Network(body["network"], body["roster_key"])
-        self.archive = ArchiveStore(self.host.blobs)
+        models = self.release.kind("model")
+        embed_digest = next(
+            (str(d["body"]["digest"]) for d in models if d["body"].get("role") == "embed"),
+            None,
+        )
+        engines = self.engines(models)
+        self.vector_index = VectorIndex()
+        self.archive = ArchiveStore(
+            self.host.blobs,
+            embedder=engines.vectors.embedder,
+            embed_digest=embed_digest,
+        )
         rules = Rules.of(self.release.kind("matching")[0])
-        match = PackMatch(self.engines(self.release.kind("model")), rules)
-        self.matching = Matching(self.net, match, self.new_id, self._count, archive=self.archive)
+        match = PackMatch(engines, rules, vector_index=self.vector_index)
+        self.matching = Matching(
+            self.net,
+            match,
+            self.new_id,
+            self._count,
+            archive=self.archive,
+            vector_index=self.vector_index,
+        )
 
     @property
     def log(self) -> LogPort:
@@ -171,8 +191,22 @@ class EnclaveInstance(HandoffSteps):
 
     def _restored(self) -> None:
         """The line state came back from a snapshot: run the removal pass
-        again, because the restored epoch may be older than an erasure."""
+        again, because the restored epoch may be older than an erasure, and
+        rebuild the in-RAM archive vector index from sealed Tier-2 blobs."""
         self.matching.removals_at = -1
+        self.vector_index.clear()
+        if self.journal is None:
+            return
+        for subject, s in sorted(self.journal.ledger.subjects.items()):
+            if s.archive_id is not None and s.archive_seq > 0:
+                cards, vecs = self.archive.load_with_vectors(s)
+                if cards and vecs.shape[0] == len(cards):
+                    self.vector_index.upsert_subject(subject, cards, vecs)
+
+    def _retire(self) -> None:
+        """Stop for good: purge in-RAM archive vectors and drop line state."""
+        self.vector_index.clear()
+        super()._retire()
 
     # ---- signed time, the log and the network ----------------------------
 
@@ -267,6 +301,10 @@ class EnclaveInstance(HandoffSteps):
         ledger = self.journal.ledger
         for aid in ledger.expire(now):
             self.archive.delete_archive(aid)
+        for subject in list(self.vector_index.indexed_subjects()):
+            s = ledger.subjects.get(subject)
+            if s is None or s.archive_id is None:
+                self.vector_index.purge_subject(subject)
         for pair_id in ledger.ready_pairs(now):
             self.matching.try_reveal(ledger, pair_id, now)
         day = now // DAY + 1
@@ -408,6 +446,7 @@ class EnclaveInstance(HandoffSteps):
                 issuance=self.issuance,
                 issuance_limit=policy_limit(self.net.policy_at(now)),
                 archive=self.archive,
+                vector_index=self.vector_index,
             )
             if req.cls == m.CLASS_UPLOAD:
                 intake.take_upload(body, gate)

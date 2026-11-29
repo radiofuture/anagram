@@ -125,6 +125,7 @@ class Subject:
     archive_seq: int = 0  # latest applied archive delta sequence
     archive_root: str | None = None  # hex32 canonical archive root
     archive_subkey: str | None = None  # random 32-byte hex AEAD key (wiped on erase)
+    archive_embed_digest: str | None = None  # embedder digest bound in sealed archive AAD
 
 
 @dataclass
@@ -271,6 +272,7 @@ class Ledger:
         archive_seq: int | None = None,
         archive_root: str | None = None,
         archive_subkey: str | None = None,
+        archive_embed_digest: str | None = None,
     ) -> None:
         """The newest pack replaces the older one at once (pack.md 8)."""
         s = self._upload(subject, node, pack["reply_key"], now)
@@ -279,6 +281,7 @@ class Ledger:
         s.changed = s.changed or changed
         if archive_id is not None:
             s.archive_id = archive_id
+            s.archive_embed_digest = archive_embed_digest
         if archive_seq is not None:
             s.archive_seq = archive_seq
         if archive_root is not None:
@@ -318,6 +321,7 @@ class Ledger:
             s.archive_seq = 0
             s.archive_root = None
             s.archive_subkey = None
+            s.archive_embed_digest = None
             s.changed = False
             s.version = max(s.version, version)
             s.queue = [e for e in s.queue if e["item"]["kind"] == "reveal"]

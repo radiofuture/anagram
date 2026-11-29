@@ -36,7 +36,6 @@ _SCOPE_CODE: dict[str, int] = {
     "inside": _SCOPE_INSIDE,
     "outside": _SCOPE_OUTSIDE,
 }
-_CHUNK_ROWS = 8_192
 
 
 def int8_matrix(vectors: Sequence[Sequence[int]], dim: int) -> Int8Array:
@@ -98,17 +97,16 @@ class _SubjectBlock:
 
 @dataclass
 class _PackedIndex:
-    """Contiguous read-only view across all live subjects, sorted by `(subject, card_id)`."""
+    """Contiguous unit-normalized `float32` view across all live subjects, sorted
+    by `(subject, card_id)` for single-call BLAS `SGEMV` Stage-1 scoring."""
 
     dim: int
     subjects_by_row: tuple[str, ...]
     card_ids_by_row: tuple[str, ...]
     slices: dict[str, tuple[int, int]]
-    vectors: Int8Array
-    inv_norms: Float32Array
+    vectors_unit: Float32Array
     type_masks: Uint8Array
     scope_codes: Uint8Array
-    buf: Float32Array
 
 
 class VectorIndex:
@@ -206,8 +204,7 @@ class VectorIndex:
 
     def _drop_packed(self) -> None:
         if self._packed is not None:
-            self._packed.vectors.fill(0)
-            self._packed.buf.fill(0.0)
+            self._packed.vectors_unit.fill(0.0)
             self._packed = None
 
     def compact(self) -> None:
@@ -221,36 +218,35 @@ class VectorIndex:
             return None
         dim = self._dim
         ordered_subjects = sorted(self._subjects)
+        total = sum(len(self._subjects[s].card_ids) for s in ordered_subjects)
         slices: dict[str, tuple[int, int]] = {}
         subj_rows: list[str] = []
         cid_rows: list[str] = []
-        vec_parts: list[Int8Array] = []
-        norm_parts: list[Float32Array] = []
-        type_parts: list[Uint8Array] = []
-        scope_parts: list[Uint8Array] = []
+        vectors_unit: Float32Array = np.empty((total, dim), dtype=np.float32)
+        type_masks: Uint8Array = np.empty(total, dtype=np.uint8)
+        scope_codes: Uint8Array = np.empty(total, dtype=np.uint8)
         offset = 0
         for subject in ordered_subjects:
             block = self._subjects[subject]
             n = len(block.card_ids)
-            slices[subject] = (offset, offset + n)
-            offset += n
+            end = offset + n
+            slices[subject] = (offset, end)
             subj_rows.extend([subject] * n)
             cid_rows.extend(block.card_ids)
-            vec_parts.append(block.vectors)
-            norm_parts.append(block.inv_norms)
-            type_parts.append(block.type_masks)
-            scope_parts.append(block.scope_codes)
-        buf_rows = min(_CHUNK_ROWS, offset)
+            sub = vectors_unit[offset:end]
+            np.copyto(sub, block.vectors, casting="unsafe")
+            sub *= block.inv_norms[:, None]
+            type_masks[offset:end] = block.type_masks
+            scope_codes[offset:end] = block.scope_codes
+            offset = end
         self._packed = _PackedIndex(
             dim=dim,
             subjects_by_row=tuple(subj_rows),
             card_ids_by_row=tuple(cid_rows),
             slices=slices,
-            vectors=np.ascontiguousarray(np.concatenate(vec_parts, axis=0), dtype=np.int8),
-            inv_norms=np.concatenate(norm_parts, axis=0),
-            type_masks=np.concatenate(type_parts, axis=0),
-            scope_codes=np.concatenate(scope_parts, axis=0),
-            buf=np.empty((buf_rows, dim), dtype=np.float32),
+            vectors_unit=vectors_unit,
+            type_masks=type_masks,
+            scope_codes=scope_codes,
         )
         return self._packed
 
@@ -262,7 +258,7 @@ class VectorIndex:
         allowed_subjects: set[str] | None,
         same_node_subjects: set[str] | None,
     ) -> BoolArray | None:
-        total = packed.vectors.shape[0]
+        total = packed.vectors_unit.shape[0]
         if allowed_subjects is None and kind is None and same_node_subjects is None:
             return None
         if allowed_subjects is not None:
@@ -295,15 +291,7 @@ class VectorIndex:
         return mask
 
     def _dot_all(self, packed: _PackedIndex, q: Float32Array) -> Float32Array:
-        total = packed.vectors.shape[0]
-        scores: Float32Array = np.empty(total, dtype=np.float32)
-        chunk = packed.buf.shape[0]
-        for i in range(0, total, chunk):
-            j = min(i + chunk, total)
-            sub = packed.buf[: j - i]
-            np.copyto(sub, packed.vectors[i:j], casting="unsafe")
-            np.matmul(sub, q, out=scores[i:j])
-        scores *= packed.inv_norms
+        scores: Float32Array = packed.vectors_unit @ q
         return scores
 
     def _select_top_k(

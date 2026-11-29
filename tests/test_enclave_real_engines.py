@@ -346,7 +346,15 @@ def test_in_process_judge_refuses_to_start_without_llama_cpp_and_runs_when_prese
     loaded_paths: list[str] = []
 
     class _FakeLlama:
-        def __init__(self, *, model_path: str, verbose: bool) -> None:
+        def __init__(
+            self,
+            *,
+            model_path: str,
+            n_ctx: int,
+            n_gpu_layers: int,
+            verbose: bool,
+            n_threads: int | None = None,
+        ) -> None:
             loaded_paths.append(model_path)
 
         def create_chat_completion(self, **_kwargs: object) -> dict:

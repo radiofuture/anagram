@@ -72,7 +72,10 @@ from anagram.network.matching.trust.entries import entry_digest, sign_entry
 from anagram.network.matching.trust.issuance import Issuance, policy_limit
 from anagram.network.matching.trust.lines import latest_epoch, line_writer
 from anagram.network.matching.trust.platform import Platform
+from anagram.network.matching.trust.profiles.gcp import TOKEN_RENEW as TOKEN_RENEW
 from anagram.network.matching.trust.roots import Roots, quorum_times
+
+RENEW_COOLDOWN = 60  # minimum seconds between automatic renewal attempts
 
 
 @dataclass
@@ -100,6 +103,7 @@ class EnclaveInstance(HandoffSteps):
     vector_index: VectorIndex = field(init=False)
     archive: ArchiveStore = field(init=False)
     matching: Matching = field(init=False)
+    _last_register_attempt: int | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         body = self.release.matching
@@ -149,9 +153,17 @@ class EnclaveInstance(HandoffSteps):
 
     def register(self) -> None:
         """Make a new attestation document and log the instance key with a
-        lease of 24 hours. Called at start and every 12 hours."""
-        note = self.log.checkpoint()
+        lease of 24 hours. Called at start, every 12 hours, and before any
+        short-lived attestation token expires."""
         now = self.host.clock()
+        signed = self.signed.now(now)
+        effective_now = max(signed, now) if signed is not None else now
+        self._last_register_attempt = (
+            effective_now
+            if self._last_register_attempt is None
+            else max(self._last_register_attempt, effective_now)
+        )
+        note = self.log.checkpoint()
         self.keys.register(
             self.line_id, self.release, self.platform, self.roots, self.log, note, now
         )
@@ -159,10 +171,19 @@ class EnclaveInstance(HandoffSteps):
     def start_line(self) -> None:
         """The first instance of an authorised line: a new state key and the
         epoch at counter 0 (section 5.5)."""
+        if self.role != Role.NEW:
+            raise Refused("unavailable", "instance is not new")
+        if latest_epoch(self.log.view(), self.line_id) is not None:
+            raise Refused("unavailable", "line already has a state epoch")
         self.state_key = aead.new_key()
         self.journal = self._journal(Ledger())
+        try:
+            self._write_epoch(next_writer=None, holders=[self.instance_id])
+        except Exception:
+            self.state_key = None
+            self.journal = None
+            raise
         self.role = Role.WRITER
-        self._write_epoch(next_writer=None, holders=[self.instance_id])
 
     def _journal(self, ledger: Ledger) -> Journal:
         key = self.state_key
@@ -277,9 +298,42 @@ class EnclaveInstance(HandoffSteps):
 
     # ---- the tick ----------------------------------------------------------
 
+    def _needs_renewal(self, effective_now: int) -> bool:
+        if self.keys.lease_until - effective_now < RENEW:
+            return True
+        valid_until = self.keys.token_valid_until
+        return valid_until is not None and valid_until - effective_now <= TOKEN_RENEW
+
+    def _maybe_renew(self, signed_now: int) -> None:
+        eligible = self.role in (Role.WRITER, Role.HOLDER) or (
+            self.role == Role.NEW and self.keys.document is not None
+        )
+        if not eligible:
+            return
+        effective_now = max(signed_now, self.host.clock())
+        if not self._needs_renewal(effective_now):
+            return
+        if (
+            self._last_register_attempt is not None
+            and effective_now - self._last_register_attempt < RENEW_COOLDOWN
+        ):
+            return
+        self._last_register_attempt = (
+            effective_now
+            if self._last_register_attempt is None
+            else max(self._last_register_attempt, effective_now)
+        )
+        if self.keys.document is None:
+            self.register()
+            return
+        try:
+            self.register()
+        except Refused:
+            self._count("register_failed")
+
     def tick(self) -> None:
-        """The work that time drives: lease renewal, expiry, waiting reveals,
-        the cut (sweep and day batch) and the 10-minute epoch."""
+        """The work that time drives: lease and token renewal, expiry, waiting
+        reveals, the cut (sweep and day batch) and the 10-minute epoch."""
         now = self.observe()
         if now is None:
             return
@@ -287,9 +341,7 @@ class EnclaveInstance(HandoffSteps):
         if self.role == Role.WRITER and writer not in (self.instance_id, None):
             self._retire()  # a failover named another holder (5.7)
             return
-        renew = self.keys.lease_until - self.host.clock() < RENEW
-        if self.role in (Role.WRITER, Role.HOLDER) and renew:
-            self.register()
+        self._maybe_renew(now)
         if self.role == Role.HOLDER:
             self._take_over()
         elif self.role == Role.WRITER:

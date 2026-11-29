@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS kind_override (
     kind TEXT NOT NULL,
     at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bucket_override (
+    item_id INTEGER PRIMARY KEY REFERENCES item(id),
+    bucket TEXT NOT NULL,
+    at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS proposal (
     id TEXT PRIMARY KEY,
     state TEXT NOT NULL,
@@ -59,6 +64,7 @@ CREATE TABLE IF NOT EXISTS lens_cache (
 TABLES = (
     "understand_cache",
     "kind_override",
+    "bucket_override",
     "proposal",
     "ask_log",
     "digest_cache",

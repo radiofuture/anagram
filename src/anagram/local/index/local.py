@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING
 from anagram.core.crypto import aead
 from anagram.core.crypto.hashing import TAG_EVIDENCE_ROOT
 from anagram.core.timefmt import format_time
-from anagram.local.index import jobs
+from anagram.local.index import jobs, versioning
 from anagram.local.index.convert import Block, Converter, Document, all_converters
 from anagram.local.index.enrich import ENRICHERS, Enricher, Fact, facts_to_chips
 from anagram.local.index.extract import Extracted
@@ -193,6 +193,7 @@ class LocalIndex:
         self.scanner = Scanner(self)
         self.jobs = JobRunner(self)
         self.streams = Streams(self)
+        versioning.check_and_upgrade(self)
 
     @classmethod
     def for_client(cls, client: LocalClient, **kwargs) -> LocalIndex:
@@ -332,11 +333,13 @@ class LocalIndex:
         prefer: list[str] | None = None,
         allow_external: list[str] | None = None,
         assistant: bool | None = None,
+        bucket_preset: str | None = None,
     ) -> dict:
         """The user's choices for one source: `prefer` (converter names, in
         order), `allow_external` (the external converters and enrichers that
-        the user opted in to for this source), and `assistant` (an
-        assistant can read the source). A value of None keeps the stored value."""
+        the user opted in to for this source), `assistant` (an assistant can
+        read the source), and `bucket_preset` (`auto`, `own_work`, `reading`,
+        or `confidential`). A value of None keeps the stored value."""
         prefs = self.source(sid)["prefs"]
         if prefer is not None:
             prefs["prefer"] = list(prefer)
@@ -344,6 +347,10 @@ class LocalIndex:
             prefs["allow_external"] = sorted(set(allow_external))
         if assistant is not None:
             prefs["assistant"] = bool(assistant)
+        if bucket_preset is not None:
+            from anagram.local.understanding import buckets
+
+            prefs["bucket_preset"] = buckets.check_bucket_preset(bucket_preset)
         self.store.x("UPDATE source SET prefs = ? WHERE id = ?", (dumps(prefs), sid))
         return prefs
 
@@ -517,17 +524,26 @@ class LocalIndex:
         )
         return row is not None
 
+    def is_confidential(self, vid: int) -> bool:
+        """True if version `vid` belongs to the `confidential` bucket (never
+        sent to external converters, external models, MCP assistants, matching,
+        or priority proofs)."""
+        from anagram.local.understanding import buckets
+
+        return buckets.bucket_of(self, vid).bucket == "confidential"
+
     def items(
         self, sid: str | None = None, present_only: bool = True, *, own_only: bool = False
     ) -> list[ItemView]:
         """The indexed items. With `own_only`, only the member's own work: no
         item of a source whose items are the work of other people (`own =
-        False`), and no item whose text another person wrote (a received
-        mail, its attachments, a file of another owner)."""
+        False`), no item whose text another person wrote (a received mail, its
+        attachments, a file of another owner), and no `confidential` item."""
         own = set(self.own_sources()) if own_only else None
         others = self.third_party_ids() if own_only else set()
         sql = (
-            "SELECT i.*, (SELECT root FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
+            "SELECT i.*, (SELECT id FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
+            " AS vid, (SELECT root FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
             " AS root, (SELECT count(*) FROM version WHERE item_id = i.id) AS versions"
             " FROM item i WHERE 1 = 1"
         )
@@ -537,12 +553,23 @@ class LocalIndex:
             args.append(sid)
         if present_only:
             sql += " AND i.present = 1"
+        rows = self.store.q(sql + " ORDER BY i.source_id, i.key", args)
+        bucket_map = {}
+        if own_only and rows:
+            from anagram.local.understanding import buckets
+
+            vids = [r["vid"] for r in rows if r["vid"] is not None]
+            bucket_map = buckets.buckets_of(self, vids)
         out = []
-        for v in self.store.q(sql + " ORDER BY i.source_id, i.key", args):
+        for v in rows:
             if own is not None and v["source_id"] not in own:
                 continue
             if v["id"] in others:
                 continue
+            if own_only and v["vid"] is not None:
+                ib = bucket_map.get(v["vid"])
+                if ib is not None and ib.bucket == "confidential":
+                    continue
             out.append(
                 ItemView(
                     source_id=v["source_id"],
@@ -684,6 +711,22 @@ class LocalIndex:
         if row is None:
             return None
         return {**loads(row[0]), "updated_at": row[1]}
+
+    def reindex(
+        self,
+        stage: str = "all",
+        source_id: str | None = None,
+        *,
+        media_types: Iterable[str] | None = None,
+    ) -> dict:
+        """Manually re-queue local pipeline jobs (`all`, `convert`, `enrich`, or
+        `understand`), without altering evidence openings, checkpoints, or user
+        overrides."""
+        return versioning.reindex(self, stage=stage, source_id=source_id, media_types=media_types)
+
+    def reindex_status(self) -> dict:
+        """Current app version, stage epochs, pending counts, and last reindex."""
+        return versioning.status(self)
 
 
 __all__ = [

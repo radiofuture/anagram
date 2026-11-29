@@ -535,6 +535,13 @@ class GoogleDriveConnector(Connector):
         if raw_owners and not (me and me.lower() in (o.lower() for o in owners)):
             extra[third_party.MARK] = True
             name = third_party.shared_file_name(f.get("modifiedTime"), Path(name).suffix)
+        elif not raw_owners:
+            last_mod = ((f.get("lastModifyingUser") or {}).get("emailAddress") or "").lower()
+            extra["origin"] = (
+                "self" if (me and last_mod and last_mod == me.lower()) else "coauthored"
+            )
+        else:
+            extra["origin"] = "self"
         item = EvidenceItem(
             key=f["id"],
             kind="gdrive_file",

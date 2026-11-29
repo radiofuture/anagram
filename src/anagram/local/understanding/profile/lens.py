@@ -39,6 +39,7 @@ from anagram.local.understanding.profile.combine import combine, draft
 from anagram.local.understanding.profile.schema import (
     CLASSES,
     MATCH,
+    MAX_LINES,
     READINGS,
     LensItem,
     Line,
@@ -66,8 +67,8 @@ _LINE = {
 OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
-        "offers": {"type": "array", "items": _LINE, "maxItems": 5},
-        "wants": {"type": "array", "items": _LINE, "maxItems": 5},
+        "offers": {"type": "array", "items": _LINE, "maxItems": MAX_LINES},
+        "wants": {"type": "array", "items": _LINE, "maxItems": MAX_LINES},
         "readings": {
             "type": "array",
             "items": {

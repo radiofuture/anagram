@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess  # git is called with fixed arguments only
 from collections.abc import Iterator, Mapping
@@ -39,6 +40,18 @@ from anagram.local.sources.base import (
 from anagram.local.sources.folder import FolderConnector
 
 COMMIT_KIND = "git_commit"
+
+_AI_COAUTHOR = re.compile(
+    r"(?im)^\s*co-authored-by\s*:\s*[^\n]*(?:"
+    r"claude|anthropic|gemini|copilot|codex|cursor|aider|openai|windsurf|devin"
+    r"|noreply@anthropic\.com|noreply@google\.com|noreply@openai\.com"
+    r")"
+)
+
+
+def has_ai_coauthor(message: str) -> bool:
+    """True if a commit message contains an AI assistant `Co-Authored-By:` trailer."""
+    return _AI_COAUTHOR.search(message or "") is not None
 
 
 # A repository that a user indexes can come from someone else, and its
@@ -141,7 +154,7 @@ class GitConnector(Connector):
         return res.stdout
 
     def commits(self) -> list[dict]:
-        fmt = "%H%x00%T%x00%P%x00%an%x00%aI%x00%cI%x00%B"
+        fmt = "%H%x00%T%x00%P%x00%an%x00%ae%x00%aI%x00%cI%x00%B"
         out = self._run(
             "log",
             "-z",
@@ -157,14 +170,15 @@ class GitConnector(Connector):
         parts = out.decode("utf-8", "replace").split("\x00")
         if parts and parts[-1] == "":
             parts.pop()
-        if len(parts) % 7 != 0:
+        if len(parts) % 8 != 0:
             raise ConnectorError("unexpected git log output")
         commits = []
-        for i in range(0, len(parts), 7):
-            sha, tree, parents, author, atime, ctime, message = parts[i : i + 7]
+        for i in range(0, len(parts), 8):
+            sha, tree, parents, author, author_email, atime, ctime, message = parts[i : i + 8]
             commits.append(
                 {
                     "author": author,
+                    "author_email": author_email.strip().lower(),
                     "author_time": _utc(atime),
                     "commit": sha,
                     "committer_time": _utc(ctime),
@@ -243,7 +257,11 @@ class GitConnector(Connector):
                 continue
             tree_hash, n_files = self.tree_sha256(key, cache)
             record = {**c, "files": n_files, "tree_sha256": tree_hash}
-            extra = {}
+            extra: dict = {}
+            if c.get("author_email"):
+                extra["author_email"] = c["author_email"]
+            if has_ai_coauthor(c["message"]):
+                extra["origin"] = "agent_directed"
             if head:
                 extra["summary"] = repo_summary(self.repo, self._git, self._env).to_json()
             yield record_item(

@@ -95,6 +95,9 @@ def may_read(
         return True
     if hit.third_party:
         return False  # text of other people never goes to an external model
+    cur = index.current_version(hit.source_id, hit.key)
+    if cur is None or index.is_third_party(cur["id"]) or index.is_confidential(cur["id"]):
+        return False  # confidential items never go to an external model
     if hit.source_id not in prefs:
         try:
             allow = index.source(hit.source_id)["prefs"].get("allow_external", [])

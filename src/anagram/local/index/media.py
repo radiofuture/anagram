@@ -42,6 +42,8 @@ OCTET = "application/octet-stream"
 MEDIA_TYPES = {
     ".md": "text/markdown",
     ".markdown": "text/markdown",
+    ".qmd": "text/markdown",
+    ".rmd": "text/markdown",
     ".txt": "text/plain",
     ".rst": "text/plain",
     ".tex": "text/x-tex",

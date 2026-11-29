@@ -65,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("query")
     p.add_argument("-k", type=int, default=10)
     sub.add_parser("skipped")
+    p = sub.add_parser("rebuild")
+    p.add_argument("--stage", choices=("all", "convert", "enrich", "understand"), default="all")
+    p.add_argument("--source", default=None, help="source ID (default: all sources)")
+    p.add_argument("--run", action="store_true", help="run queued local jobs immediately")
     args = ap.parse_args(argv)
 
     client, index = _open(args)
@@ -117,6 +121,18 @@ def _skipped(client: Client, index: LocalIndex, args: argparse.Namespace) -> Non
         print(f"{s.source_id[:8]}  {s.key}  {s.media_type}: {s.reason}")
 
 
+def _rebuild(client: Client, index: LocalIndex, args: argparse.Namespace) -> None:
+    res = index.reindex(stage=args.stage, source_id=args.source)
+    q = res["queued"]
+    print(
+        f"queued {res['total']} jobs (convert={q['convert']},"
+        f" enrich={q['enrich']}, understand={q['understand']})"
+    )
+    if args.run:
+        r = index.jobs.run()
+        print(f"ran jobs: done={r.done}, skipped={r.skipped}, retry={r.retry}, failed={r.failed}")
+
+
 def _add(make: type, arg: str) -> Callable[[Client, LocalIndex, argparse.Namespace], None]:
     """The handler of an `add-*` command: add a source of the connector
     class `make` from the argument `arg`, and print its ID."""
@@ -140,6 +156,7 @@ _COMMANDS = {
     "draft-findings": _draft_findings,
     "search": _search,
     "skipped": _skipped,
+    "rebuild": _rebuild,
 }
 
 

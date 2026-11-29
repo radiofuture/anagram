@@ -65,6 +65,7 @@ def csl_items(items: list[dict], prefix: str) -> Iterator[EvidenceItem]:
             title=item.get("title"),
             prose=False,
             time=_year(item),
+            extra={"origin": "literature"},
         )
 
 

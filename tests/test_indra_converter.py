@@ -285,3 +285,297 @@ def test_router_priority_preference_and_fallback():
     doc = fb.convert(Blob(data=raw_pdf, name="p.pdf", media_type="application/pdf"))
     assert doc.converter == "markitdown"
     assert "Cryo Study route" in doc.markdown
+
+
+# ------------------------------------------------------------------ PPTX OCR
+
+
+def _make_pptx_zip(
+    slides: list[tuple[str, str, list[tuple[str, str]]]],
+    media: dict[str, bytes] | None = None,
+    *,
+    slide_order: list[int] | None = None,
+    extra_rels: dict[int, list[tuple[str, str, str | None]]] | None = None,
+    include_pres: bool = True,
+) -> bytes:
+    """Build a minimal valid PPTX archive in memory with custom slides, media, and rels."""
+    import zipfile
+
+    ns_p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    ns_r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ns_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        order = slide_order or list(range(1, len(slides) + 1))
+        if include_pres:
+            sld_ids = "".join(f'<p:sldId id="{255 + n}" r:id="rId{n}"/>' for n in order)
+            zf.writestr(
+                "ppt/presentation.xml",
+                f'<p:presentation xmlns:p="{ns_p}" xmlns:r="{ns_r}">'
+                f"<p:sldIdLst>{sld_ids}</p:sldIdLst></p:presentation>",
+            )
+            pres_rels = "".join(
+                f'<Relationship Id="rId{n}" Type="slide" Target="slides/slide{n}.xml"/>'
+                for n in range(1, len(slides) + 1)
+            )
+            zf.writestr(
+                "ppt/_rels/presentation.xml.rels",
+                f'<Relationships xmlns="{ns_rel}">{pres_rels}</Relationships>',
+            )
+        for idx, (title, body, blips) in enumerate(slides, start=1):
+            blip_xml = "".join(
+                f'<p:pic><p:blipFill><a:blip r:embed="{rid}"/></p:blipFill></p:pic>'
+                for rid, _target in blips
+            )
+            zf.writestr(
+                f"ppt/slides/slide{idx}.xml",
+                f'<p:sld xmlns:p="{ns_p}" xmlns:a="{ns_a}" xmlns:r="{ns_r}"><p:cSld><p:spTree>'
+                f"<p:sp><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>"
+                f"<p:sp><p:txBody><a:p><a:r><a:t>{body}</a:t></a:r></a:p></p:txBody></p:sp>"
+                f"{blip_xml}</p:spTree></p:cSld></p:sld>",
+            )
+            rel_entries = [
+                f'<Relationship Id="{rid}" Type="image" Target="{target}"/>'
+                for rid, target in blips
+            ]
+            for rid, target, mode in (extra_rels or {}).get(idx, ()):
+                m_attr = f' TargetMode="{mode}"' if mode else ""
+                rel_entries.append(
+                    f'<Relationship Id="{rid}" Type="image" Target="{target}"{m_attr}/>'
+                )
+            if rel_entries:
+                zf.writestr(
+                    f"ppt/slides/_rels/slide{idx}.xml.rels",
+                    f'<Relationships xmlns="{ns_rel}">{"".join(rel_entries)}</Relationships>',
+                )
+        for mpath, mbytes in (media or {}).items():
+            zf.writestr(mpath, mbytes)
+    return buf.getvalue()
+
+
+def test_pptx_text_and_embedded_images_ocr_spans_and_no_temp():
+    from anagram.local.index.convert.document import wire_blocks_v1
+    from anagram.local.index.media import PPTX
+    from anagram.local.understanding import titles
+
+    tag = canary("indra-pptx")
+    png = _make_image("PNG", (64, 48))
+    jpg = _make_image("JPEG", (64, 48))
+    raw = _make_pptx_zip(
+        slides=[
+            ("Slide One", f"Intro text {tag}", [("rImg1", "../media/fig1.png")]),
+            ("Slide Two", "Second slide text", [("rImg2", "../media/fig2.jpg")]),
+        ],
+        media={"ppt/media/fig1.png": png, "ppt/media/fig2.jpg": jpg},
+    )
+    engine = _FakeEngine(
+        [
+            _FakePage(markdown=f"Figure 1 shows binding curve for {tag}."),
+            _FakePage(blocks=[{"label": "caption", "text": "Figure 2 gel quantification."}]),
+        ]
+    )
+    conv = IndraConverter(loader=lambda: engine)
+    assert PPTX in conv.accepts
+
+    with no_plaintext_temp(tag):
+        doc = conv.convert(Blob(data=raw, name="deck.pptx", media_type=PPTX))
+
+    assert doc.converter == "indra" and doc.kind == "slides" and doc.prose is True
+    assert titles.is_slides(doc.markdown)
+    assert f"Figure 1 shows binding curve for {tag}." in doc.markdown
+    assert "Figure 2 gel quantification." in doc.markdown
+    assert doc.meta == {"ocr_images": 2, "slides": 2, "total_slides": 2}
+    assert len(engine.calls) == 2
+
+    slide_blocks = [b for b in doc.blocks if b.kind == "slide"]
+    assert [b.span.slide for b in slide_blocks] == [1, 2]
+    assert all(b.span.lines is not None for b in doc.blocks)
+    wire = wire_blocks_v1(doc.blocks)
+    assert [w["anchor"] for w in wire if w["kind"] == "slide"] == ["slide-1", "slide-2"]
+
+
+def test_pptx_logo_deduplication_and_presentation_slide_order():
+    from anagram.local.index.media import PPTX
+
+    logo = _make_image("PNG", (32, 32))
+    raw = _make_pptx_zip(
+        slides=[
+            ("First XML", "Body A", [("rLogo", "../media/logo.png")]),
+            ("Second XML", "Body B", [("rLogo", "../media/logo.png")]),
+            ("Third XML", "Body C", [("rLogo", "../media/logo.png")]),
+        ],
+        media={"ppt/media/logo.png": logo},
+        slide_order=[2, 1, 3],
+    )
+    engine = _FakeEngine([_FakePage(markdown="University Logo")])
+    doc = IndraConverter(loader=lambda: engine).convert(
+        Blob(data=raw, name="ordered.pptx", media_type=PPTX)
+    )
+    # Logo OCR'd exactly once across 3 slides.
+    assert len(engine.calls) == 1
+    assert doc.meta["ocr_images"] == 1
+    assert doc.markdown.count("University Logo") == 1
+    # Presentation order respected: slide 2 appears before slide 1.
+    assert doc.markdown.index("Second XML") < doc.markdown.index("First XML")
+
+
+def test_pptx_lazy_load_skips_engine_for_text_only_svg_and_external_links():
+    from anagram.local.index.media import PPTX
+
+    loads = 0
+
+    def must_not_load():
+        nonlocal loads
+        loads += 1
+        raise AssertionError("engine should not be loaded for decks without raster images")
+
+    raw = _make_pptx_zip(
+        slides=[
+            (
+                "Text Only",
+                "Vector SVG and external link only",
+                [("rSvg", "../media/diagram.svg"), ("rExt", "https://evil.example/img.png")],
+            )
+        ],
+        media={"ppt/media/diagram.svg": b"<svg></svg>"},
+        extra_rels={1: [("rExt", "https://evil.example/img.png", "External")]},
+        include_pres=False,  # also tests numeric slide(\d+).xml fallback
+    )
+    # Replace rExt in slide1 rels cleanly by keeping only svg + external.
+    conv = IndraConverter(loader=must_not_load)
+    # Build clean archive where rExt has TargetMode="External".
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zin, zipfile.ZipFile(buf, "w") as zout:
+        for item in zin.infolist():
+            if item.filename == "ppt/slides/_rels/slide1.xml.rels":
+                zout.writestr(
+                    item.filename,
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rSvg" Type="image" Target="../media/diagram.svg"/>'
+                    '<Relationship Id="rExt" Type="image" Target="https://evil.example/img.png"'
+                    ' TargetMode="External"/></Relationships>',
+                )
+            else:
+                zout.writestr(item, zin.read(item.filename))
+    doc = conv.convert(Blob(data=buf.getvalue(), name="text.pptx", media_type=PPTX))
+    assert loads == 0
+    assert doc.meta["ocr_images"] == 0
+    assert "Text Only" in doc.markdown
+
+
+def test_pptx_rejects_path_traversal_zip_limits_and_router_falls_back(monkeypatch):
+    from anagram.local.index import extract
+    from anagram.local.index.media import PPTX
+
+    engine = _FakeEngine([_FakePage(markdown="ok")])
+    conv = IndraConverter(loader=lambda: engine)
+
+    # 1. Path traversal in slide .rels rejected with ConversionError.
+    traversal = _make_pptx_zip(
+        slides=[("Bad", "Deck", [("rBad", "../../etc/passwd.png")])],
+        media={"etc/passwd.png": _make_image("PNG", (16, 16))},
+    )
+    with pytest.raises(ConversionError, match="unsafe pptx media path"):
+        conv.convert(Blob(data=traversal, name="evil.pptx", media_type=PPTX))
+
+    # 2. Shared ZIP budget limit rejects oversized deck.
+    raw = _make_pptx_zip(
+        slides=[("Big", "A" * 500, [("r1", "../media/a.png")])],
+        media={"ppt/media/a.png": _make_image("PNG", (64, 64))},
+    )
+    monkeypatch.setattr(extract, "MAX_ZIP_TOTAL", 100)
+    with pytest.raises(ConversionError, match="zip size limit"):
+        conv.convert(Blob(data=raw, name="bomb.pptx", media_type=PPTX))
+    monkeypatch.undo()
+
+    # 3. Router falls back to markitdown when Indra loader fails on a deck with images.
+    from pptx import Presentation
+
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Fallback Deck"
+    s.placeholders[1].text = "Important text"
+    s.shapes.add_picture(io.BytesIO(_make_image("PNG", (32, 32))), 0, 0)
+    buf = io.BytesIO()
+    prs.save(buf)
+
+    def broken():
+        raise RuntimeError("weights missing")
+
+    fb = Router([MarkItDownConverter(), BasicConverter(), IndraConverter(loader=broken)])
+    doc = fb.convert(Blob(data=buf.getvalue(), name="fb.pptx", media_type=PPTX))
+    assert doc.converter == "markitdown"
+    assert "Fallback Deck" in doc.markdown
+
+
+def test_pptx_tables_core_title_caps_pixel_limit_and_corrupt_inputs():
+    import zipfile
+
+    from anagram.local.index.media import PPTX
+
+    ns_p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    ns_r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ns_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ns_dc = "http://purl.org/dc/elements/1.1/"
+
+    # Slide with table + core.xml title + 2 unique images capped by max_pages=1.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr(
+            "docProps/core.xml", f'<core xmlns:dc="{ns_dc}"><dc:title>Deck Title</dc:title></core>'
+        )
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            f'<p:sld xmlns:p="{ns_p}" xmlns:a="{ns_a}" xmlns:r="{ns_r}"><p:cSld><p:spTree>'
+            f"<p:sp><p:txBody><a:p><a:r><a:t>Overview</a:t></a:r></a:p></p:txBody></p:sp>"
+            f"<a:tbl><a:tr><a:tc><a:p><a:r><a:t>A</a:t></a:r></a:p></a:tc>"
+            f"<a:tc><a:p><a:r><a:t>1</a:t></a:r></a:p></a:tc></a:tr></a:tbl>"
+            f'<p:pic><p:blipFill><a:blip r:embed="r1"/></p:blipFill></p:pic>'
+            f'<p:pic><p:blipFill><a:blip r:embed="r2"/></p:blipFill></p:pic>'
+            f"</p:spTree></p:cSld></p:sld>",
+        )
+        zf.writestr(
+            "ppt/slides/slide2.xml",
+            f'<p:sld xmlns:p="{ns_p}" xmlns:a="{ns_a}"><p:cSld><p:spTree>'
+            f"<p:sp><p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp>"
+            f"</p:spTree></p:cSld></p:sld>",
+        )
+        zf.writestr(
+            "ppt/slides/_rels/slide1.xml.rels",
+            f'<Relationships xmlns="{ns_rel}">'
+            '<Relationship Id="r1" Type="image" Target="../media/a.png"/>'
+            '<Relationship Id="r2" Type="image" Target="../media/b.png"/>'
+            "</Relationships>",
+        )
+        zf.writestr("ppt/media/a.png", _make_image("PNG", (20, 20)))
+        zf.writestr("ppt/media/b.png", _make_image("PNG", (20, 20)))
+
+    engine = _FakeEngine([_FakePage(markdown="OCR A")])
+    capped = IndraConverter(loader=lambda: engine, max_pages=1)
+    doc = capped.convert(Blob(data=buf.getvalue(), name="deck.pptx", media_type=PPTX))
+    assert doc.title == "Deck Title"
+    assert "| A | 1 |" in doc.markdown
+    assert doc.meta["truncated_slides"] is True
+    assert doc.meta["truncated_images"] is True
+    assert doc.meta["ocr_images"] == 1
+
+    # Pixel bomb on embedded slide image raises ConversionError.
+    tiny_px = IndraConverter(loader=lambda: engine, max_pixels=100)
+    with pytest.raises(ConversionError, match="pixel limit"):
+        tiny_px.convert(Blob(data=buf.getvalue(), name="deck.pptx", media_type=PPTX))
+
+    # Corrupt zip and invalid slide XML raise ConversionError.
+    conv = IndraConverter(loader=lambda: engine)
+    with pytest.raises(ConversionError, match="invalid PPTX zip"):
+        conv.convert(Blob(data=b"not a zip", name="bad.pptx", media_type=PPTX))
+    bad_xml = io.BytesIO()
+    with zipfile.ZipFile(bad_xml, "w") as zf:
+        zf.writestr("ppt/slides/slide1.xml", "<broken")
+    with pytest.raises(ConversionError, match="invalid pptx slide"):
+        conv.convert(Blob(data=bad_xml.getvalue(), name="badxml.pptx", media_type=PPTX))

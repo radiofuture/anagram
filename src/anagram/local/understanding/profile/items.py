@@ -17,6 +17,7 @@ from datetime import UTC, date
 from typing import TYPE_CHECKING
 
 from anagram.local.trust.policy import OWN_DEFAULT
+from anagram.local.understanding import buckets
 from anagram.local.understanding.profile.schema import LensItem
 
 if TYPE_CHECKING:
@@ -65,10 +66,18 @@ def role_of(view: ItemView) -> str:
 
 
 def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[LensItem]:
-    out = []
-    for view in index.items(own_only=True):
+    views = index.items(own_only=True)
+    versions = []
+    for view in views:
         version = index.current_version(view.source_id, view.key)
-        doc = index.document(version["id"]) if version is not None else None
+        if version is not None:
+            versions.append((view, version))
+    bm = buckets.buckets_of(index, [v["id"] for _, v in versions])
+    out = []
+    for view, version in versions:
+        if bm[version["id"]].bucket != "own_work":
+            continue
+        doc = index.document(version["id"])
         if doc is None or not doc.markdown.strip():
             continue
         tier = (

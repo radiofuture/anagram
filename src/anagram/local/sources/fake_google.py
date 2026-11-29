@@ -273,6 +273,8 @@ class FakeGoogle:
             out["driveId"] = f["driveId"]
         if f.get("owner"):
             out["owners"] = [{"emailAddress": f["owner"]}]
+        if f.get("lastModifyingUser"):
+            out["lastModifyingUser"] = f["lastModifyingUser"]
         if f.get("content") is not None and not self._google_type(f):
             out["size"] = str(len(f["content"]))  # Drive gives int64 values as text
         return out

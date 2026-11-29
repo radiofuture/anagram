@@ -72,7 +72,7 @@ MEETS: dict[str, frozenset[str]] = {
     "supervision": frozenset({"supervision"}),
 }
 LINE_CHARS = 140
-MAX_LINES = 5  # person beacon: at most 5 offers and 5 wants
+MAX_LINES = 10  # person beacon: at most 10 offers and 10 wants
 HALF_LIFE_DAYS = 365.0  # recency weight half-life
 
 # Roles of an item, from its source and its kind (`items.py`).

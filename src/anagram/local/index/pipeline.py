@@ -36,7 +36,7 @@ from anagram.local.index.convert import (
 from anagram.local.index.enrich import EnrichContext, check_enricher, fact_span
 from anagram.local.index.extract import Extracted
 from anagram.local.index.store import dumps, loads
-from anagram.local.understanding import kind_rules, third_party, understand
+from anagram.local.understanding import buckets, kind_rules, third_party, understand
 
 if TYPE_CHECKING:
     from anagram.local.index.local import LocalIndex
@@ -165,13 +165,19 @@ class JobRunner:
         if isinstance(blob, Skip):
             return blob
         other = third_party.marked(blob.extra)
+        confidential = self.index.is_confidential(job.version_id)
         try:
-            doc = self.router(job.source_id, local_only=other).convert(blob)
+            doc = self.router(job.source_id, local_only=other or confidential).convert(blob)
         except Skipped as exc:
             return exc.skip
-        if other:  # a received mail, its attachment, a file of another owner
+        agent_ext = buckets.is_agent_external(blob, doc)
+        if other or agent_ext:  # a received mail, its attachment, another owner, or agent dump
             doc = third_party.as_context(doc)
-        summary = None if other else blob.extra.get("summary")
+            if agent_ext:
+                doc.meta["origin"] = "agent_external"
+        summary = None if (other or agent_ext) else blob.extra.get("summary")
+        if summary and buckets.repo_is_foreign(self.index, job.source_id):
+            summary = None
         if summary:  # a repository summary from the Git source (a hint, not evidence)
             hint = Extracted.from_json(summary)
             doc.markdown = (doc.markdown + "\n\n" + hint.text).strip()
@@ -238,13 +244,14 @@ class JobRunner:
         prefs = index.source(sid)["prefs"]
         allowed = set(prefs.get("allow_external", []))
         other = index.is_third_party(vid)
+        confidential = index.is_confidential(vid)
         space = spaces.space_of(index, sid)
         ctx = EnrichContext(vocab=index.vocab, item=kind_rules.item_info(index, vid))
         extractor = f"{doc.converter}@{doc.converter_version}"
         rows = []
         for e in index.enrichers:
             if e.external:
-                if e.name not in allowed or other or space != spaces.PRIVATE:
+                if e.name not in allowed or other or confidential or space != spaces.PRIVATE:
                     continue
                 check_enricher(e, True)
                 doc_for_enricher = replace(doc, quoted="")

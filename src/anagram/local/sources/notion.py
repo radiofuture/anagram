@@ -473,6 +473,17 @@ class NotionConnector(Connector):
             "properties": page_properties(page),
             "url": page.get("url"),
         }
+        extra = _relations(page)
+        created_by = _user_id(page.get("created_by"))
+        last_edited_by = _user_id(page.get("last_edited_by"))
+        if created_by:
+            rec["created_by"] = created_by
+            extra["created_by"] = created_by
+        if last_edited_by:
+            rec["last_edited_by"] = last_edited_by
+            extra["last_edited_by"] = last_edited_by
+        if created_by and last_edited_by:
+            extra["origin"] = "self" if created_by == last_edited_by else "coauthored"
         item = record_item(
             key=page["id"],
             kind=KIND,
@@ -483,7 +494,7 @@ class NotionConnector(Connector):
             title=title,
             prose=True,
             time=page.get("last_edited_time"),
-            extra=_relations(page),
+            extra=extra,
         )
         return dataclasses.replace(item, mtime_ns=_time_ns(page.get("last_edited_time")))
 
@@ -506,6 +517,12 @@ class NotionConnector(Connector):
     @classmethod
     def preview(cls, ctx: SourceContext, cfg: dict) -> dict:
         return {"estimate": None, "of": None}
+
+
+def _user_id(value: object) -> str | None:
+    if isinstance(value, dict) and isinstance(value.get("id"), str) and value["id"]:
+        return value["id"]
+    return None
 
 
 def _relations(page: dict) -> dict:

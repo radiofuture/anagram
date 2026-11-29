@@ -9,11 +9,16 @@ import io
 import logging
 import math
 import os
+import posixpath
+import re
 import sys
 import threading
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import ClassVar
+from xml.etree import ElementTree as ET
 
 from anagram.local.index import extract
 from anagram.local.index.convert.base import CHEAP, HEAVY, REMOTE, Blob, ConversionError, Converter
@@ -48,6 +53,13 @@ _INDRA_LABEL_MAP: dict[str, tuple[str, int]] = {
     "caption": ("caption", 0),
     "image": ("image", 0),
 }
+_NS_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_NS_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_NS_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_NS_DC = "{http://purl.org/dc/elements/1.1/}"
+_PPTX_RASTER_EXT = frozenset({".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"})
+_PPTX_SLIDE_RE = re.compile(r"ppt/slides/slide(\d+)\.xml$")
 
 
 class BasicConverter(Converter):
@@ -339,20 +351,187 @@ def _ensure_page_spans(blocks: list[Block], page: int = 1) -> list[Block]:
     return out
 
 
+class _ZipBudget:
+    """Bounded in-memory reader for OOXML ZIP parts sharing one byte budget."""
+
+    def __init__(self, zf: zipfile.ZipFile) -> None:
+        self.zf = zf
+        self.remaining = extract.MAX_ZIP_TOTAL
+
+    def read(self, name: str, *, strict: bool = False) -> bytes | None:
+        try:
+            info = self.zf.getinfo(name)
+        except KeyError:
+            return None
+        cap = min(extract.MAX_ZIP_PART, self.remaining)
+        if cap <= 0 or info.file_size > cap:
+            if strict:
+                raise ConversionError(f"indra: pptx part {name} exceeds zip size limit")
+            return None
+        try:
+            with self.zf.open(info) as fh:
+                raw = fh.read(cap + 1)
+        except (zipfile.BadZipFile, zlib.error, OSError) as exc:
+            if strict:
+                raise ConversionError(f"indra: corrupt pptx part {name}") from exc
+            return None
+        if len(raw) > cap:
+            if strict:
+                raise ConversionError(f"indra: pptx part {name} exceeds zip size limit")
+            return None
+        self.remaining -= len(raw)
+        return raw
+
+
+def _resolve_rel_target(base_dir: str, target: str) -> str | None:
+    if not target or "\\" in target:
+        return None
+    joined = target.lstrip("/") if target.startswith("/") else posixpath.join(base_dir, target)
+    norm = posixpath.normpath(joined)
+    if norm in (".", "..") or norm.startswith("../") or "/../" in norm:
+        return None
+    return norm
+
+
+def _parse_rels(raw: bytes | None) -> dict[str, str]:
+    """Return `{rId: raw_target}` for non-external OOXML relationships."""
+    if not raw:
+        return {}
+    try:
+        root = ET.fromstring(raw)  # noqa: S314 - local user archive, ElementTree disables DTDs
+    except ET.ParseError as exc:
+        raise ConversionError("indra: invalid pptx relationships XML") from exc
+    out: dict[str, str] = {}
+    for rel in root.iter(f"{_NS_REL}Relationship"):
+        if (rel.get("TargetMode") or "").strip().lower() == "external":
+            continue
+        rid = rel.get("Id")
+        target = rel.get("Target")
+        if rid and target:
+            out[rid] = target
+    return out
+
+
+def _pptx_slide_paths(budget: _ZipBudget) -> list[str]:
+    """Resolve slide XML paths in presentation order, falling back to numeric order."""
+    names = set(budget.zf.namelist())
+    pres_raw = budget.read("ppt/presentation.xml", strict=True)
+    rels_raw = budget.read("ppt/_rels/presentation.xml.rels", strict=True)
+    if pres_raw and rels_raw:
+        rels = _parse_rels(rels_raw)
+        try:
+            root = ET.fromstring(pres_raw)  # noqa: S314
+        except ET.ParseError as exc:
+            raise ConversionError("indra: invalid ppt/presentation.xml") from exc
+        ordered: list[str] = []
+        for sld in root.iter(f"{_NS_P}sldId"):
+            rid = sld.get(f"{_NS_R}id")
+            if not rid or rid not in rels:
+                continue
+            resolved = _resolve_rel_target("ppt", rels[rid])
+            if resolved and resolved.startswith("ppt/slides/") and resolved in names:
+                ordered.append(resolved)
+        if ordered:
+            return ordered
+    numbered: list[tuple[int, str]] = []
+    for name in names:
+        m = _PPTX_SLIDE_RE.fullmatch(name)
+        if m:
+            numbered.append((int(m.group(1)), name))
+    return [path for _, path in sorted(numbered)]
+
+
+def _pptx_core_title(budget: _ZipBudget) -> str | None:
+    raw = budget.read("docProps/core.xml", strict=False)
+    if not raw:
+        return None
+    try:
+        el = ET.fromstring(raw).find(f"{_NS_DC}title")  # noqa: S314
+    except ET.ParseError:
+        return None
+    return el.text.strip() if el is not None and el.text else None
+
+
+def _pptx_slide_text(root: ET.Element) -> list[str]:
+    """Extract text shapes and tables from one slide XML element."""
+    chunks: list[str] = []
+    shapes: list[list[str]] = []
+    for sp in root.iter(f"{_NS_P}sp"):
+        paras = [
+            "".join(r.text or "" for r in p.iter(f"{_NS_A}t")).strip() for p in sp.iter(f"{_NS_A}p")
+        ]
+        paras = [p for p in paras if p]
+        if paras:
+            shapes.append(paras)
+    if shapes:
+        chunks.append(f"# {' '.join(shapes[0])}")
+        for paras in shapes[1:]:
+            chunks.extend(paras)
+    for tbl in root.iter(f"{_NS_A}tbl"):
+        rows: list[str] = []
+        for tr in tbl.iter(f"{_NS_A}tr"):
+            cells = [
+                " ".join(
+                    "".join(r.text or "" for r in p.iter(f"{_NS_A}t")).strip()
+                    for p in tc.iter(f"{_NS_A}p")
+                ).strip()
+                for tc in tr.iter(f"{_NS_A}tc")
+            ]
+            if any(cells):
+                rows.append("| " + " | ".join(cells) + " |")
+        if rows:
+            chunks.append("\n".join(rows))
+    return chunks
+
+
+def _pptx_slide_media(budget: _ZipBudget, slide_path: str, root: ET.Element) -> list[str]:
+    """Return validated raster `ppt/media/*` paths referenced on one slide."""
+    embed_ids = [rid for blip in root.iter(f"{_NS_A}blip") if (rid := blip.get(f"{_NS_R}embed"))]
+    if not embed_ids:
+        return []
+    slide_dir = posixpath.dirname(slide_path)
+    rels_path = posixpath.join(slide_dir, "_rels", posixpath.basename(slide_path) + ".rels")
+    rel_map = _parse_rels(budget.read(rels_path, strict=True))
+    media: list[str] = []
+    for rid in embed_ids:
+        raw_target = rel_map.get(rid)
+        if raw_target is None:
+            continue
+        resolved = _resolve_rel_target(slide_dir, raw_target)
+        if resolved is None or not resolved.startswith("ppt/media/") or resolved == "ppt/media/":
+            raise ConversionError(f"indra: unsafe pptx media path {raw_target!r}")
+        if posixpath.splitext(resolved)[1].lower() in _PPTX_RASTER_EXT:
+            media.append(resolved)
+    return media
+
+
+def _parse_pptx_slide(budget: _ZipBudget, slide_path: str) -> tuple[list[str], list[str]]:
+    raw = budget.read(slide_path, strict=True)
+    if not raw:
+        return [], []
+    try:
+        root = ET.fromstring(raw)  # noqa: S314
+    except ET.ParseError as exc:
+        raise ConversionError(f"indra: invalid pptx slide {slide_path}") from exc
+    return _pptx_slide_text(root), _pptx_slide_media(budget, slide_path, root)
+
+
 class IndraConverter(Converter):
     """Local CPU / Apple Silicon ONNX OCR via Datalab Indra (`indra-ocr`).
 
     Runs 100% locally (`external = False`) with zero plaintext temp files:
-    images are decoded from memory via Pillow and PDFs are rendered page-by-page
-    in memory via `pypdfium2`. Optional dependency: when `indra-ocr` is not
-    installed (or offline without cached weights), `available()` is False and
-    the router transparently falls back to `markitdown` and `basic`."""
+    images are decoded from memory via Pillow, PDFs are rendered page-by-page
+    in memory via `pypdfium2`, and PPTX decks are parsed in memory with
+    lazy-loaded OCR for embedded raster figures. Optional dependency: when
+    `indra-ocr` is not installed (or offline without cached weights),
+    `available()` is False and the router transparently falls back to
+    `markitdown` and `basic`."""
 
     name = "indra"
     version = "1"
     external = False
     cost = HEAVY
-    accepts = frozenset({PDF, "image/png", "image/jpeg", "image/webp", "image/tiff"})
+    accepts = frozenset({PDF, PPTX, "image/png", "image/jpeg", "image/webp", "image/tiff"})
 
     _lock: ClassVar[threading.Lock] = threading.Lock()
     _cached_engine: ClassVar[object | None] = None
@@ -491,9 +670,121 @@ class IndraConverter(Converter):
             return engine(arr)
         raise ConversionError("indra: loaded converter has no callable ocr() method")
 
+    def _ocr_pptx_image(self, engine: object, img_bytes: bytes) -> str:
+        try:
+            from PIL import Image
+        except ImportError as exc:
+            raise ConversionError("indra: Pillow is required for image OCR") from exc
+        try:
+            with Image.open(io.BytesIO(img_bytes)) as img:
+                if img.width * img.height > self.max_pixels:
+                    raise ConversionError(
+                        f"indra: image exceeds pixel limit ({img.width}x{img.height})"
+                    )
+                pil_img = img.copy()
+        except ConversionError:
+            raise
+        except Exception as exc:
+            raise ConversionError(f"indra: failed to open slide image: {exc}") from exc
+        page_res = self._ocr_page(engine, pil_img)
+        raw_blocks = _extract_raw_blocks(page_res)
+        if raw_blocks:
+            parts = []
+            for rb in raw_blocks:
+                bkind, level = _INDRA_LABEL_MAP.get(rb["label"], ("para", 0))
+                clean = rb["text"].lstrip("#").strip() if bkind == "heading" else rb["text"]
+                parts.append(_render_block_md(bkind, level, clean))
+            return "\n\n".join(parts).strip()
+        return _page_markdown_text(page_res).strip()
+
+    def _convert_pptx(self, blob: Blob) -> Document:
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(blob.data))
+        except zipfile.BadZipFile as exc:
+            raise ConversionError("indra: invalid PPTX zip") from exc
+        with zf:
+            budget = _ZipBudget(zf)
+            all_slides = _pptx_slide_paths(budget)
+            total_slides = len(all_slides)
+            selected = all_slides[: self.max_pages]
+            parsed = [
+                (idx, *_parse_pptx_slide(budget, spath))
+                for idx, spath in enumerate(selected, start=1)
+            ]
+            core_title = _pptx_core_title(budget)
+            engine: object | None = None
+            if any(media for _, _, media in parsed):
+                try:
+                    engine = self._load_converter()
+                except ConversionError:
+                    raise
+                except Exception as exc:
+                    raise ConversionError(
+                        f"indra: load failed: {type(exc).__name__}: {exc}"
+                    ) from exc
+            sections, ocr_count, truncated_images = self._render_pptx_slides(parsed, budget, engine)
+
+        md = "\n\n".join(sections)
+        meta: dict = {
+            "ocr_images": ocr_count,
+            "slides": len(selected),
+            "total_slides": total_slides,
+        }
+        if total_slides > self.max_pages:
+            meta["truncated_slides"] = True
+        if truncated_images:
+            meta["truncated_images"] = True
+        return Document(
+            markdown=md,
+            title=core_title or _first_markdown_title(md),
+            blocks=blocks_from_markdown(md),
+            meta=meta,
+            converter=self.name,
+            converter_version=self.version_id(),
+            kind="slides",
+            prose=True,
+            note=None if md.strip() else "indra: no text",
+        )
+
+    def _render_pptx_slides(
+        self,
+        parsed: list[tuple[int, list[str], list[str]]],
+        budget: _ZipBudget,
+        engine: object | None,
+    ) -> tuple[list[str], int, bool]:
+        sections: list[str] = []
+        seen_media: set[str] = set()
+        ocr_count = 0
+        truncated_images = False
+        for snum, chunks, media_paths in parsed:
+            slide_parts = [f"<!-- Slide number: {snum} -->", *chunks]
+            for mpath in media_paths:
+                if mpath in seen_media:
+                    continue
+                if ocr_count >= self.max_pages:
+                    truncated_images = True
+                    continue
+                seen_media.add(mpath)
+                raw_img = budget.read(mpath, strict=True)
+                if raw_img is None or engine is None:
+                    continue
+                try:
+                    ocr_text = self._ocr_pptx_image(engine, raw_img)
+                except ConversionError:
+                    raise
+                except Exception as exc:
+                    raise ConversionError(f"indra: {type(exc).__name__}: {exc}") from exc
+                ocr_count += 1
+                if ocr_text:
+                    slide_parts.append(ocr_text)
+            sections.append("\n\n".join(slide_parts))
+        return sections, ocr_count, truncated_images
+
     def convert(self, blob: Blob) -> Document:
         if len(blob.data) > INDRA_MAX_BYTES:
             raise ConversionError(f"indra: too large ({len(blob.data)} bytes)")
+        if blob.media_type == PPTX:
+            return self._convert_pptx(blob)
         try:
             engine = self._load_converter()
         except ConversionError:

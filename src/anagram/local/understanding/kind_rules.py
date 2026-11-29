@@ -43,7 +43,7 @@ CODE_ITEMS = frozenset({"git_commit", "github_commit"})
 CODE_EXT = frozenset(
     {
         "py", "r", "jl", "js", "ts", "c", "h", "cpp", "rs", "go", "java", "m", "sh", "sql",
-        "toml", "yaml", "yml", "ini", "cfg", "json", "ipynb", "do", "sas", "stan", "tex",
+        "toml", "yaml", "yml", "ini", "cfg", "json", "sas", "stan", "tex",
     }
 )  # fmt: skip
 NOISE_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
@@ -142,7 +142,12 @@ NULL_OUTCOME = re.compile(
     r"|\b(?:went away|vanished|disappeared|fell to zero|stayed flat|was flat)\b"
     r"|\b(?:difference|change|effect|gain) (?:was|is|of) (?:zero|nil|0(?:\.0+)?)\b"
     r"|\bwithin [\d.]+ ?\w* of (?:the )?(?:baseline|control)\b"
-    r"|\bin neither\b",
+    r"|\bin neither\b"
+    r"|\bcounter-?examples?\b|\bobstructions?\b"
+    r"|\b(?:did|does|do)\s*(?:not|n't)\s+converge\b|\b(?:failed|fails|fail) to converge\b"
+    r"|\bbreaks? down\b|\bbroke down\b|\bfailure modes?\b"
+    r"|\boom\b|\bout of memory\b|\bconfounded\b|\bunderpowered\b"
+    r"|\bno (?:archival|empirical|historical) evidence\b",
     re.IGNORECASE,
 )
 
@@ -228,7 +233,7 @@ def _form_guess(doc: Document, dk: str, text: str) -> Guess | None:
     if dk == "image":
         return Guess("result", 0.6, "observed", "data") if doc.title else Guess("data", 0.5)
     if dk == "slides" or titles.is_slides(doc.markdown):
-        return Guess("draft", 0.9, None, "plan")
+        return Guess("draft", 0.75, None, "plan")
     if len(text) < 40:
         return Guess("unknown" if text else "noise", 0.5)
     return None

@@ -9,7 +9,16 @@ import { html, useState } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { provide } from '../core/slots.js';
 import { mutate, optional, useResource } from '../core/resource.js';
-import { ActionButton, CheckList, ChoiceGroup, ErrorLine, Facts, Section, StatusLine } from '../components/index.js';
+import {
+  ActionButton,
+  CheckList,
+  ChoiceGroup,
+  Disclosure,
+  ErrorLine,
+  Facts,
+  Section,
+  StatusLine,
+} from '../components/index.js';
 import { ClientForm, PROVIDERS, named } from '../parts/sources_connect.js';
 
 const labIdOf = (lab) => (typeof lab === 'string' ? lab : lab && (lab.id || lab.lab_id));
@@ -17,21 +26,23 @@ const labIdOf = (lab) => (typeof lab === 'string' ? lab : lab && (lab.id || lab.
 function Client({ lab, provider }) {
   const name = PROVIDERS[provider];
   const id = `lab-client-${provider}`;
+  const title = t('labsources.client_title', { provider: name });
+  const configured = Boolean(lab.clients[provider]);
+  const summary = `${title} (${t(configured ? 'labsources.client_set' : 'labsources.client_not_set')})`;
   return html`
-    <${Section} id=${id} title=${t('labsources.client_title', { provider: name })}>
-      ${
-        lab.can_edit
-          ? html`<${ClientForm} lab=${lab} provider=${provider} />`
-          : html`
-          <${Facts} rows=${[
-            [
-              t('labsources.client_state'),
-              lab.clients[provider] ? t('labsources.client_set') : t('labsources.client_not_set'),
-            ],
-          ]} />
-          <p class="rf-ui-help">${t('labsources.admin_only')}</p>`
-      }
-    <//>`;
+    <section id=${id} aria-label=${title}>
+      <${Disclosure} kind="more" open=${configured} summary=${summary}>
+        ${
+          lab.can_edit
+            ? html`<${ClientForm} lab=${lab} provider=${provider} />`
+            : html`
+            <${Facts} rows=${[
+              [t('labsources.client_state'), configured ? t('labsources.client_set') : t('labsources.client_not_set')],
+            ]} />
+            <p class="rf-ui-help">${t('labsources.admin_only')}</p>`
+        }
+      <//>
+    </section>`;
 }
 
 function Rules({ lab, kinds }) {
@@ -69,7 +80,7 @@ function Rules({ lab, kinds }) {
       <${ErrorLine} text=${error} />
       <${StatusLine} state="saved" text=${saved} />
       <div class="rf-ui-actions">
-        <${ActionButton} label=${t('labsources.save')} busyLabel=${t('labsources.saving')} run=${save} errorTo=${setError} />
+        <${ActionButton} kind="secondary" label=${t('labsources.save')} busyLabel=${t('labsources.saving')} run=${save} errorTo=${setError} />
       </div>
     <//>`;
 }
@@ -81,9 +92,12 @@ function LabSources({ lab }) {
   if (!row) return null;
   return html`
     <div class="ag-lab-sources">
-      <${Client} key=${`google-${row.id}`} lab=${row} provider="google" />
-      <${Client} key=${`notion-${row.id}`} lab=${row} provider="notion" />
       <${Rules} key=${`rules-${row.id}`} lab=${row} kinds=${named(data.kinds)} />
+      <${Section} id="lab-oauth-apps" title=${t('labsources.apps_title')}>
+        <p class="rf-ui-help">${t('labsources.apps_help')}</p>
+        <${Client} key=${`google-${row.id}`} lab=${row} provider="google" />
+        <${Client} key=${`notion-${row.id}`} lab=${row} provider="notion" />
+      <//>
     </div>`;
 }
 

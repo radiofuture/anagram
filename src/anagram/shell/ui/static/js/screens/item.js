@@ -78,11 +78,12 @@ function Bucket({ item, reason, onSaved }) {
   };
   return html`
     <div class="ag-item-kind">
-      <${Field} id="item-bucket" label=${t('item.bucket')} help=${reason}>
+      <${Field} id="item-bucket" label=${t('item.bucket')}>
         <select class="rf-ui-input" id="item-bucket" value=${value} onChange=${(e) => change(e.currentTarget.value)}>
           ${BUCKETS.map((id) => html`<option key=${id} value=${id}>${t(`library.bucket_${id}`)}</option>`)}
         </select>
       <//>
+      ${reason && html`<p class="rf-ui-help">${reason}</p>`}
       <${ErrorLine} text=${error} />
     </div>`;
 }
@@ -92,7 +93,9 @@ function Body({ item, kinds }) {
   const claims = (item.claims || []).filter((c) => cleanText(c.text));
   const people = (item.people || []).map((p) => p.name).filter(Boolean);
   const names = (item.entities || []).map((e) => e.text).filter(Boolean);
-  const reason = item.bucket_by === 'person' ? t('item.bucket_by_person') : item.bucket_reason || null;
+  const rawReason = (item.bucket_reason || '').trim();
+  const redundant = rawReason.toLowerCase().replace(/\s+/g, '_') === (item.bucket || '').toLowerCase();
+  const reason = item.bucket_by === 'person' ? t('item.bucket_by_person') : redundant ? null : rawReason || null;
   return html`
     ${extraText(item.title, item.summary) && html`<p class="ag-lead">${extraText(item.title, item.summary)}</p>`}
     <div class="ag-item-controls">

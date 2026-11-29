@@ -1,9 +1,7 @@
 // Network matching: matching through the sealed matching service of the
 // network (GET /api/enclave and the routes of shell/ui/routers/enclave.py).
-// The screen shows one stage at a time: connect, write and approve the
-// lines, then matching on. Proposals and introductions come first when
-// there are any. A proposal shows its match type and the person's own lines
-// only; a reveal shows the peer's card.
+// Compact Offer/Need table with inline composer, tagged proposal reasons,
+// inferred indexed-work readings, and reveal cards.
 import { html, useLayoutEffect, useRef, useState } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { announce } from '../core/a11y.js';
@@ -44,6 +42,26 @@ function call(method, path, body) {
 
 const typeName = (type) => (TYPES.includes(type) ? t(`netmatch.type_${type}`) : type);
 
+function TrashIcon() {
+  return html`
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true" focusable="false">
+      <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.5 9.5h6l.5-9.5M6.75 6.75v4.25M9.25 6.75v4.25" />
+    </svg>`;
+}
+
+function TrashButton({ label, onClick, disabled }) {
+  return html`
+    <button type="button" class="ag-nm-trash" aria-label=${label} title=${label} disabled=${disabled} onClick=${onClick}>
+      <${TrashIcon} />
+    </button>`;
+}
+
+function SideTag({ side }) {
+  const kind = side === 'offer' ? 'offer' : side === 'want' ? 'want' : 'reading';
+  const key = side === 'offer' ? 'netmatch.tag_offer' : side === 'want' ? 'netmatch.tag_want' : 'netmatch.tag_other';
+  return html`<span class=${`ag-nm-tag ag-nm-tag--${kind}`}>${t(key)}</span>`;
+}
+
 // ------------------------------------------------------------ connect
 
 function Setup() {
@@ -75,58 +93,112 @@ function Setup() {
 
 // ------------------------------------------------------------ lines
 
-const blank = () => ({ class: 'method', match_types: ['T1'], scope: 'both', text: '' });
+const makeLine = (text) => ({ class: 'method', match_types: ['T1'], scope: 'both', text });
 const filled = (lines) => ({
-  offers: lines.offers.filter((l) => l.text.trim()),
-  wants: lines.wants.filter((l) => l.text.trim()),
+  offers: (lines.offers || []).filter((l) => l.text.trim()),
+  wants: (lines.wants || []).filter((l) => l.text.trim()),
 });
 
-/** The two lists of lines, as fields. `lines` and `setLines` belong to the parent. */
-function LineFields({ lines, setLines }) {
-  const edit = (side, i, text) =>
-    setLines({ ...lines, [side]: lines[side].map((l, j) => (j === i ? { ...l, text } : l)) });
-  const add = (side) => setLines({ ...lines, [side]: [...lines[side], blank()] });
-  const remove = (side, i) => {
-    const rest = lines[side].filter((_, j) => j !== i);
-    setLines({ ...lines, [side]: rest.length ? rest : [blank()] });
+/** Compact table editor with vertically aligned trash icons and a single inline composer. */
+function LineEditor({ lines, setLines }) {
+  const [side, setSide] = useState('offers');
+  const [text, setText] = useState('');
+
+  const rows = [
+    ...(lines.offers || []).map((l, index) => ({ side: 'offers', tag: 'offer', index, text: l.text })),
+    ...(lines.wants || []).map((l, index) => ({ side: 'wants', tag: 'want', index, text: l.text })),
+  ];
+
+  const edit = (rowSide, idx, value) =>
+    setLines({ ...lines, [rowSide]: lines[rowSide].map((l, j) => (j === idx ? { ...l, text: value } : l)) });
+
+  const remove = (rowSide, idx) => setLines({ ...lines, [rowSide]: lines[rowSide].filter((_, j) => j !== idx) });
+
+  const canAdd = text.trim().length > 0 && (lines[side] || []).length < 10;
+
+  const submit = (e) => {
+    e.preventDefault();
+    const cleaned = text.trim().slice(0, 140);
+    if (!cleaned || (lines[side] || []).length >= 10) return;
+    setLines({ ...lines, [side]: [...(lines[side] || []), makeLine(cleaned)] });
+    setText('');
   };
-  const side = (name) => {
-    const placeholder = t(name === 'offers' ? 'netmatch.offer_placeholder' : 'netmatch.want_placeholder');
-    return html`
-    <div class="ag-nm-side">
-      <h3 class="ag-subtitle">${t(`netmatch.${name}`)}</h3>
-      ${lines[name].map(
-        (l, i) => html`
-        <div class="ag-nm-line-row" key=${i}>
-          <${Field} id=${`nm-${name}-${i}`} label=${t('netmatch.line', { n: i + 1 })} hideLabel>
-            <${TextInput} value=${l.text} max=${140} placeholder=${i === 0 ? placeholder : undefined}
-              onInput=${(v) => edit(name, i, v)} />
-          <//>
-          ${
-            (lines[name].length > 1 || l.text.trim()) &&
-            html`<button type="button" class="rf-ui-button rf-ui-button--quiet ag-nm-remove"
-              aria-label=${t('netmatch.remove_line_name', { n: i + 1 })}
-              onClick=${() => remove(name, i)}>${t('netmatch.remove_line')}</button>`
-          }
-        </div>`,
-      )}
-      ${lines[name].length < 10 && html`<button type="button" class="rf-ui-button rf-ui-button--quiet" onClick=${() => add(name)}>${t('netmatch.add')}</button>`}
-    </div>`;
-  };
-  return html`<div class="ag-nm-lines">${side('offers')}${side('wants')}</div>`;
+
+  return html`
+    ${
+      rows.length > 0 &&
+      html`
+      <ul class="ag-nm-table">
+        ${rows.map(
+          (row, idx) => html`
+          <li class="ag-nm-row" key=${`${row.side}-${row.index}`}>
+            <${SideTag} side=${row.tag} />
+            <input type="text" class="ag-nm-inline-input" maxLength=${140}
+              aria-label=${t('netmatch.line', { n: idx + 1 })}
+              value=${row.text}
+              onInput=${(e) => edit(row.side, row.index, e.currentTarget.value)} />
+            <${TrashButton} label=${t('netmatch.remove_line_name', { n: idx + 1 })}
+              onClick=${() => remove(row.side, row.index)} />
+          </li>`,
+        )}
+      </ul>`
+    }
+    <form class="ag-nm-composer" onSubmit=${submit}>
+      <div class="ag-nm-side-toggle" role="group" aria-label=${t('netmatch.add_side')}>
+        <button type="button" class="ag-nm-side-btn" aria-pressed=${side === 'offers' ? 'true' : 'false'}
+          onClick=${() => setSide('offers')}>${t('netmatch.tag_offer')}</button>
+        <button type="button" class="ag-nm-side-btn" aria-pressed=${side === 'wants' ? 'true' : 'false'}
+          onClick=${() => setSide('wants')}>${t('netmatch.tag_want')}</button>
+      </div>
+      <input type="text" class="rf-ui-input" maxLength=${140}
+        aria-label=${t('netmatch.add_input')}
+        placeholder=${t(side === 'offers' ? 'netmatch.offer_placeholder' : 'netmatch.want_placeholder')}
+        value=${text}
+        onInput=${(e) => setText(e.currentTarget.value)} />
+      <button type="submit" class="rf-ui-button rf-ui-button--secondary" disabled=${!canAdd}>${t('netmatch.add')}</button>
+    </form>`;
 }
 
-/** The lines as text, for a person whose lines are approved. */
-function LineList({ draft }) {
-  const side = (name) =>
-    draft[name].length
-      ? html`
-      <div class="ag-nm-side">
-        <h3 class="ag-subtitle">${t(`netmatch.${name}`)}</h3>
-        <ul class="ag-nm-list">${draft[name].map((l) => html`<li>${l.text}</li>`)}</ul>
-      </div>`
-      : null;
-  return html`<div class="ag-nm-lines">${side('offers')}${side('wants')}</div>`;
+/** Compact read-only table of active offers and needs. */
+function LineTable({ draft }) {
+  const rows = [
+    ...(draft?.offers || []).map((l) => ({ tag: 'offer', text: l.text })),
+    ...(draft?.wants || []).map((l) => ({ tag: 'want', text: l.text })),
+  ];
+  if (!rows.length) return null;
+  return html`
+    <ul class="ag-nm-table">
+      ${rows.map(
+        (row) => html`
+        <li class="ag-nm-row ag-nm-row--readonly" key=${`${row.tag}-${row.text}`}>
+          <${SideTag} side=${row.tag} />
+          <span class="ag-nm-row-text">${row.text}</span>
+        </li>`,
+      )}
+    </ul>`;
+}
+
+/** Inferred complementarity signals sent alongside offers/needs when drafted from local work. */
+function InferredReadings({ readings }) {
+  if (!readings?.length) return null;
+  const labelOf = (kind) => {
+    const key = `netmatch.reading_${kind}`;
+    const resolved = t(key);
+    return resolved === key ? kind : resolved;
+  };
+  return html`
+    <${Disclosure} kind="details" summary=${t('netmatch.readings_title', { n: readings.length })}>
+      <p class="rf-ui-help">${t('netmatch.readings_help')}</p>
+      <ul class="ag-nm-readings">
+        ${readings.map(
+          (r, i) => html`
+          <li key=${`${r.kind}-${i}`}>
+            <span class="ag-nm-tag ag-nm-tag--reading">${labelOf(r.kind)}</span>
+            <span>${r.text}</span>
+          </li>`,
+        )}
+      </ul>
+    <//>`;
 }
 
 /** The promise of the network, and the days of an answer. */
@@ -141,17 +213,15 @@ function Pledge({ c }) {
 }
 
 /**
- * Stage 1: write the lines, read the promise, approve and start. One action
- * saves the lines, approves them with the statement on the screen, and
- * turns matching on. Nothing leaves before that click.
+ * Stage 1: add lines, read the promise, approve and start.
  */
 function Start({ s }) {
   const consent = useResource(CONSENT);
   const [lines, setLines] = useState(() => {
     const d = s.draft || { offers: [], wants: [] };
     return {
-      offers: d.offers.length ? d.offers : [blank()],
-      wants: d.wants.length ? d.wants : [blank()],
+      offers: (d.offers || []).filter((l) => l.text.trim()),
+      wants: (d.wants || []).filter((l) => l.text.trim()),
     };
   });
   const [ambient, setAmbient] = useState(() => s.mode === 'ambient' && Boolean(s.can_ambient));
@@ -167,7 +237,6 @@ function Start({ s }) {
       });
       await call('POST', '/api/enclave/on', { on: true });
     } catch (err) {
-      // The statement may have changed: show the current one and the current state.
       await invalidate([STATE, CONSENT]);
       throw err;
     }
@@ -176,14 +245,14 @@ function Start({ s }) {
   const draft = async () => {
     const out = await call('POST', '/api/enclave/draft');
     setLines({
-      offers: out.draft.offers.length ? out.draft.offers : [blank()],
-      wants: out.draft.wants.length ? out.draft.wants : [blank()],
+      offers: (out.draft?.offers || []).filter((l) => l.text.trim()),
+      wants: (out.draft?.wants || []).filter((l) => l.text.trim()),
     });
   };
   return html`
     <${Section} title=${t('netmatch.lines_title')}>
-      <p class="rf-ui-help">${t('netmatch.lines_help')}</p>
-      <${LineFields} lines=${lines} setLines=${setLines} />
+      <${LineEditor} lines=${lines} setLines=${setLines} />
+      <${InferredReadings} readings=${s.readings} />
       <div class="rf-ui-actions">
         <${ActionButton} kind="secondary" label=${t('netmatch.draft')} busyLabel=${t('netmatch.drafting')} run=${draft} errorTo=${setError} />
       </div>
@@ -224,10 +293,13 @@ function WeeklyCap({ value }) {
     <${ErrorLine} text=${error} />`;
 }
 
-/** Stage 2, a change of lines: the new lines go out only after a new approval. */
+/** Stage 2, edit lines inline and re-approve. */
 function Change({ s }) {
   const consent = useResource(CONSENT);
-  const [lines, setLines] = useState(() => ({ offers: [...s.draft.offers], wants: [...s.draft.wants] }));
+  const [lines, setLines] = useState(() => ({
+    offers: [...(s.draft?.offers || [])],
+    wants: [...(s.draft?.wants || [])],
+  }));
   const [error, setError] = useState('');
   const c = consent.data.value;
   const approve = async () => {
@@ -236,7 +308,7 @@ function Change({ s }) {
     announce(t('netmatch.changed'));
   };
   return html`
-    <${LineFields} lines=${lines} setLines=${setLines} />
+    <${LineEditor} lines=${lines} setLines=${setLines} />
     ${c && html`<${Pledge} c=${c} />`}
     <${ErrorLine} text=${error} />
     <div class="rf-ui-actions">
@@ -245,35 +317,45 @@ function Change({ s }) {
     </div>`;
 }
 
-/** Calm view of lines Anagram is using from indexed work, with direct removal. */
+/** Ambient mode table with direct trash-icon removal. */
 function AmbientLineList({ draft, setError }) {
-  const remove = (text) => async () => {
-    await call('POST', '/api/enclave/draft/archive-line', { text });
-    announce(t('netmatch.ambient_removed'));
+  const [busyText, setBusyText] = useState('');
+  const rows = [
+    ...(draft?.offers || []).map((l) => ({ tag: 'offer', text: l.text })),
+    ...(draft?.wants || []).map((l) => ({ tag: 'want', text: l.text })),
+  ];
+  const remove = async (text) => {
+    setBusyText(text);
+    setError('');
+    try {
+      await call('POST', '/api/enclave/draft/archive-line', { text });
+      announce(t('netmatch.ambient_removed'));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyText('');
+    }
   };
-  const side = (name) =>
-    draft[name].length
-      ? html`
-      <div class="ag-nm-side">
-        <h3 class="ag-subtitle">${t(`netmatch.${name}`)}</h3>
-        <ul class="ag-nm-list">${draft[name].map(
-          (l) => html`
-            <li key=${l.text}>
-              <span>${l.text}</span>
-              <${ActionButton} kind="quiet" label=${t('netmatch.remove_line')} busyLabel=${t('netmatch.ambient_removing')}
-                run=${remove(l.text)} errorTo=${setError} />
-            </li>`,
-        )}</ul>
-      </div>`
-      : null;
   return html`
     <p class="rf-ui-help">${t('netmatch.ambient_lines_help')}</p>
-    <div class="ag-nm-lines">${side('offers')}${side('wants')}</div>`;
+    <ul class="ag-nm-table">
+      ${rows.map(
+        (row, idx) => html`
+        <li class="ag-nm-row" key=${`${row.tag}-${row.text}`}>
+          <${SideTag} side=${row.tag} />
+          <span class="ag-nm-row-text">${row.text}</span>
+          <${TrashButton} label=${t('netmatch.remove_line_name', { n: idx + 1 })}
+            disabled=${busyText === row.text}
+            onClick=${() => remove(row.text)} />
+        </li>`,
+      )}
+    </ul>`;
 }
 
-/** Stage 2: matching is on. The approved lines, and the quiet controls. */
+/** Stage 2: matching is on. The approved lines, inferred readings, and quiet controls. */
 function On({ s }) {
   const [error, setError] = useState('');
+  const [editing, setEditing] = useState(false);
   const isAmbient = s.mode === 'ambient';
   const switchManual = async () => {
     await call('POST', '/api/enclave/mode/manual');
@@ -292,9 +374,11 @@ function On({ s }) {
                 run=${switchManual} errorTo=${setError} />
             </div>`
           : html`
-            <${LineList} draft=${s.draft} />
-            <${Disclosure} kind="add" summary=${t('netmatch.change')}><${Change} s=${s} /><//>`
+            ${!editing && html`<${LineTable} draft=${s.draft} />`}
+            <${InferredReadings} readings=${s.readings} />
+            <${Disclosure} kind="add" summary=${t('netmatch.change')} onToggle=${setEditing}><${Change} s=${s} /><//>`
       }
+      ${isAmbient && html`<${InferredReadings} readings=${s.readings} />`}
       <${Disclosure} kind="add" summary=${t('netmatch.settings')}>
         <${WeeklyCap} value=${s.weekly_cap} />
         <div class="rf-ui-actions">
@@ -311,7 +395,6 @@ function On({ s }) {
 
 // ------------------------------------------------------------ proposals
 
-/** The card that goes to the other person after two yes answers. From the account; the person can change it. */
 function ownCard() {
   const o = store.overview.value || {};
   return {
@@ -342,18 +425,24 @@ function Answer({ item }) {
   const summary = [card.name, card.lab, card.institution, card.email, card.orcid].filter(Boolean).join(' · ');
   return html`
     <div class="ag-nm-card">
-      <p class="rf-ui-help">${t('netmatch.card_intro')}</p>
       ${
         editing
-          ? html`${field('name')}${field('institution')}${field('email')}${field('lab')}${field('orcid')}`
+          ? html`
+            <p class="rf-ui-help">${t('netmatch.card_intro')}</p>
+            ${field('name')}${field('institution')}${field('email')}${field('lab')}${field('orcid')}`
           : html`
-          <p class="ag-nm-card-line">${summary}</p>
-          <button type="button" class="rf-ui-button rf-ui-button--quiet" onClick=${() => setEditing(true)}>${t('netmatch.card_edit')}</button>`
+            <div class="ag-nm-card-head">
+              <div>
+                <p class="rf-ui-help">${t('netmatch.card_intro')}</p>
+                <p class="ag-nm-card-line">${summary}</p>
+              </div>
+              <button type="button" class="rf-ui-button rf-ui-button--quiet" onClick=${() => setEditing(true)}>${t('netmatch.card_edit')}</button>
+            </div>`
       }
     </div>
     <${ErrorLine} text=${error} />
-    <div class="rf-ui-actions">
-      <${ActionButton} kind=${item.choice === 'yes' ? 'primary' : item.choice === 'unset' ? 'primary' : 'secondary'}
+    <div class="ag-nm-answer-bar">
+      <${ActionButton} kind=${item.choice === 'yes' || item.choice === 'unset' ? 'primary' : 'secondary'}
         class=${item.choice === 'yes' ? 'ag-nm-chosen' : undefined}
         aria-pressed=${item.choice === 'yes' ? 'true' : 'false'}
         label=${t('netmatch.yes')} run=${send('yes')} errorTo=${setError} />
@@ -361,7 +450,7 @@ function Answer({ item }) {
         class=${item.choice === 'not_now' ? 'ag-nm-chosen' : undefined}
         aria-pressed=${item.choice === 'not_now' ? 'true' : 'false'}
         label=${t('netmatch.not_now')} run=${send('not_now')} errorTo=${setError} />
-      <${ActionButton} kind=${item.choice === 'no' ? 'primary' : 'quiet'}
+      <${ActionButton} kind=${item.choice === 'no' ? 'primary' : 'secondary'}
         class=${item.choice === 'no' ? 'ag-nm-chosen' : undefined}
         aria-pressed=${item.choice === 'no' ? 'true' : 'false'}
         label=${t('netmatch.no')} run=${send('no')} errorTo=${setError} />
@@ -370,17 +459,26 @@ function Answer({ item }) {
 
 function DeclineArchive({ reasons }) {
   const [archived, setArchived] = useState(() => new Set());
+  const [busyText, setBusyText] = useState('');
   const [error, setError] = useState('');
   if (!reasons?.length) return null;
-  const archive = (text) => async () => {
-    await call('POST', '/api/enclave/draft/archive-line', { text });
-    setArchived((prev) => new Set([...prev, text]));
-    announce(t('netmatch.decline_archived'));
+  const archive = async (text) => {
+    setBusyText(text);
+    setError('');
+    try {
+      await call('POST', '/api/enclave/draft/archive-line', { text });
+      setArchived((prev) => new Set([...prev, text]));
+      announce(t('netmatch.decline_archived'));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyText('');
+    }
   };
   return html`
     <div class="ag-nm-card">
       <p class="rf-ui-help">${t('netmatch.decline_archive_help')}</p>
-      <ul class="ag-nm-list">
+      <ul class="ag-nm-reasons ag-nm-reasons--removable">
         ${reasons.map(
           (r) => html`
             <li key=${r}>
@@ -388,7 +486,7 @@ function DeclineArchive({ reasons }) {
               ${
                 archived.has(r)
                   ? html`<${StatusLine} state="done" text=${t('netmatch.decline_archived')} />`
-                  : html`<${ActionButton} kind="quiet" label=${t('netmatch.decline_archive_action')} busyLabel=${t('netmatch.decline_archive_removing')} run=${archive(r)} errorTo=${setError} />`
+                  : html`<${TrashButton} label=${t('netmatch.decline_archive_action')} disabled=${busyText === r} onClick=${() => archive(r)} />`
               }
             </li>`,
         )}
@@ -400,10 +498,21 @@ function DeclineArchive({ reasons }) {
 function Proposal({ item }) {
   const out = item.next_checkpoint && fmtTime(item.next_checkpoint);
   const chosen = item.choice !== 'unset' && item.choice !== 'sent';
+  const matched = item.reason_items?.length
+    ? item.reason_items
+    : (item.reasons || []).map((text) => ({ side: 'other', text }));
   return html`
     <${Card} title=${t('netmatch.proposal', { type: typeName(item.type) })} meta=${t('netmatch.until', { date: fmtTime(item.answer_by) })}>
       <p class="rf-ui-help">${t('netmatch.reasons')}</p>
-      <ul class="ag-nm-list">${item.reasons.map((r) => html`<li>${r}</li>`)}</ul>
+      <ul class="ag-nm-reasons">
+        ${matched.map(
+          (m, idx) => html`
+          <li key=${`${m.side}-${idx}`}>
+            <${SideTag} side=${m.side} />
+            <span>${m.text}</span>
+          </li>`,
+        )}
+      </ul>
       ${
         item.choice === 'sent'
           ? html`<p>${t('netmatch.sent')}</p>`
@@ -434,7 +543,6 @@ function seen(id) {
   return false;
 }
 
-/** A fixed shuffle of 0..n-1 from the text, so the same name always starts the same way. */
 function shuffle(text, n) {
   const order = Array.from({ length: n }, (_, i) => i);
   let h = 2166136261;
@@ -447,9 +555,6 @@ function shuffle(text, n) {
   return order;
 }
 
-// Letters that stay whole when each one moves on its own. A name in a
-// script that joins or stacks its letters (Arabic, Devanagari, ...) or with
-// a separate accent mark shows as plain text, with no motion.
 const SIMPLE = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\s.'’-]+$/u;
 const MARK = /\p{M}/u;
 
@@ -460,13 +565,6 @@ function letters(name) {
   return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((g) => g.segment);
 }
 
-/**
- * The name of the other person, as an anagram that sorts itself: the
- * letters start in a shuffled order and move to their places, once for each
- * reveal (the first time this computer shows it). Only transform and opacity
- * move. After the motion, and with reduced motion, the name is plain text.
- * Screen readers read the plain name; the moving letters are hidden from them.
- */
 function MetName({ name, animate }) {
   const ref = useRef(null);
   const [moving, setMoving] = useState(() => {
@@ -493,7 +591,6 @@ function MetName({ name, animate }) {
       .catch(() => setMoving(null));
   }, [moving]);
   if (!moving) return html`${name}`;
-  // Words stay whole: a line breaks only between words.
   const words = [[]];
   moving.forEach((g, k) => {
     if (/\s/.test(g)) words.push(' ', []);
@@ -540,17 +637,16 @@ function Item({ item }) {
 function View() {
   const state = useResource(STATE, { topics: ['enclave.changed'] });
   return html`
-    <${Screen} title=${t('netmatch.title')} lead=${t('netmatch.lead')} resources=${[state]}>
+    <${Screen} title=${t('netmatch.title')} resources=${[state]}>
       ${() => {
         const s = state.data.value;
         if (!s.set_up) return html`<${Setup} />`;
         const cards = s.cards.filter((c) => c.kind !== 'empty');
-        // Who you met first, then what waits for an answer; answers that went out fold away.
         const met = cards.filter((c) => c.kind === 'reveal');
         const open = cards.filter((c) => c.kind !== 'reveal' && c.choice !== 'sent');
         const sent = cards.filter((c) => c.kind === 'proposal' && c.choice === 'sent');
         return html`
-          ${s.simulated && html`<p class="rf-ui-help" role="note">${t('netmatch.simulated')}</p>`}
+          ${s.simulated && html`<p class="ag-nm-mode-badge" role="note">${t('netmatch.simulated')}</p>`}
           ${
             met.length + open.length + sent.length > 0 &&
             html`

@@ -170,6 +170,7 @@ export function AskForm({ info, question, setQuestion, space, setSpace, busy, on
       <label id="ask-label" for="ask-q" class=${hideLabel ? 'rf-ui-sr-only' : 'ag-ask-label'}>${t(model ? 'ask.label' : 'ask.label_search')}</label>
       <div class="ag-ask-row">
         <input id="ask-q" class="rf-ui-input ag-ask-input" type="search" value=${question} maxlength="500"
+          placeholder=${t(model ? 'ask.placeholder' : 'ask.placeholder_search')}
           autocomplete="off" spellcheck=${false} enterkeyhint=${model ? 'go' : 'search'}
           onInput=${(e) => setQuestion(e.currentTarget.value)} />
         <button type="submit" class="rf-ui-button ag-ask-go" aria-disabled=${busy ? 'true' : undefined}>

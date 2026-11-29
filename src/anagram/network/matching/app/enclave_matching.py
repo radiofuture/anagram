@@ -1166,12 +1166,26 @@ class EnclaveMatching:
             card: JsonObject = {"day": entry["day"], "kind": item["kind"]}
             if item["kind"] == "proposal":
                 lines = st["packs"].get(str(item["pack_version"])) or {}
-                text = {ln["id"]: ln["text"] for side in lines.values() for ln in side}
+                by_id: dict[str, tuple[str, str]] = {}
+                for side_name, side_label in (("offers", "offer"), ("wants", "want")):
+                    for ln in lines.get(side_name) or ():
+                        by_id[ln["id"]] = (side_label, ln["text"])
+                reasons: list[str] = []
+                reason_items: list[JsonObject] = []
+                for r in item["reasons"]:
+                    if r in by_id:
+                        side_label, line_text = by_id[r]
+                        reasons.append(line_text)
+                        reason_items.append({"side": side_label, "text": line_text})
+                    else:
+                        reasons.append(r)
+                        reason_items.append({"side": "other", "text": r})
                 pending = st["pending"].get(item["id"])
                 card.update(
                     expires=item["expires"],
                     id=item["id"],
-                    reasons=[text.get(r, r) for r in item["reasons"]],
+                    reasons=reasons,
+                    reason_items=reason_items,
                     type=item["type"],
                     choice=_choice(pending),
                     answer_by=item["checkpoints"][-1],
@@ -1205,6 +1219,9 @@ class EnclaveMatching:
             "mode": st.get("mode", "manual"),
             "on": st["on"],
             "open_requests": len(st["unconfirmed"]),
+            "readings": list(
+                (approved.get("readings") if approved else None) or st.get("draft_readings") or ()
+            ),
             "receipts": sorted(
                 st["receipts"].values(), key=lambda r: (r["status"], r["reason"] or "")
             ),

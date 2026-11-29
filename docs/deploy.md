@@ -69,7 +69,7 @@ Edit `anagram.env`.
 | `ANAGRAM_ORGANIZER_ORCIDS` | Comma list of ORCID iDs that become organizers when they join |
 | `ANAGRAM_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | Mail server for email sign-in. Port 587 with STARTTLS. Without SMTP, codes go to the node log only |
 | `ANAGRAM_DOWNLOAD_URL` | `https://` page where a person gets the Anagram app. The join page (`/join`) shows "Get Anagram" with this link |
-| `ANAGRAM_ENCLAVE_*` | Matching through the matching enclave of the network. See [enclave.md](enclave.md), "Connect a node". The node does no matching itself: it only relays sealed messages |
+| `ANAGRAM_ENCLAVE_*` | Matching through the matching enclave of the network (including `ANAGRAM_ENCLAVE_PUBLIC_LOG_URL` for one-click app discovery). See [consortium.md](consortium.md), [network-operator-gcp.md](network-operator-gcp.md), and [enclave.md](enclave.md). The node does no matching itself: it only relays sealed messages |
 | `ANAGRAM_LAB_QUOTA_MB` | Ciphertext storage quota per lab in MB (default `2048`) |
 | `ANAGRAM_LAB_CREATE` | Who can create labs: `organizer_invite` (default: organizers or members invited by a node invite) or `member` (any node member) |
 | `ANAGRAM_TSA_URLS`, `ANAGRAM_OTS`, `ANAGRAM_OTS_CALENDARS`, `ANAGRAM_ANCHORS`, `ANAGRAM_ANCHOR_BATCH_SECONDS` | Time anchors (section 6). `ANAGRAM_ANCHORS` overrides the TSA/OTS variables. The defaults are good |

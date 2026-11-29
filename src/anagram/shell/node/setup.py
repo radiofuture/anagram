@@ -28,12 +28,13 @@ Environment (see docs/deploy.md):
                                    each start
 
 Matching runs only in the matching enclave of the network; the node relays
-sealed messages to it (simulated profile; development only; read at each
-start; matching is off when ANAGRAM_ENCLAVE_URLS is not set):
+sealed messages to it (read at each start; matching is off when
+ANAGRAM_ENCLAVE_URLS is not set):
 
     ANAGRAM_ENCLAVE_URLS           comma list of the enclave instance URLs (writer, standby)
-    ANAGRAM_ENCLAVE_LOG_URL        URL of the enclave log
-    ANAGRAM_ENCLAVE_PINS           path of the network pins (devnet.json)
+    ANAGRAM_ENCLAVE_LOG_URL        URL of the enclave log (internal or public)
+    ANAGRAM_ENCLAVE_PUBLIC_LOG_URL optional public https:// log URL advertised to member apps
+    ANAGRAM_ENCLAVE_PINS           path of the network pins (pins.json)
     ANAGRAM_ENCLAVE_AFFILIATION    affiliation of the node record
     ANAGRAM_ENCLAVE_ADMIN          contact address of the node admin
     ANAGRAM_ENCLAVE_ROR            optional ROR ID; ANAGRAM_ENCLAVE_KIND lab (default),
@@ -266,6 +267,7 @@ def enclave_from_env(env: Mapping[str, str]) -> dict | None:
         "log_url": (env.get("ANAGRAM_ENCLAVE_LOG_URL") or "").strip(),
         "pins": pins,
         "profile": profile,
+        "public_log_url": (env.get("ANAGRAM_ENCLAVE_PUBLIC_LOG_URL") or "").strip(),
         "record": {
             "admin": (env.get("ANAGRAM_ENCLAVE_ADMIN") or "").strip(),
             "affiliation": (env.get("ANAGRAM_ENCLAVE_AFFILIATION") or "").strip(),

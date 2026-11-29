@@ -20,7 +20,7 @@ clock past the notice period of the release (14 days).
 
 Layout of <dir>:
 
-    devnet/         the keys of the services and devnet.json (the pins)
+    network/        the keys of the services and pins.json (the pins)
     clock           the offset of the development clock, in seconds
     ports.json      the loopback ports of the services (kept for a restart)
     release.json    the release of the line
@@ -41,7 +41,6 @@ import httpx
 
 from anagram.core.devclock import ENV, OffsetClock
 from anagram.network.api import (
-    DevNet,
     EnclaveHost,
     EntryWitness,
     HttpCosigner,
@@ -49,13 +48,14 @@ from anagram.network.api import (
     HttpLog,
     LogService,
     LogStore,
+    NetworkDir,
     Operator,
     ReleaseFile,
     RosterService,
     RosterStore,
     TransparencyLog,
     enclave_app,
-    init_devnet,
+    init_network,
     log_app,
     node_record,
     roster_app,
@@ -125,12 +125,12 @@ class DemoNetwork:
         self.clock = OffsetClock(self.clock_file)
         self.socks = self._bind()
         self.url = {n: f"http://127.0.0.1:{s.getsockname()[1]}" for n, s in self.socks.items()}
-        devnet = self.root / "devnet"
-        if (devnet / "devnet.json").exists():
-            self.devnet = DevNet(devnet)
+        network_dir = self.root / "network"
+        if (network_dir / "pins.json").exists():
+            self.network = NetworkDir(network_dir)
         else:
-            self.devnet = init_devnet(devnet, NETWORK, ORIGIN)
-        self.pins = self.devnet.pins()
+            self.network = init_network(network_dir, NETWORK, ORIGIN, profile="simulated")
+        self.pins = self.network.pins()
 
     # ---- setup ------------------------------------------------------------
 
@@ -179,7 +179,7 @@ class DemoNetwork:
         for n in (1, 2, 3):
             name = f"witness-{n}"
             pin = next(w for w in self.pins.witnesses if w.name == witness_name(NETWORK, n))
-            cosign, entry = self.devnet.witness_keys(n)
+            cosign, entry = self.network.witness_keys(n)
             d = self._dir(name)
             witness = EntryWitness(
                 pin.name,
@@ -197,7 +197,7 @@ class DemoNetwork:
             cosigners.append(HttpCosigner(pin.name, self._client(name)))
         log = TransparencyLog(
             ORIGIN,
-            self.devnet.key("log"),
+            self.network.key("log"),
             self.pins.roots,
             self.now,
             cosigners,
@@ -207,7 +207,7 @@ class DemoNetwork:
         self.servers.append(start_server(log_app(self.log_service), self.socks["log"], "log"))
         self.roster = RosterService(
             NETWORK,
-            self.devnet.key("roster"),
+            self.network.key("roster"),
             RosterStore(self._dir("roster") / "roster.sqlite"),
             self.http_log(),
             self.now,
@@ -224,7 +224,7 @@ class DemoNetwork:
             for n, (nh, _) in enumerate(nodes, start=1):
                 self.roster.admit(node_record(nh.enclave_config(), nh.network_key(), record_url(n)))
             operator = Operator(
-                self.devnet,
+                self.network,
                 self.http_log(),
                 [self._client("witness-2"), self._client("witness-3")],
                 self.now,
@@ -244,7 +244,7 @@ class DemoNetwork:
             self.http_log(),
             feed,
             self.now,
-            self.devnet.key("dev-root"),
+            self.network.key("dev-root"),
             self._dir("snapshots"),
         )
         app = enclave_app(self.host, first_line=first)

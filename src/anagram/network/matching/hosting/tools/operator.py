@@ -1,4 +1,4 @@
-"""The operator's release-key steps for a development network.
+"""The operator's release-key steps for an enclave matching network.
 
     anagram enclave release   log a release, its two rebuild records, and write release.json
     anagram enclave line      authorise the first line of the release (5.6)
@@ -38,7 +38,7 @@ from anagram.network.matching.enclave.real_engines import (
 )
 from anagram.network.matching.enclave.simulated_engines import model_descriptors
 from anagram.network.matching.hosting.clients import HttpLog
-from anagram.network.matching.hosting.tools.devnet import DevNet
+from anagram.network.matching.hosting.tools.network import NetworkDir
 from anagram.network.matching.trust import descriptor as dsc
 from anagram.network.matching.trust.attestation import NEVER_PASSES
 from anagram.network.matching.trust.devtrust import (
@@ -56,7 +56,7 @@ HOUR = 3_600
 REFERENCE = {"gpu": False, "image_digest": "sha256:" + "1" * 64}
 TCB_FLOOR = {"svn": 3}
 STATEMENT = "Anagram matches you inside a sealed service; names go out only after two yes answers."
-RELEASE_SCHEMA = "anagram.enclave.devnet_release.v1"
+RELEASE_SCHEMA = "anagram.enclave.release_file.v1"
 
 DEFAULT_GCP_HWMODEL = "GCP_INTEL_TDX"
 DEFAULT_GCP_SWNAME = "CONFIDENTIAL_SPACE"
@@ -333,7 +333,7 @@ class ReleaseFile:
 
 @dataclass
 class Operator:
-    net: DevNet
+    net: NetworkDir
     log: HttpLog
     witnesses: list[httpx.Client]  # the two independent witnesses
     clock: Callable[[], int]

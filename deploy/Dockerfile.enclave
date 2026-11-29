@@ -4,7 +4,7 @@
 #
 # CPU build (default, Intel TDX Confidential Space VM):
 #   docker build -f deploy/Dockerfile.enclave \
-#     --build-arg PINS_FILE=network/devnet.json \
+#     --build-arg PINS_FILE=network/pins.json \
 #     --build-arg EMBED_MODEL_SHA256=sha256:<64-hex-sha256> \
 #     --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> \
 #     -t us-docker.pkg.dev/PROJECT/anagram/enclave:v1 .
@@ -12,7 +12,7 @@
 # Confidential GPU build (future H100 flip; same codebase, CUDA llama.cpp):
 #   docker build -f deploy/Dockerfile.enclave \
 #     --build-arg ACCEL=cuda \
-#     --build-arg PINS_FILE=network/devnet.json \
+#     --build-arg PINS_FILE=network/pins.json \
 #     --build-arg EMBED_MODEL_SHA256=sha256:<64-hex-sha256> \
 #     --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> \
 #     -t us-docker.pkg.dev/PROJECT/anagram/enclave:v1-cuda .
@@ -35,7 +35,7 @@ ARG EMBED_MODEL_SHA256=
 ARG JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M
 ARG JUDGE_MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
 ARG JUDGE_MODEL_SHA256=
-ARG PINS_FILE=devnet/devnet.json
+ARG PINS_FILE=network/pins.json
 ARG LOG_REDIRECT=debugonly
 
 # ---- CPU builder (default) -------------------------------------------------

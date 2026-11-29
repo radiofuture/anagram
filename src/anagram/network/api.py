@@ -46,7 +46,7 @@ from anagram.network.matching.hosting.roster import RosterService, RosterStore, 
 from anagram.network.matching.hosting.runtime import Ticker
 from anagram.network.matching.hosting.runtime import serve as serve_service
 from anagram.network.matching.hosting.runtime import setup_logging as setup_service_logging
-from anagram.network.matching.hosting.tools.devnet import DevNet, init_devnet, witness_name
+from anagram.network.matching.hosting.tools.network import NetworkDir, init_network, witness_name
 from anagram.network.matching.hosting.tools.operator import Operator, ReleaseFile
 from anagram.network.matching.hosting.witness import witness_app
 from anagram.network.matching.node.control import control_router
@@ -75,7 +75,6 @@ from anagram.network.sharing.node.vault import NodeVault
 
 __all__ = [
     # Enclave services: the processes of `anagram enclave|log|witness|roster`
-    "DevNet",
     "EnclaveHost",
     "EntryWitness",
     "EphemeralSeal",
@@ -85,6 +84,7 @@ __all__ = [
     "HttpLog",
     "LogService",
     "LogStore",
+    "NetworkDir",
     "Operator",
     "Pins",
     "ReleaseFile",
@@ -94,7 +94,7 @@ __all__ = [
     "TransparencyLog",
     "enclave_app",
     "fingerprint_model_path",
-    "init_devnet",
+    "init_network",
     "load_gce_runtime_config",
     "log_app",
     "open_snapshot_stores",

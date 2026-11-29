@@ -21,7 +21,7 @@ from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.http import relay_router
 from anagram.network.matching.enclave.state import NotReady
 from anagram.network.matching.hosting.enclave import EnclaveHost, SealedFile, enclave_app
-from anagram.network.matching.hosting.tools.devnet import SERVICE_KEYS, DevNet, init_devnet
+from anagram.network.matching.hosting.tools.network import SERVICE_KEYS, NetworkDir, init_network
 
 
 class SlowLog:
@@ -140,15 +140,17 @@ def test_the_sealed_record_is_written_only_when_it_changes(tmp_path) -> None:
     assert again.read() == {"role": "retired"}
 
 
-def test_devnet_init_writes_one_key_file_for_each_service(tmp_path) -> None:
+def test_network_init_writes_one_key_file_for_each_service(tmp_path) -> None:
     """M10: each service file holds only the keys of its service, and a
     process with `--key FILE` reads no other key."""
-    net = init_devnet(tmp_path / "devnet", "net.anagram.test", "log.anagram.test/enclave")
+    net = init_network(
+        tmp_path / "network", "net.anagram.test", "log.anagram.test/enclave", profile="simulated"
+    )
     for service, names in SERVICE_KEYS.items():
         path = net.keys_dir / service / "key.json"
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert sorted(json.loads(path.read_text())["keys"]) == sorted(names)
-    log_only = DevNet(net.dir, key_file=net.keys_dir / "log" / "key.json")
+    log_only = NetworkDir(net.dir, key_file=net.keys_dir / "log" / "key.json")
     assert log_only.key("log").public_bytes() == net.key("log").public_bytes()
     with pytest.raises(FileNotFoundError, match="roster"):
         log_only.key("roster")

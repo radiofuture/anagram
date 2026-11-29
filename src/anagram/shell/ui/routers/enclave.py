@@ -1,7 +1,8 @@
 """Network matching routes of the local UI (layer L3): matching through the
-network enclave (`simulated` profile in this build).
+network enclave.
 
     GET  /api/enclave                  state: set up, draft, approved, on, cards, receipts
+    GET  /api/enclave/discover         discover node-advertised network pins (before setup)
     PUT  /api/enclave/setup            {"log_url", "pins"}: the enclave log and the network pins
     POST /api/enclave/draft            a new beacon draft from the profile lens
     PUT  /api/enclave/draft            {"offers", "wants"}: keep the edited lines (not sent)
@@ -32,6 +33,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     @app.get("/api/enclave")
     def state() -> dict:
         return part.state()
+
+    @app.get("/api/enclave/discover")
+    def discover() -> dict:
+        return part.discover()
 
     @app.put("/api/enclave/setup")
     def setup(body: dict = Body(...)) -> dict:

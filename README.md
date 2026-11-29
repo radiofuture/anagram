@@ -14,7 +14,8 @@ a date, revealing only what you choose.
 > **Hardware-attested matching is live on GCP Confidential Space (`gcp-cs`).**
 > Real matching runs inside Intel TDX confidential VMs with hardware attestation
 > verified to Google's pinned Confidential Space Root CA—see
-> [docs/gcp-deploy.md](docs/gcp-deploy.md). The 2-minute local demo below uses
+> [docs/network-operator-gcp.md](docs/network-operator-gcp.md) and
+> [docs/consortium.md](docs/consortium.md). The 2-minute local demo below uses
 > the `simulated` test profile (no hardware privacy). See
 > [Privacy: how it works and current caveats](#privacy-how-it-works-and-current-caveats).
 
@@ -78,9 +79,10 @@ and matching network live:
   existing matching network.
 - **Run your own consortium network:** a university alliance, institute, or
   research consortium can operate a completely independent matching network
-  (its own transparency log, witnesses, roster, and Intel TDX Confidential Space
-  enclave via [docs/gcp-deploy.md](docs/gcp-deploy.md)) so member nodes match
-  strictly within that consortium.
+  (its own transparency log, partner-hosted witnesses, roster, and Intel TDX
+  Confidential Space enclave via [docs/consortium.md](docs/consortium.md) and
+  [docs/network-operator-gcp.md](docs/network-operator-gcp.md)) so member nodes
+  match strictly within that consortium.
 
 ## Privacy: how it works and current caveats
 
@@ -110,14 +112,14 @@ Current caveats to know:
 - **Cloud hardware trust base.** On `gcp-cs`, Google's Confidential Space
   firmware, launcher, and Intel TDX hardware are in the trusted base.
 
-Details: [docs/gcp-deploy.md](docs/gcp-deploy.md), [docs/enclave.md](docs/enclave.md), and [SECURITY.md](SECURITY.md).
+Details: [docs/network-operator-gcp.md](docs/network-operator-gcp.md), [docs/consortium.md](docs/consortium.md), [docs/enclave.md](docs/enclave.md), and [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
 | Audience | Guides |
 | --- | --- |
 | **Researchers** | [Install & setup](docs/install.md) · [Demo guide](docs/demo.md) · [Indexing & buckets](docs/indexing.md) · [Matching rules](docs/matching.md) · [CLI priority proofs](docs/priority-proofs.md) · [Google Drive & Gmail](docs/google-client.md) |
-| **Server & network operators** | [System architecture](docs/architecture.md) · [Run a community node](docs/deploy.md) · [Deploy a GCP Confidential Space network](docs/gcp-deploy.md) · [Local enclave guide](docs/enclave.md) · [Local Docker test](docs/local-test.md) |
+| **Server & network operators** | [System architecture](docs/architecture.md) · [Run a community node](docs/deploy.md) · [Run a consortium network](docs/consortium.md) · [GCP Confidential Space operator guide](docs/network-operator-gcp.md) · [Local enclave guide](docs/enclave.md) · [Local Docker test](docs/local-test.md) |
 | **Contributors** | [Contributing & layout](CONTRIBUTING.md) · [Indexer & plug-ins](docs/indexing.md) · [Design notes](docs/design/README.md) · [Protocol specs](spec/README.md) |
 
 ## Contributing, Security & License

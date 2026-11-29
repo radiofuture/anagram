@@ -49,6 +49,6 @@ def test_the_simulated_platform_names_its_profile() -> None:
 
 
 def test_pins_of_a_profile_that_this_build_does_not_verify_are_refused() -> None:
-    doc = {"schema": "anagram.enclave.devnet.v1", "profile": "azure-cvm-gpu"}
+    doc = {"schema": "anagram.enclave.network.v1", "profile": "azure-cvm-gpu"}
     with pytest.raises(ValueError, match="verifies only"):
         Pins.from_json(doc)

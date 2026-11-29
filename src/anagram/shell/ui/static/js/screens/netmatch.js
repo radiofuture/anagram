@@ -28,7 +28,14 @@ import {
 } from '../components/index.js';
 
 const STATE = '/api/enclave';
+const DISCOVER = '/api/enclave/discover';
 const CONSENT = '/api/enclave/consent';
+const PROFILE_KEYS = {
+  'gcp-cs': 'gcp_cs',
+  'raw-tdx': 'raw_tdx',
+  'raw-snp': 'raw_snp',
+  simulated: 'simulated',
+};
 const TYPES = [
   'research_fit',
   'method_help',
@@ -68,10 +75,11 @@ function SideTag({ side }) {
 
 // ------------------------------------------------------------ connect
 
-function Setup() {
+const profileName = (profile) => (PROFILE_KEYS[profile] ? t(`netmatch.profile_${PROFILE_KEYS[profile]}`) : profile);
+
+function ManualSetupForm({ error, setError }) {
   const [url, setUrl] = useState('');
   const [pins, setPins] = useState('');
-  const [error, setError] = useState('');
   const save = async () => {
     let parsed;
     try {
@@ -82,16 +90,64 @@ function Setup() {
     await call('PUT', '/api/enclave/setup', { log_url: url, pins: parsed });
   };
   return html`
+    <p class="rf-ui-help">${t('netmatch.setup_help')}</p>
+    <${Field} id="nm-log" label=${t('netmatch.log_url')}><${TextInput} value=${url} onInput=${setUrl} /><//>
+    <${Field} id="nm-pins" label=${t('netmatch.pins')} help=${t('netmatch.pins_help')}>
+      <${TextArea} value=${pins} onInput=${setPins} rows=${6} />
+    <//>
+    <${ErrorLine} text=${error} />
+    <div class="rf-ui-actions">
+      <${ActionButton} label=${t('netmatch.save')} busyLabel=${t('netmatch.saving')} run=${save} errorTo=${setError} />
+    </div>`;
+}
+
+function Setup() {
+  const discovered = useResource(DISCOVER);
+  const [error, setError] = useState('');
+  const [manualError, setManualError] = useState('');
+  const found = discovered.data.value;
+
+  if (found?.available) {
+    const connect = async () => {
+      await call('PUT', '/api/enclave/setup', { log_url: found.log_url, pins: found.pins });
+    };
+    const isSimulated = Boolean(found.simulated);
+    return html`
+      <${Section} title=${t('netmatch.setup_title')}>
+        <p class="rf-ui-help">${t('netmatch.discover_help')}</p>
+        ${isSimulated && html`<${StatusLine} state="pending" text=${t('netmatch.discover_simulated_warn')} />`}
+        <${Facts} rows=${[
+          [t('netmatch.discover_network'), found.network],
+          [t('netmatch.discover_protection'), profileName(found.profile)],
+          [t('netmatch.log_url'), found.log_url],
+          [
+            t('netmatch.discover_witnesses'),
+            t('netmatch.discover_witnesses_summary', {
+              total: found.witness_count,
+              independent: found.independent_witnesses,
+            }),
+          ],
+          [t('netmatch.discover_fingerprint'), html`<code class="ag-nm-fingerprint">${found.fingerprint}</code>`],
+        ]} />
+        <p class="rf-ui-help">${t('netmatch.discover_fingerprint_help')}</p>
+        <${ErrorLine} text=${error} />
+        <div class="rf-ui-actions">
+          <${ActionButton}
+            kind=${isSimulated ? 'secondary' : 'primary'}
+            label=${t(isSimulated ? 'netmatch.connect_simulated' : 'netmatch.connect')}
+            busyLabel=${t('netmatch.connecting')}
+            run=${connect}
+            errorTo=${setError} />
+        </div>
+        <${Disclosure} kind="details" summary=${t('netmatch.manual_setup')}>
+          <${ManualSetupForm} error=${manualError} setError=${setManualError} />
+        <//>
+      <//>`;
+  }
+
+  return html`
     <${Section} title=${t('netmatch.setup_title')}>
-      <p class="rf-ui-help">${t('netmatch.setup_help')}</p>
-      <${Field} id="nm-log" label=${t('netmatch.log_url')}><${TextInput} value=${url} onInput=${setUrl} /><//>
-      <${Field} id="nm-pins" label=${t('netmatch.pins')} help=${t('netmatch.pins_help')}>
-        <${TextArea} value=${pins} onInput=${setPins} rows=${6} />
-      <//>
-      <${ErrorLine} text=${error} />
-      <div class="rf-ui-actions">
-        <${ActionButton} label=${t('netmatch.save')} busyLabel=${t('netmatch.saving')} run=${save} errorTo=${setError} />
-      </div>
+      <${ManualSetupForm} error=${manualError} setError=${setManualError} />
     <//>`;
 }
 

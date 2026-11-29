@@ -71,7 +71,7 @@
   "local_model": "Ollama model",
   "local_one": "Ollama runs on this computer with {model}.",
   "ollama_none": "Ollama isn’t running. Open Ollama, then click Refresh.",
-  "ollama_empty": "Ollama is running with no models pulled yet (e.g. qwen2.5:7b).",
+  "ollama_empty": "Ollama is running with no models yet — pull one, for example qwen2.5:7b, then click Refresh.",
   "ollama_all": "All installed Ollama models are already added.",
   "look": "Refresh",
   "looking": "Checking Ollama…",

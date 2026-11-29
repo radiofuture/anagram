@@ -80,7 +80,7 @@ function Form({ draft, settings }) {
     <${ErrorLine} text=${error} />
     <div class="rf-ui-actions ag-actions">
       <${ActionButton} label=${t('draft.stamp')} busyLabel=${t('draft.stamp_busy')} run=${stamp} errorTo=${setError} />
-      <${ActionButton} kind="quiet" label=${t('draft.later')} busyLabel=${t('draft.later_busy')} run=${() => act('later')} errorTo=${setError} />
+      <${ActionButton} kind="secondary" label=${t('draft.later')} busyLabel=${t('draft.later_busy')} run=${() => act('later')} errorTo=${setError} />
       <${ActionButton} kind="quiet" label=${t('draft.dismiss')} busyLabel=${t('draft.dismiss_busy')} run=${() => act('dismiss')} errorTo=${setError} />
     </div>`;
 }

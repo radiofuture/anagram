@@ -498,3 +498,268 @@ def test_pack_controls_max_lines_deny_block_rules_and_trust_policy(world) -> Non
         "hide": [{"from": blocked_pid, "line": "o01"}],
         "people": [blocked_pid],
     }
+
+
+def test_set_draft_inline_edit_preserves_context_and_surviving_line_basis(world) -> None:
+    """Editing `{offers, wants}` via PUT /api/enclave/draft without `readings`
+    or `line_basis` preserves inferred readings, topics, facts, reading_basis,
+    and surviving line_basis entries while dropping removed/edited lines."""
+    ui = UI(world, "ravi")
+    offer_keep = "Cryo-EM single-particle grid screening"
+    offer_drop = "Old NMR pulse sequence calibration"
+    want_keep = "Native mass spectrometry of membrane complexes"
+    readings = [
+        {
+            "concepts": [101],
+            "confidence": "high",
+            "kind": "stuck_on",
+            "text": "Detergent micelle drift",
+        },
+        {
+            "concepts": [202],
+            "confidence": "med",
+            "kind": "tacit_skill",
+            "text": "Vitrification blotting",
+        },
+    ]
+    topics = [101, 202]
+    facts = [{"arg": None, "kind": "stage", "value": "ongoing"}]
+    line_basis = {
+        offer_keep: ["src1:keep.md"],
+        offer_drop: ["src1:drop.md"],
+        want_keep: ["src1:want.md"],
+    }
+    reading_basis = {
+        "stuck_on\x1fDetergent micelle drift": ["src1:keep.md"],
+    }
+    with ui.svc.session() as c:
+        c.enclave.set_draft(
+            {
+                "facts": facts,
+                "offers": [
+                    {"class": "method", "match_types": ["T1"], "scope": "both", "text": offer_keep},
+                    {"class": "method", "match_types": ["T1"], "scope": "both", "text": offer_drop},
+                ],
+                "readings": readings,
+                "topics": topics,
+                "wants": [
+                    {"class": "skill", "match_types": ["T2"], "scope": "both", "text": want_keep},
+                ],
+            },
+            line_basis=line_basis,
+            reading_basis=reading_basis,
+        )
+
+    # Inline UI edit sends only offers/wants: keep offer_keep, replace offer_drop, add a new want.
+    ui.json(
+        "PUT",
+        "/api/enclave/draft",
+        {
+            "offers": [
+                {"class": "method", "match_types": ["T1"], "scope": "both", "text": offer_keep},
+                {
+                    "class": "method",
+                    "match_types": ["T1"],
+                    "scope": "both",
+                    "text": "Edited NMR line with new wording",
+                },
+            ],
+            "wants": [
+                {"class": "skill", "match_types": ["T2"], "scope": "both", "text": want_keep},
+                {
+                    "class": "skill",
+                    "match_types": ["T1"],
+                    "scope": "both",
+                    "text": "Typed new need",
+                },
+            ],
+        },
+    )
+
+    with ui.svc.session() as c:
+        st = c.enclave._load()
+    assert st["draft_readings"] == readings
+    assert st["draft_topics"] == topics
+    assert st["draft_facts"] == facts
+    assert st["draft_reading_basis"] == reading_basis
+    assert st["draft_line_basis"] == {
+        offer_keep: ["src1:keep.md"],
+        want_keep: ["src1:want.md"],
+    }
+
+
+def test_pack_basis_provenance_resolution_cap_filtering_and_pruning(world, tmp_path) -> None:
+    """Local `pack_basis` records line provenance on upload (never on the wire
+    pack), exposes `basis_ids` on `cards()`, resolves safe `item:<int>` sources
+    in `GET /api/enclave` (capped to 2, skipping confidential/private/deleted),
+    and prunes old versions alongside `packs`."""
+    from datetime import UTC, datetime
+
+    from anagram.local.api import FolderConnector, TrustStore, set_bucket_override
+    from anagram.local.trust.policy import PRIVATE, make_policy
+    from anagram.network.matching.app.enclave_matching import KEEP_DAYS, _prune
+
+    a = UI(world, "sara")
+    b = UI(world, "tariq")
+    folder = tmp_path / "sara-lab"
+    folder.mkdir()
+    (folder / "protocol_a.md").write_text(
+        "# Cryo-EM grid protocol\n\nDetailed steps for vitrification.\n"
+    )
+    (folder / "protocol_b.md").write_text("# Grid screening notes\n\nScreening parameters.\n")
+    (folder / "protocol_c.md").write_text("# Extra protocol\n\nThird source should be capped.\n")
+    (folder / "secret_bucket.md").write_text("# Confidential memo\n\nDo not link.\n")
+    (folder / "private_tier.md").write_text("# Private tier memo\n\nDo not link.\n")
+
+    with a.svc.session(index=True) as (c, idx):
+        sid = idx.add_source(FolderConnector(folder), label="Sara Lab Notes")
+        idx.scan([sid], process=True)
+        ref_a = idx.item_ref(sid, "protocol_a.md")
+        ref_b = idx.item_ref(sid, "protocol_b.md")
+        ref_c = idx.item_ref(sid, "protocol_c.md")
+        secret_id = int(idx.item_ref(sid, "secret_bucket.md").split(":")[1])
+        set_bucket_override(idx, secret_id, "confidential")
+        policy_doc = make_policy(
+            owner=c.device.subject,
+            rev=1,
+            key=c.device.device_key(),
+            updated_at=datetime.fromtimestamp(world.now(), UTC),
+            items={sid: {"private_tier.md": PRIVATE}},
+        )
+        TrustStore(idx.store, c.device.subject, [c.device.device_key().public_bytes()]).save(
+            policy_doc
+        )
+
+    offer_text = "Cryo-EM grid preparation for fragile complexes"
+    want_text = "Native mass spectrometry of membrane complexes"
+    a.json("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": world.pins.to_json()})
+    with a.svc.session() as c:
+        c.enclave.set_draft(
+            lines(offer_text, want_text),
+            line_basis={
+                offer_text: [
+                    f"{sid}:secret_bucket.md",
+                    f"{sid}:private_tier.md",
+                    f"{sid}:missing.md",
+                    f"{sid}:protocol_a.md",
+                    f"{sid}:protocol_b.md",
+                    f"{sid}:protocol_c.md",
+                ],
+                want_text: [f"{sid}:secret_bucket.md", f"{sid}:missing.md"],
+            },
+        )
+    consent = a.json("GET", "/api/enclave/consent")
+    a.json("POST", "/api/enclave/approve", {"statement_hash": consent["statement_hash"]})
+    a.json("POST", "/api/enclave/on", {"on": True})
+    b.join_matching(world, lines(want_text, offer_text))
+
+    # Wire pack must NEVER carry local provenance.
+    with a.svc.session() as c:
+        subject = c.enclave.person_key().public_bytes().hex()
+    world.at(world.now() + HOUR)
+    pack = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack is not None
+    assert "pack_basis" not in pack and "line_basis" not in pack and "basis_ids" not in repr(pack)
+
+    # Advance to next day so matching produces a proposal for Sara.
+    day = world.now() // DAY + 1
+    world.at(day * DAY - HOUR)
+    world.at(day * DAY + 8 * HOUR)
+    a.json("POST", "/api/enclave/run")
+
+    # EnclaveMatching.cards() exposes raw basis_ids locally.
+    with a.svc.session() as c:
+        raw_st = c.enclave._load()
+        raw_cards = c.enclave.cards(raw_st)
+    raw_proposal = next(card for card in raw_cards if card["kind"] == "proposal")
+    assert any(ri.get("basis_ids") for ri in raw_proposal["reason_items"])
+
+    # GET /api/enclave resolves safe item:<int> links, caps to 2, skips confidential/private/missing.
+    st = a.json("GET", "/api/enclave")
+    proposal = next(card for card in st["cards"] if card["kind"] == "proposal")
+    by_text = {ri["text"]: ri for ri in proposal["reason_items"]}
+    assert all("basis_ids" not in ri for ri in proposal["reason_items"])
+    if offer_text in by_text:
+        srcs = by_text[offer_text]["sources"]
+        assert [s["ref"] for s in srcs] == [ref_a, ref_b]
+        assert ref_c not in [s["ref"] for s in srcs]
+        assert all(s["source_label"] == "Sara Lab Notes" for s in srcs)
+    if want_text in by_text:
+        assert by_text[want_text]["sources"] == []
+
+    # Deleting protocol_a.md on disk and re-scanning degrades cleanly (drops protocol_a, promotes protocol_c).
+    (folder / "protocol_a.md").unlink()
+    with a.svc.session(index=True) as (_c, idx):
+        idx.scan([sid], process=True)
+    st_after = a.json("GET", "/api/enclave")
+    proposal_after = next(card for card in st_after["cards"] if card["kind"] == "proposal")
+    by_text_after = {ri["text"]: ri for ri in proposal_after["reason_items"]}
+    if offer_text in by_text_after:
+        assert [s["ref"] for s in by_text_after[offer_text]["sources"]] == [ref_b, ref_c]
+
+    # _prune() drops expired pack_basis entries alongside packs.
+    old_ver = str((day - KEEP_DAYS - 2) * DAY * 1000)
+    fresh_ver = str(day * DAY * 1000)
+    prune_state = {
+        "items": [],
+        "receipts": {},
+        "packs": {old_ver: {}, fresh_ver: {}},
+        "pack_basis": {old_ver: {"o01": ["x:y"]}, fresh_ver: {"o01": ["x:z"]}},
+    }
+    _prune(prune_state, day)
+    assert list(prune_state["packs"]) == [fresh_ver]
+    assert list(prune_state["pack_basis"]) == [fresh_ver]
+
+
+def test_scope_summary_is_metadata_only_and_skips_missing_index(
+    world, tmp_path, monkeypatch
+) -> None:
+    """`GET /api/enclave` does not create `index.sqlite` when absent, computes
+    `scope_summary` from metadata only, and never calls `lens_items`."""
+    from datetime import UTC, datetime
+
+    import anagram.shell.ui.enclave as enclave_ui_mod
+    from anagram.local.api import FolderConnector, TrustStore
+    from anagram.local.trust.policy import PRIVATE, make_policy
+
+    ui = UI(world, "uma")
+    assert not (ui.svc.home / "index.sqlite").exists()
+    st0 = ui.json("GET", "/api/enclave")
+    assert st0["scope_summary"] == {"own_work_count": 0, "source_count": 0}
+    assert not (ui.svc.home / "index.sqlite").exists()
+
+    folder1 = tmp_path / "uma-lab"
+    (folder1 / "interviews").mkdir(parents=True)
+    (folder1 / "papers").mkdir(parents=True)
+    (folder1 / "note1.md").write_text("# Note 1\n\nOwn work item one.\n")
+    (folder1 / "note2.md").write_text("# Note 2\n\nOwn work item two.\n")
+    (folder1 / "private_note.md").write_text("# Private\n\nPrivate tier note.\n")
+    (folder1 / "interviews" / "patient.md").write_text("# Interview\n\nConfidential interview.\n")
+    (folder1 / "papers" / "2401.12345.md").write_text("# Reading\n\nPublished paper.\n")
+
+    folder2 = tmp_path / "uma-code"
+    folder2.mkdir()
+    (folder2 / "analysis.md").write_text("# Analysis\n\nOwn work item three.\n")
+
+    with ui.svc.session(index=True) as (c, idx):
+        sid1 = idx.add_source(FolderConnector(folder1), label="Lab")
+        sid2 = idx.add_source(FolderConnector(folder2), label="Code")
+        idx.scan([sid1, sid2], process=True)
+        policy_doc = make_policy(
+            owner=c.device.subject,
+            rev=1,
+            key=c.device.device_key(),
+            updated_at=datetime.fromtimestamp(world.now(), UTC),
+            items={sid1: {"private_note.md": PRIVATE}},
+        )
+        TrustStore(idx.store, c.device.subject, [c.device.device_key().public_bytes()]).save(
+            policy_doc
+        )
+
+    def fail_lens_items(*_args, **_kwargs):
+        raise AssertionError("lens_items must never be called from EnclaveUI.state()")
+
+    monkeypatch.setattr(enclave_ui_mod, "lens_items", fail_lens_items)
+
+    st1 = ui.json("GET", "/api/enclave")
+    assert st1["scope_summary"] == {"own_work_count": 3, "source_count": 2}

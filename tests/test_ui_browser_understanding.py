@@ -400,6 +400,7 @@ def test_assistant_access_is_added_and_stopped(browser, person):
         ready(page, "account")
         expect(page.get_by_role("heading", name=copy("assistant.title"))).to_be_visible()
         name = copy("assistant.default_name")
+        page.get_by_text(copy("assistant.connect_cta")).click()
         page.get_by_role("button", name=copy("assistant.add", name=name)).click()
         setup = page.get_by_label(copy("assistant.setup_label"))
         expect(setup).to_be_visible()  # the setup text of a new assistant is open
@@ -409,7 +410,7 @@ def test_assistant_access_is_added_and_stopped(browser, person):
         sheet = page.get_by_role("dialog")
         expect(sheet).to_contain_text(copy("assistant.stop_confirm_title", name=name))
         sheet.get_by_role("button", name=copy("assistant.stop_confirm_action")).click()
-        expect(page.get_by_role("button", name=copy("assistant.add", name=name))).to_be_visible()
+        expect(page.get_by_text(copy("assistant.connect_cta"))).to_be_visible()
         assert faults == []
     finally:
         ctx.close()

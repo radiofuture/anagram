@@ -532,6 +532,9 @@ def _prune(st: JsonObject, today: int) -> None:
     st["items"] = [i for i in st["items"] if i["day"] > since]
     st["receipts"] = {d: r for d, r in st["receipts"].items() if r["day"] > since}
     st["packs"] = {v: ln for v, ln in st["packs"].items() if int(v) // 1000 // DAY > since}
+    st["pack_basis"] = {
+        v: b for v, b in (st.get("pack_basis") or {}).items() if int(v) // 1000 // DAY > since
+    }
 
 
 def _sync_manager(st: JsonObject) -> ArchiveSyncManager:
@@ -623,7 +626,16 @@ class EnclaveMatching:
         st = self._keys.load("state") or {}
         st.setdefault("on", False)
         st.setdefault("enrolled", False)
-        for name in ("responses", "unconfirmed", "pending", "receipts", "packs", "sent", "bodies"):
+        for name in (
+            "responses",
+            "unconfirmed",
+            "pending",
+            "receipts",
+            "packs",
+            "pack_basis",
+            "sent",
+            "bodies",
+        ):
             st.setdefault(name, {})
         st.setdefault("items", [])
         st.setdefault("version", 0)
@@ -745,7 +757,12 @@ class EnclaveMatching:
         reading_basis: dict[str, list[str]] | None = None,
     ) -> JsonObject:
         """Keep the beacon draft (lens lines, edited or typed) and optional
-        pack context (`readings`, `topics`, `facts`). Not sent."""
+        pack context (`readings`, `topics`, `facts`). Not sent.
+
+        When `readings`, `topics`, `facts`, `line_basis`, or `reading_basis`
+        are omitted (such as an inline `{offers, wants}` edit from the UI),
+        existing inferred context and provenance for surviving lines are
+        preserved rather than wiped."""
         pack_lines(draft)  # the same checks as at approval
         st = self._load()
         kept: JsonObject = {"offers": draft.get("offers") or [], "wants": draft.get("wants") or []}
@@ -756,11 +773,37 @@ class EnclaveMatching:
         }
         st["excluded_lines"] = sorted(set(st.get("excluded_lines") or ()) - typed)
         st["draft"] = kept
-        st["draft_readings"] = normalize_pack_readings(draft.get("readings") or ())
-        st["draft_topics"] = normalize_pack_topics(draft.get("topics") or ())
-        st["draft_facts"] = normalize_pack_facts(draft.get("facts") or ())
-        st["draft_line_basis"] = dict(line_basis or {})
-        st["draft_reading_basis"] = dict(reading_basis or {})
+        if "readings" in draft:
+            st["draft_readings"] = normalize_pack_readings(draft.get("readings") or ())
+        if "topics" in draft:
+            st["draft_topics"] = normalize_pack_topics(draft.get("topics") or ())
+        if "facts" in draft:
+            st["draft_facts"] = normalize_pack_facts(draft.get("facts") or ())
+        if line_basis is not None:
+            st["draft_line_basis"] = dict(line_basis)
+        else:
+            existing_lb = st.get("draft_line_basis")
+            if isinstance(existing_lb, dict):
+                st["draft_line_basis"] = {
+                    " ".join(str(k).split()): [str(b) for b in v if isinstance(b, str)]
+                    for k, v in existing_lb.items()
+                    if " ".join(str(k).split()) in typed and isinstance(v, list)
+                }
+            else:
+                st["draft_line_basis"] = {}
+        if reading_basis is not None:
+            st["draft_reading_basis"] = dict(reading_basis)
+        elif "readings" in draft:
+            existing_rb = st.get("draft_reading_basis")
+            valid_rkeys = {f"{r['kind']}\x1f{r['text']}" for r in st["draft_readings"]}
+            if isinstance(existing_rb, dict):
+                st["draft_reading_basis"] = {
+                    k: [str(b) for b in v if isinstance(b, str)]
+                    for k, v in existing_rb.items()
+                    if k in valid_rkeys and isinstance(v, list)
+                }
+            else:
+                st["draft_reading_basis"] = {}
         self._save(st)
         return kept
 
@@ -1189,7 +1232,18 @@ class EnclaveMatching:
         )
         topics = normalize_pack_topics(approved.get("topics") or ())
         facts = normalize_pack_facts(approved.get("facts") or ())
+        approved_lb = approved.get("line_basis") or {}
+        pack_basis: dict[str, list[str]] = {}
+        if isinstance(approved_lb, dict):
+            for side in ("offers", "wants"):
+                for ln in approved["lines"].get(side) or ():
+                    lid = ln.get("id")
+                    text_key = " ".join(str(ln.get("text", "")).split())
+                    basis = approved_lb.get(text_key)
+                    if isinstance(lid, str) and isinstance(basis, list) and basis:
+                        pack_basis[lid] = [str(b) for b in basis if isinstance(b, str)]
         st["packs"][str(st["version"])] = approved["lines"]
+        st.setdefault("pack_basis", {})[str(st["version"])] = pack_basis
         local_cards = _local_archive_map(st)
         mgr = _sync_manager(st)
         if target_supports_pack_v2(target) and (local_cards or mgr.state.acked_seq > 0):
@@ -1318,17 +1372,45 @@ class EnclaveMatching:
             item = entry["item"]
             card: JsonObject = {"day": entry["day"], "kind": item["kind"]}
             if item["kind"] == "proposal":
-                lines = st["packs"].get(str(item["pack_version"])) or {}
-                text = {ln["id"]: ln["text"] for side in lines.values() for ln in side}
+                pack_ver = str(item["pack_version"])
+                lines = st["packs"].get(pack_ver) or {}
+                basis_by_id = (st.get("pack_basis") or {}).get(pack_ver) or {}
+                by_id: dict[str, tuple[str, str]] = {}
+                for side_name, side_label in (("offers", "offer"), ("wants", "want")):
+                    for ln in lines.get(side_name) or ():
+                        by_id[ln["id"]] = (side_label, ln["text"])
+                reasons: list[str] = []
+                reason_items: list[JsonObject] = []
+                for r in item["reasons"]:
+                    raw_basis = basis_by_id.get(r) if isinstance(basis_by_id, dict) else None
+                    basis_ids = (
+                        [str(b) for b in raw_basis if isinstance(b, str)]
+                        if isinstance(raw_basis, list)
+                        else []
+                    )
+                    if r in by_id:
+                        side_label, line_text = by_id[r]
+                        reasons.append(line_text)
+                        reason_items.append(
+                            {"basis_ids": basis_ids, "side": side_label, "text": line_text}
+                        )
+                    elif r in archive_text:
+                        card_text = archive_text[r]
+                        card_basis = archive_basis.get(r) or basis_ids
+                        reasons.append(card_text)
+                        reason_items.append(
+                            {"basis_ids": list(card_basis), "side": "other", "text": card_text}
+                        )
+                    else:
+                        reasons.append(r)
+                        reason_items.append({"basis_ids": basis_ids, "side": "other", "text": r})
                 pending = st["pending"].get(item["id"])
-                resolved_reasons = [
-                    text.get(r) or archive_text.get(r) or r for r in item["reasons"]
-                ]
                 basis = {r: archive_basis[r] for r in item["reasons"] if archive_basis.get(r)}
                 card.update(
                     expires=item["expires"],
                     id=item["id"],
-                    reasons=resolved_reasons,
+                    reasons=reasons,
+                    reason_items=reason_items,
                     type=item["type"],
                     choice=_choice(pending),
                     answer_by=item["checkpoints"][-1],
@@ -1364,6 +1446,9 @@ class EnclaveMatching:
             "mode": st.get("mode", "manual"),
             "on": st["on"],
             "open_requests": len(st["unconfirmed"]),
+            "readings": list(
+                (approved.get("readings") if approved else None) or st.get("draft_readings") or ()
+            ),
             "receipts": sorted(
                 st["receipts"].values(), key=lambda r: (r["status"], r["reason"] or "")
             ),

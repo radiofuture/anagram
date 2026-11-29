@@ -60,7 +60,7 @@ def _inv_norms(vectors: Int8Array) -> Float32Array:
     return out
 
 
-def _unit_query(vec: Sequence[int] | Int8Array) -> Float32Array | None:
+def _unit_query(vec: Sequence[int | float] | Int8Array) -> Float32Array | None:
     arr = np.asarray(vec, dtype=np.float32)
     if arr.ndim != 1 or arr.size == 0:
         return None
@@ -338,7 +338,7 @@ class VectorIndex:
 
     def query(
         self,
-        query_vec: Sequence[int] | Int8Array,
+        query_vec: Sequence[int | float] | Int8Array,
         *,
         top_k: int = 50,
         min_score: float = 0.0,
@@ -371,7 +371,7 @@ class VectorIndex:
     def score_subject(
         self,
         subject: str,
-        queries: Sequence[Sequence[int] | Int8Array],
+        queries: Sequence[Sequence[int | float] | Int8Array],
         *,
         kinds: Iterable[str] | None = None,
         same_node: bool | None = None,

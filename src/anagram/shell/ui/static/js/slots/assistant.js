@@ -307,13 +307,9 @@ function AssistantAccess() {
       }
       <${RowList} items=${rows} keyOf=${(r) => r.id} label=${t('assistant.title')}
         render=${(r) => html`<${Assistant} row=${r} spaces=${data.spaces} fresh=${r.id === added} />`} />
-      ${
-        rows.length
-          ? html`<${Disclosure} summary=${t('assistant.add_another')} kind="add">
-            <${Add} spaces=${data.spaces} onAdded=${setAdded} />
-          <//>`
-          : html`<${Add} spaces=${data.spaces} onAdded=${setAdded} />`
-      }
+      <${Disclosure} summary=${t(rows.length ? 'assistant.add_another' : 'assistant.connect_cta')} kind="add">
+        <${Add} spaces=${data.spaces} onAdded=${setAdded} />
+      <//>
     <//>`;
 }
 

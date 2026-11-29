@@ -92,3 +92,111 @@ def test_a_proposal_and_a_live_reveal(browser, enclave_demo):  # noqa: F811
     assert not scroll, f"horizontal page scroll at 390 px: {scroll}"
     ctx.close()
     assert not faults, faults
+
+
+def test_unified_netmatch_scope_memory_provenance_and_inline_forget(browser, enclave_demo):
+    """Plan B unified UX: scope strip, inline composer + Approve changes bar,
+    searchable background memory with real pack.v1 kinds, clickable local
+    provenance chips on proposals, inline Forget without DeclineArchive, and
+    zero horizontal overflow at 1280 px light and 390 px dark."""
+    d = enclave_demo
+    chen = d.people[0]
+
+    # Attach real local basis provenance to Chen's uploaded pack and add real
+    # pack.v1 readings so background memory and provenance chips render live.
+    with chen.service.session(index=True) as (c, idx):
+        own_items = idx.items(own_only=True)
+        assert own_items
+        basis_id = f"{own_items[0].source_id}:{own_items[0].key}"
+        expected_ref = idx.item_ref(own_items[0].source_id, own_items[0].key)
+        st = c.enclave._load()
+        for ver, packed in st["packs"].items():
+            st["pack_basis"][ver] = {
+                ln["id"]: [basis_id]
+                for side in ("offers", "wants")
+                for ln in (packed.get(side) or ())
+            }
+        st["draft_readings"] = [
+            {
+                "concepts": [],
+                "confidence": "high",
+                "kind": "stuck_on",
+                "text": "Cryo-EM ice thickness drift on fragile grids",
+            },
+            {
+                "concepts": [],
+                "confidence": "med",
+                "kind": "tacit_skill",
+                "text": "Automated vitrification blot calibration",
+            },
+        ]
+        if isinstance(st.get("approved"), dict):
+            st["approved"]["readings"] = list(st["draft_readings"])
+        c.enclave._save(st)
+
+    for viewport, scheme in (
+        ({"width": 1280, "height": 900}, "light"),
+        ({"width": 390, "height": 844}, "dark"),
+    ):
+        ctx = browser.new_context(viewport=viewport, color_scheme=scheme)
+        page = ctx.new_page()
+        faults = clean(page)
+        page.goto(chen.url)
+        page.goto(chen.url.split("/open/")[0] + "/#/network-matching")
+        ready(page, "netmatch")
+
+        # Scope strip + Manage sources link + unified panel heading.
+        expect(page.get_by_role("heading", name=copy("netmatch.panel_title"))).to_be_visible()
+        expect(page.get_by_role("link", name=copy("netmatch.manage_sources"))).to_have_attribute(
+            "href", "#/sources"
+        )
+
+        # Collapsed background memory opens and filters by kind chip and query text.
+        memory_toggle = page.locator("summary", has_text="Background memory:")
+        expect(memory_toggle).to_be_visible()
+        memory_toggle.click()
+        expect(page.get_by_text("Cryo-EM ice thickness drift on fragile grids")).to_be_visible()
+        expect(page.get_by_text("Automated vitrification blot calibration")).to_be_visible()
+        page.get_by_role("button", name=copy("netmatch.reading_tacit_skill"), exact=True).click()
+        expect(page.get_by_text("Automated vitrification blot calibration")).to_be_visible()
+        expect(page.get_by_text("Cryo-EM ice thickness drift on fragile grids")).to_be_hidden()
+        page.get_by_role("button", name=copy("netmatch.readings_all"), exact=True).click()
+        page.get_by_label(copy("netmatch.readings_filter_label")).fill("ice thickness")
+        expect(page.get_by_text("Cryo-EM ice thickness drift on fragile grids")).to_be_visible()
+        expect(page.get_by_text("Automated vitrification blot calibration")).to_be_hidden()
+
+        # Proposal card shows clickable local provenance chip and inline Forget button.
+        card = page.locator("article.ag-card", has_text=copy("netmatch.reasons")).first
+        expect(card).to_be_visible()
+        chip = card.locator("a.ag-nm-source-chip").first
+        expect(chip).to_be_visible()
+        href_attr = chip.get_attribute("href")
+        assert href_attr == f"#/item/{expected_ref.replace(':', '%3A')}"
+
+        # Layout check with memory open and provenance chips visible.
+        scroll = page_scroll(page)
+        assert not scroll, f"horizontal scroll at {viewport} ({scheme}): {scroll}"
+
+        if scheme == "light":
+            # Inline composer adds a line and surfaces the inline Approve changes bar.
+            page.get_by_label(copy("netmatch.add_input")).fill("Shared cryo-ET tilt series QC")
+            page.get_by_role("button", name=copy("netmatch.add"), exact=True).click()
+            expect(page.get_by_text(copy("netmatch.draft_not_approved"))).to_be_visible()
+            page.get_by_role("button", name=copy("netmatch.approve_new")).click()
+            expect(page.get_by_text(copy("netmatch.draft_not_approved"))).to_be_hidden()
+
+            # Answering "No" must NOT render a second DeclineArchive list of reasons.
+            reason_rows_before = card.locator(".ag-nm-reason-row").count()
+            card.get_by_role("button", name=copy("netmatch.no"), exact=True).click()
+            expect(card.locator(".ag-nm-reason-row")).to_have_count(reason_rows_before)
+
+            # Inline Forget marks the matched reason as Forgotten.
+            card.locator(".ag-nm-reason-row button.ag-nm-trash").first.click()
+            expect(card.get_by_text(copy("netmatch.reason_forgotten_tag")).first).to_be_visible()
+
+            # Clicking the provenance chip navigates directly to the local item screen.
+            chip.click()
+            ready(page, "item")
+
+        ctx.close()
+        assert not faults, faults

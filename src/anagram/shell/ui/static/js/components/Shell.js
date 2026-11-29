@@ -18,7 +18,8 @@ function Brand() {
     </a>`;
 }
 
-function NavItems({ items, className, onGo }) {
+function NavItems({ items, className, current, onGo }) {
+  void current;
   if (!items.length) return null;
   return html`
     <ul class=${className}>
@@ -31,17 +32,17 @@ function NavItems({ items, className, onGo }) {
     </ul>`;
 }
 
-function NavList({ group, onGo }) {
+function NavList({ group, current, onGo }) {
   const items = navItems(group);
   if (!items.length) return null;
   if (group === 'main') {
     const personal = items.filter((s) => s.nav.order < 30);
     const network = items.filter((s) => s.nav.order >= 30);
     return html`
-      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" onGo=${onGo} />
-      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" onGo=${onGo} />`;
+      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" current=${current} onGo=${onGo} />
+      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" current=${current} onGo=${onGo} />`;
   }
-  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} onGo=${onGo} />`;
+  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} current=${current} onGo=${onGo} />`;
 }
 
 // Below 760 px the rail is one row: the mark, the product name, and "Menu".
@@ -115,8 +116,8 @@ export function Shell() {
           <${Brand} />
           ${ov?.community && html`<p class="ag-community">${ov.community}</p>`}
           <nav class="ag-nav" aria-label=${t('common.nav_main')} ref=${navRef}>
-            ${open && html`<${NavList} group="main" />`}
-            ${open && html`<${NavList} group="foot" />`}
+            ${open && html`<${NavList} group="main" current=${at ? at.id : null} />`}
+            ${open && html`<${NavList} group="foot" current=${at ? at.id : null} />`}
             ${
               !open &&
               html`

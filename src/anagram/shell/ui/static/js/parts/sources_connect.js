@@ -119,9 +119,10 @@ const missingClient = (k) => !k.available && k.auth === 'oauth';
 const choosable = (k) => k.available || missingClient(k);
 
 export function KindGrid({ kinds, chosen, onChoose }) {
+  const ordered = [...kinds].sort((a, b) => Number(Boolean(b.available)) - Number(Boolean(a.available)));
   return html`
     <ul class="ag-kinds" aria-label=${t('sources.kinds')}>
-      ${kinds.map(
+      ${ordered.map(
         (k) => html`
         <li key=${k.kind}>
           <button type="button" class="ag-kind" aria-pressed=${chosen === k.kind ? 'true' : 'false'}

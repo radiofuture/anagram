@@ -17,14 +17,20 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
 
 from anagram.local.api import (
+    TRUST_DISCOVERABLE,
+    LocalIndex,
     ProfileLens,
     SqliteLensCache,
     TrustPolicy,
     TrustStore,
+    buckets_of,
+    humanize_title,
     lens_items,
+    tier_at_least,
 )
 from anagram.shell.ui.errors import UIError
 
@@ -33,6 +39,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+MAX_REASON_SOURCES = 2
 NO_LENS = (
     "Anagram can draft your lines only with a local model and the search index."
     " Set a local model in Account under Model, or type your lines."
@@ -72,23 +79,181 @@ def _local_draft_model(ui: UIService, c, idx):
     return model
 
 
+def _scope_and_index_data(
+    idx: LocalIndex, policy: TrustPolicy
+) -> tuple[dict[str, int], dict[tuple[str, str], tuple[Any, int]], dict[int, Any], dict[str, dict]]:
+    """Metadata-only scope summary and lookup tables for proposal provenance.
+
+    Never reads document bodies (`lens_items` is never called here).
+    """
+    sources_map = idx.sources()
+    own_items = idx.items(own_only=True)
+    versions: list[tuple[Any, int]] = []
+    for view in own_items:
+        ver = idx.current_version(view.source_id, view.key)
+        if ver is not None:
+            versions.append((view, int(ver["id"])))
+    vids = [vid for _, vid in versions]
+    bucket_map = buckets_of(idx, vids) if vids else {}
+    own_work_count = 0
+    active_sources: set[str] = set()
+    present_items: dict[tuple[str, str], tuple[Any, int]] = {}
+    for view, vid in versions:
+        present_items[(view.source_id, view.key)] = (view, vid)
+        ib = bucket_map.get(vid)
+        if ib is None or ib.bucket != "own_work":
+            continue
+        tier = policy.item_tier(view.source_id, view.key, third_party=False)
+        if not tier_at_least(tier, TRUST_DISCOVERABLE):
+            continue
+        own_work_count += 1
+        if view.source_id in sources_map:
+            active_sources.add(view.source_id)
+    scope_summary = {
+        "own_work_count": own_work_count,
+        "source_count": len(active_sources),
+    }
+    return scope_summary, present_items, bucket_map, sources_map
+
+
+def _resolve_sources(
+    idx: LocalIndex,
+    basis_ids: list[str],
+    *,
+    policy: TrustPolicy,
+    present_items: dict[tuple[str, str], tuple[Any, int]],
+    bucket_map: dict[int, Any],
+    sources_map: dict[str, dict],
+) -> list[dict[str, str]]:
+    """Resolve `sid:key` basis IDs to safe local `item:<int>` UI links.
+
+    Confidential, private-tier, third-party, or missing/deleted items are
+    skipped silently so deleted files degrade cleanly to `[]`.
+    """
+    resolved: list[dict[str, str]] = []
+    seen_refs: set[str] = set()
+    for basis_id in basis_ids:
+        if len(resolved) >= MAX_REASON_SOURCES:
+            break
+        if not isinstance(basis_id, str):
+            continue
+        sid, sep, key = basis_id.partition(":")
+        if not sep or not sid or not key or sid not in sources_map:
+            continue
+        hit = present_items.get((sid, key))
+        if hit is None:
+            continue
+        view, vid = hit
+        try:
+            ref = idx.item_ref(sid, key)
+        except KeyError:
+            continue
+        if ref in seen_refs:
+            continue
+        ib = bucket_map.get(vid) or buckets_of(idx, [vid]).get(vid)
+        if ib is not None and ib.bucket == "confidential":
+            continue
+        if idx.is_third_party(vid):
+            continue
+        tier = policy.item_tier(sid, key, third_party=False)
+        if not tier_at_least(tier, TRUST_DISCOVERABLE):
+            continue
+        doc = idx.document(vid)
+        doc_title = doc.title.strip() if doc is not None and isinstance(doc.title, str) else ""
+        fallback = PurePosixPath((view.name or key).replace("\\", "/")).name
+        title = doc_title or humanize_title(view.name or key) or fallback
+        src_label = str(sources_map[sid].get("label") or "")
+        resolved.append({"ref": ref, "title": title, "source_label": src_label})
+        seen_refs.add(ref)
+    return resolved
+
+
+def _enrich_cards(
+    cards: list[dict],
+    *,
+    idx: LocalIndex | None,
+    policy: TrustPolicy | None = None,
+    present_items: dict[tuple[str, str], tuple[Any, int]] | None = None,
+    bucket_map: dict[int, Any] | None = None,
+    sources_map: dict[str, dict] | None = None,
+) -> list[dict]:
+    out: list[dict] = []
+    for card in cards:
+        if card.get("kind") != "proposal":
+            out.append(card)
+            continue
+        enriched_items: list[dict] = []
+        for reason in card.get("reason_items") or ():
+            basis_ids = reason.get("basis_ids")
+            if (
+                idx is not None
+                and policy is not None
+                and present_items is not None
+                and bucket_map is not None
+                and sources_map is not None
+                and isinstance(basis_ids, list)
+                and basis_ids
+            ):
+                sources = _resolve_sources(
+                    idx,
+                    basis_ids,
+                    policy=policy,
+                    present_items=present_items,
+                    bucket_map=bucket_map,
+                    sources_map=sources_map,
+                )
+            else:
+                sources = []
+            enriched_items.append(
+                {
+                    **{k: v for k, v in reason.items() if k != "basis_ids"},
+                    "sources": sources,
+                }
+            )
+        out.append({**card, "reason_items": enriched_items})
+    return out
+
+
 class EnclaveUI:
     def __init__(self, ui: UIService) -> None:
         self.ui = ui
 
-    def _view(self, c, *, can_ambient: bool) -> dict:
+    def _view(self, c, *, idx: LocalIndex | None, can_ambient: bool) -> dict:
+        status = c.enclave.status()
+        if idx is not None:
+            policy = _trust_policy(c, idx)
+            scope_summary, present_items, bucket_map, sources_map = _scope_and_index_data(
+                idx, policy
+            )
+            cards = _enrich_cards(
+                status.get("cards") or [],
+                idx=idx,
+                policy=policy,
+                present_items=present_items,
+                bucket_map=bucket_map,
+                sources_map=sources_map,
+            )
+        else:
+            scope_summary = {"own_work_count": 0, "source_count": 0}
+            cards = _enrich_cards(status.get("cards") or [], idx=None)
         return {
-            **c.enclave.status(),
+            **status,
+            "cards": cards,
             "can_ambient": can_ambient,
+            "scope_summary": scope_summary,
             "simulated": _is_simulated(c.enclave),
         }
 
     def state(self) -> dict:
-        if self.ui.embedder is None:
+        has_index = self.ui.embedder is not None or (self.ui.home / "index.sqlite").exists()
+        if not has_index:
             with self.ui.session() as c:
-                return self._view(c, can_ambient=False)
+                return self._view(c, idx=None, can_ambient=False)
         with self.ui.session(index=True) as (c, idx):
-            return self._view(c, can_ambient=_local_draft_model(self.ui, c, idx) is not None)
+            can_ambient = (
+                self.ui.embedder is not None and _local_draft_model(self.ui, c, idx) is not None
+            )
+            return self._view(c, idx=idx, can_ambient=can_ambient)
 
     def setup(self, log_url: str, pins: dict) -> dict:
         with self.ui.session() as c:

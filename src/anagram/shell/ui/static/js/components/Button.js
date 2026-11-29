@@ -22,7 +22,7 @@ export function Button({ kind = 'primary', href, children, class: extra, ...rest
  *   An error of `run` goes to `errorTo` (an error line near the button). With
  *   no `errorTo`, the status region says it.
  */
-export function ActionButton({ label, busyLabel, run, kind = 'primary', errorTo, disabled, ...rest }) {
+export function ActionButton({ label, busyLabel, run, kind = 'primary', errorTo, disabled, class: extra, ...rest }) {
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   useEffect(
@@ -46,7 +46,7 @@ export function ActionButton({ label, busyLabel, run, kind = 'primary', errorTo,
   };
   const working = busy && Boolean(busyLabel);
   return html`
-    <button type="button" class=${cls(kind, 'ag-action')} aria-disabled=${busy || disabled ? 'true' : undefined}
+    <button type="button" class=${cls(kind, extra ? `ag-action ${extra}` : 'ag-action')} aria-disabled=${busy || disabled ? 'true' : undefined}
       onClick=${click} ...${rest}>
       <span class="ag-action-label" data-on=${String(!working)} aria-hidden=${working ? 'true' : undefined}>${label}</span>
       ${

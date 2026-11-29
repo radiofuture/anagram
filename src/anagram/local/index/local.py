@@ -43,13 +43,13 @@ from typing import TYPE_CHECKING
 from anagram.core.crypto import aead
 from anagram.core.crypto.hashing import TAG_EVIDENCE_ROOT
 from anagram.core.timefmt import format_time
-from anagram.local.index import jobs
+from anagram.local.index import jobs, versioning
 from anagram.local.index.convert import Block, Converter, Document, all_converters
 from anagram.local.index.enrich import ENRICHERS, Enricher, Fact, facts_to_chips
 from anagram.local.index.extract import Extracted
 from anagram.local.index.pipeline import JobRunner
 from anagram.local.index.scan import Scanner, ScanReport
-from anagram.local.index.store import IndexStore, dumps, loads
+from anagram.local.index.store import CACHE_MB, IndexStore, dumps, loads
 from anagram.local.index.store_port import RetrievalStore
 from anagram.local.index.streams import Streams
 from anagram.local.index.vec_store import SqliteVecStore
@@ -168,16 +168,20 @@ class LocalIndex:
         enrichers: Iterable[Enricher] | None = None,
         embedder: Embedder | None = None,
         sources: Iterable[type[Connector]] = (),
+        cache_mb: int = CACHE_MB,
+        check_same_thread: bool = True,
     ) -> None:
         """`sources`: source kinds of a higher layer, besides the registry
         (the composition root gives them; for example the lab space)."""
         self.kinds = SourceKinds(sources)
-        self.store = IndexStore(path, key)
+        self.store = IndexStore(path, key, cache_mb=cache_mb, check_same_thread=check_same_thread)
         # Vector and full-text search behind the retrieval store port.
         self.retrieval: RetrievalStore = SqliteVecStore(self.store)
         source_labels.migrate(self.store)  # no source label is a path
         self.vocab = vocab or default_vocabulary()
-        self.owner_emails = frozenset(e.lower() for e in owner_emails)
+        self._base_owner_emails = frozenset(e.lower() for e in owner_emails)
+        self._bound_account_emails: frozenset[str] = frozenset()
+        self.owner_emails = self._base_owner_emails
         self.secret = secret
         self.transport = transport
         self.http = http
@@ -193,6 +197,52 @@ class LocalIndex:
         self.scanner = Scanner(self)
         self.jobs = JobRunner(self)
         self.streams = Streams(self)
+        versioning.check_and_upgrade(self)
+
+    def bind_client(
+        self,
+        client: LocalClient,
+        *,
+        credentials: CredentialStore | None = None,
+        keep_secret: bool = False,
+    ) -> None:
+        """Bind a fresh `LocalClient` to an already-open `LocalIndex` so callers
+        can keep the SQLCipher page cache warm without holding stale `Vault`
+        or `CredentialStore` references from a closed client."""
+        if not keep_secret:
+
+            def secret(name: str) -> str:
+                value = client.keystore.get(name)
+                if value is None:
+                    raise KeyError(f"no {name} in the keystore")
+                return value.decode()
+
+            self.secret = secret
+        if credentials is None:
+            from anagram.local.sources.credentials import CredentialStore
+            from anagram.local.sources.oauth import client_resolver
+
+            credentials = CredentialStore(
+                client.keystore,
+                self.store,
+                self.http,
+                client_resolver(client.lab_context, client.home),
+                clock=self.clock,
+                publish=source_state.publisher(self.store, self.clock),
+            )
+        self.credentials = credentials
+        # Drop cached connectors so none retain a closed client's CredentialStore.
+        self.connectors.clear()
+        # The address of each connected Google account is the member's own:
+        # a received message from another sender is third-party text, and a
+        # Drive file of another owner is marked.
+        # Preserve any addresses set directly on `owner_emails` (e.g. by tests
+        # or callers) while refreshing connected-account addresses dynamically.
+        extra_explicit = self.owner_emails - self._bound_account_emails
+        self._base_owner_emails = self._base_owner_emails | extra_explicit
+        mine = frozenset(a.label.lower() for a in credentials.accounts() if "@" in a.label)
+        self._bound_account_emails = mine
+        self.owner_emails = self._base_owner_emails | mine
 
     @classmethod
     def for_client(cls, client: LocalClient, **kwargs) -> LocalIndex:
@@ -201,14 +251,7 @@ class LocalIndex:
         layers come from the composition root (`client.index_sources`)."""
         key = client.keystore.get_or_create(INDEX_KEY, aead.new_key)
         kwargs.setdefault("sources", client.index_sources)
-
-        def secret(name: str) -> str:
-            value = client.keystore.get(name)
-            if value is None:
-                raise KeyError(f"no {name} in the keystore")
-            return value.decode()
-
-        kwargs.setdefault("secret", secret)
+        has_secret = "secret" in kwargs
         explicit_http = kwargs.get("http")
         if "http" not in kwargs:
             from anagram.local.sources import http as http_mod
@@ -220,26 +263,7 @@ class LocalIndex:
             kwargs["transport"] = http_mod.as_v1(explicit_http)
         given = kwargs.pop("credentials", None)
         idx = cls(Path(client.home) / INDEX_DB, key, **kwargs)
-        if given is None:
-            # Accounts of connected sources: tokens in the client
-            # keystore, the OAuth client from the lab, the build, or the home.
-            from anagram.local.sources.credentials import CredentialStore
-            from anagram.local.sources.oauth import client_resolver
-
-            given = CredentialStore(
-                client.keystore,
-                idx.store,
-                idx.http,
-                client_resolver(client.lab_context, client.home),
-                clock=idx.clock,
-                publish=source_state.publisher(idx.store, idx.clock),
-            )
-        idx.credentials = given
-        # The address of each connected Google account is the member's own:
-        # a received message from another sender is third-party text, and a
-        # Drive file of another owner is marked.
-        mine = {a.label.lower() for a in given.accounts() if "@" in a.label}
-        idx.owner_emails = idx.owner_emails | mine
+        idx.bind_client(client, credentials=given, keep_secret=has_secret)
         return idx
 
     def close(self) -> None:
@@ -332,11 +356,13 @@ class LocalIndex:
         prefer: list[str] | None = None,
         allow_external: list[str] | None = None,
         assistant: bool | None = None,
+        bucket_preset: str | None = None,
     ) -> dict:
         """The user's choices for one source: `prefer` (converter names, in
         order), `allow_external` (the external converters and enrichers that
-        the user opted in to for this source), and `assistant` (an
-        assistant can read the source). A value of None keeps the stored value."""
+        the user opted in to for this source), `assistant` (an assistant can
+        read the source), and `bucket_preset` (`auto`, `own_work`, `reading`,
+        or `confidential`). A value of None keeps the stored value."""
         prefs = self.source(sid)["prefs"]
         if prefer is not None:
             prefs["prefer"] = list(prefer)
@@ -344,6 +370,10 @@ class LocalIndex:
             prefs["allow_external"] = sorted(set(allow_external))
         if assistant is not None:
             prefs["assistant"] = bool(assistant)
+        if bucket_preset is not None:
+            from anagram.local.understanding import buckets
+
+            prefs["bucket_preset"] = buckets.check_bucket_preset(bucket_preset)
         self.store.x("UPDATE source SET prefs = ? WHERE id = ?", (dumps(prefs), sid))
         return prefs
 
@@ -517,17 +547,26 @@ class LocalIndex:
         )
         return row is not None
 
+    def is_confidential(self, vid: int) -> bool:
+        """True if version `vid` belongs to the `confidential` bucket (never
+        sent to external converters, external models, MCP assistants, matching,
+        or priority proofs)."""
+        from anagram.local.understanding import buckets
+
+        return buckets.bucket_of(self, vid).bucket == "confidential"
+
     def items(
         self, sid: str | None = None, present_only: bool = True, *, own_only: bool = False
     ) -> list[ItemView]:
         """The indexed items. With `own_only`, only the member's own work: no
         item of a source whose items are the work of other people (`own =
-        False`), and no item whose text another person wrote (a received
-        mail, its attachments, a file of another owner)."""
+        False`), no item whose text another person wrote (a received mail, its
+        attachments, a file of another owner), and no `confidential` item."""
         own = set(self.own_sources()) if own_only else None
         others = self.third_party_ids() if own_only else set()
         sql = (
-            "SELECT i.*, (SELECT root FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
+            "SELECT i.*, (SELECT id FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
+            " AS vid, (SELECT root FROM version WHERE item_id = i.id ORDER BY n DESC LIMIT 1)"
             " AS root, (SELECT count(*) FROM version WHERE item_id = i.id) AS versions"
             " FROM item i WHERE 1 = 1"
         )
@@ -537,12 +576,23 @@ class LocalIndex:
             args.append(sid)
         if present_only:
             sql += " AND i.present = 1"
+        rows = self.store.q(sql + " ORDER BY i.source_id, i.key", args)
+        bucket_map = {}
+        if own_only and rows:
+            from anagram.local.understanding import buckets
+
+            vids = [r["vid"] for r in rows if r["vid"] is not None]
+            bucket_map = buckets.buckets_of(self, vids)
         out = []
-        for v in self.store.q(sql + " ORDER BY i.source_id, i.key", args):
+        for v in rows:
             if own is not None and v["source_id"] not in own:
                 continue
             if v["id"] in others:
                 continue
+            if own_only and v["vid"] is not None:
+                ib = bucket_map.get(v["vid"])
+                if ib is not None and ib.bucket == "confidential":
+                    continue
             out.append(
                 ItemView(
                     source_id=v["source_id"],
@@ -684,6 +734,22 @@ class LocalIndex:
         if row is None:
             return None
         return {**loads(row[0]), "updated_at": row[1]}
+
+    def reindex(
+        self,
+        stage: str = "all",
+        source_id: str | None = None,
+        *,
+        media_types: Iterable[str] | None = None,
+    ) -> dict:
+        """Manually re-queue local pipeline jobs (`all`, `convert`, `enrich`, or
+        `understand`), without altering evidence openings, checkpoints, or user
+        overrides."""
+        return versioning.reindex(self, stage=stage, source_id=source_id, media_types=media_types)
+
+    def reindex_status(self) -> dict:
+        """Current app version, stage epochs, pending counts, and last reindex."""
+        return versioning.status(self)
 
 
 __all__ = [

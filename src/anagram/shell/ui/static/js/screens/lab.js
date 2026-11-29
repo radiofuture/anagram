@@ -11,6 +11,7 @@ import { html, useLayoutEffect, useRef, useState } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { announce } from '../core/a11y.js';
 import { cleanText, fmtDate } from '../core/format.js';
+import { useSlideMark } from '../core/motion.js';
 import { absent, invalidate, mutate, optional, useDraft, useResource } from '../core/resource.js';
 import { href, navigate } from '../core/router.js';
 import { provided } from '../core/slots.js';
@@ -605,8 +606,11 @@ function SettingsView({ lab }) {
 // ------------------------------------------------------------ screen
 
 function Tabs({ lab, current }) {
+  const navRef = useRef(null);
+  const markRef = useRef(null);
+  useSlideMark(navRef, markRef, [lab.id, current], { axis: 'tabs' });
   return html`
-    <nav class="ag-tabs" aria-label=${t('lab.views')}>
+    <nav class="ag-tabs" aria-label=${t('lab.views')} ref=${navRef}>
       <ul>
         ${TABS.map(
           (tab) => html`
@@ -616,6 +620,7 @@ function Tabs({ lab, current }) {
           </li>`,
         )}
       </ul>
+      <span class="ag-tabs-mark" aria-hidden="true" ref=${markRef}></span>
     </nav>`;
 }
 

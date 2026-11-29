@@ -222,7 +222,7 @@ def test_fast_subset_order_and_window():
         LensItem("mail-new", "sent", "2026-11-01", "x"),
     ]
     got = [i.id for i in fast_subset(items, "2026-11-20")]
-    assert got == ["paper", "mail-new", "mail-old", "doc"]
+    assert got == ["mail-new", "mail-old", "doc", "paper"]
     assert len(fast_subset(items, "2026-11-20", limit=2)) == 2
 
 
@@ -374,5 +374,57 @@ def test_lens_items_parses_rfc2822_email_date(tmp_path):
         idx.scan()
         got = from_index(idx)
         assert len(got) == 1 and got[0].date == "2026-11-02"
+    finally:
+        idx.close()
+
+
+def test_profile_from_index_filters_to_own_work_and_max_lines_is_10(tmp_path):
+    import json
+
+    from indexkit import KEY
+
+    from anagram.local.index.local import LocalIndex
+    from anagram.local.sources import (
+        FakeOrcid,
+        FolderConnector,
+        OrcidWorksConnector,
+        ZoteroFileConnector,
+    )
+    from anagram.local.understanding.profile.items import from_index
+    from anagram.local.understanding.profile.lens import OUTPUT_SCHEMA
+    from anagram.local.understanding.profile.schema import MAX_LINES
+
+    assert MAX_LINES == 10
+    assert OUTPUT_SCHEMA["properties"]["offers"]["maxItems"] == 10
+    assert OUTPUT_SCHEMA["properties"]["wants"]["maxItems"] == 10
+
+    root = tmp_path / "lab"
+    for rel, text in {
+        "notes/mine.md": "# My work\n\nWe can share our cryo-EM maps.\n",
+        "papers/smith.md": "# Reading\n\nWe can share something from Smith's paper.\n",
+        "interviews/p1.md": "# Interview\n\nPrivate transcript.\n",
+        "deep-research-report.md": "# Deep Research\n\nWeb scraped summary.\n",
+        "temp.tmp": "temporary clutter file",
+    }.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    zpath = tmp_path / "zotero-export.json"
+    zpath.write_text(json.dumps([{"id": "z1", "title": "Zotero paper", "type": "article"}]))
+    fake_orcid = FakeOrcid()
+    fake_orcid.add_work("fake-0000-0001-0000-0001", 7, "My ORCID paper", 2025, "10.5555/o.7", "J")
+
+    idx = LocalIndex(tmp_path / "i.sqlite", KEY, transport=fake_orcid)
+    try:
+        f_sid = idx.add_source(FolderConnector(root))
+        idx.add_source(ZoteroFileConnector(zpath))
+        o_sid = idx.add_source(
+            OrcidWorksConnector("fake-0000-0001-0000-0001", transport=fake_orcid)
+        )
+        idx.scan()
+        got = from_index(idx)
+        ids = {i.id for i in got}
+        assert ids == {f"{f_sid}:notes/mine.md", f"{o_sid}:7"}
     finally:
         idx.close()

@@ -28,6 +28,16 @@
   margin-top: 4px;
 }
 
+.ag-nm-pledge > :first-child {
+  margin-top: 0;
+}
+.ag-nm-pledge > :last-child {
+  margin-bottom: 0;
+}
+.ag-nm-pledge .rf-ui-actions {
+  margin-top: 20px;
+}
+
 /* The card that the other person gets: one line, with a quiet change. */
 .ag-nm-card {
   margin: 16px 0 8px;

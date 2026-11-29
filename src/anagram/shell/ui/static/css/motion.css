@@ -7,6 +7,32 @@
    of a new row is the one exception (core/motion.js). Nothing loops. With
    reduced motion the brand timings are 0 ms and each change is immediate. */
 
+/* Boot choreography: finite one-shot stroke draw of the four Radiofuture
+   frames (~300 ms total, zero loops), followed by the wordmark rising 8 px. */
+@keyframes ag-boot-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.ag-boot-frame {
+  animation: ag-boot-draw var(--rf-ui-change-time) var(--rf-ui-ease) 1 both;
+}
+.ag-boot-frame:nth-child(2) {
+  animation-delay: 45ms;
+}
+.ag-boot-frame:nth-child(3) {
+  animation-delay: 90ms;
+}
+.ag-boot-frame:nth-child(4) {
+  animation-delay: 135ms;
+}
+.ag-boot-wordmark {
+  animation: ag-m-enter var(--rf-ui-change-time) var(--rf-ui-ease) 140ms 1 both;
+}
+
 /* T1. Screen change: the rail stays still. The old work area goes at once.
    The new work area enters. Each child of the work area enters, so that a
    title that moves from its row (T3) can stay out of the entrance. */
@@ -55,7 +81,8 @@
     clip-path: inset(0 calc(-1 * var(--rf-layer-offset)) calc(-1 * var(--rf-layer-offset)) 0);
   }
 }
-.ag-proof.ag-m-proof {
+.ag-proof.ag-m-proof,
+.ag-nm-met.ag-m-proof {
   animation:
     ag-m-setdown-panel var(--rf-ui-change-time) var(--rf-ui-ease) 1 backwards,
     ag-m-setdown-edge var(--rf-ui-change-time) var(--rf-ui-ease) var(--rf-ui-change-time) 1 backwards;
@@ -71,8 +98,9 @@
    for, in place (components/Progress.js); work that is done becomes the
    settled fact with S1 (below). No tick, no colour flash. */
 
-/* T2. Rail selection: the lime edge moves from the old item to the new item. */
-.ag-nav-mark[data-move="true"] {
+/* T2. Rail and tab selection: the lime edge moves from the old item to the new item. */
+.ag-nav-mark[data-move="true"],
+.ag-tabs-mark[data-move="true"] {
   transition: transform var(--rf-ui-change-time) var(--rf-ui-ease);
 }
 
@@ -105,12 +133,16 @@
    timer: it goes when the person moves focus or the pointer onto the row. */
 
 @media (prefers-reduced-motion: reduce) {
+  .ag-boot-frame,
+  .ag-boot-wordmark,
   .ag-m-enter > *,
   .ag-m-swap,
-  .ag-proof.ag-m-proof {
+  .ag-proof.ag-m-proof,
+  .ag-nm-met.ag-m-proof {
     animation: none;
   }
   .ag-nav-mark[data-move="true"],
+  .ag-tabs-mark[data-move="true"],
   .ag-progress-bar,
   .ag-disclosure-sign::after {
     transition: none;

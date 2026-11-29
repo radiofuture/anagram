@@ -220,3 +220,82 @@ def test_tables_need_no_schema_change(tmp_path):
     names = {r[0] for r in index.store.q("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert set(understand_schema.TABLES) <= names
     assert SCHEMA_VERSION == 2 and index.store.get_meta("schema") == 2
+
+
+def test_pptx_ipynb_qmd_rmd_do_and_expanded_null_outcome_cues(tmp_path):
+    import json
+
+    from anagram.local.index.media import media_type_for
+    from anagram.local.understanding import kind_rules, understand
+
+    assert media_type_for("report.qmd") == "text/markdown"
+    assert media_type_for("analysis.rmd") == "text/markdown"
+
+    # PPTX slides stay kind="draft" with confidence 0.75 (< SURE=0.9) so understand runs.
+    slide_guess = classify(
+        Document(
+            markdown="<!-- Slide number: 1 -->\n# Results\n\n" + "Detailed slide commentary. " * 15,
+            kind="slides",
+        ),
+        ItemInfo(name="talk.pptx", ref="talk.pptx"),
+    )
+    assert slide_guess.kind == "draft" and slide_guess.confidence == 0.75
+
+    # .ipynb and .do no longer short-circuit to code 0.95, while .py still does.
+    nb_content = json.dumps(
+        {
+            "cells": [
+                {
+                    "cell_type": "markdown",
+                    "source": [
+                        "# Analysis\n",
+                        "We found a failure mode when scaling to 64 GPUs. " * 6,
+                    ],
+                },
+                {"cell_type": "code", "source": ["x = 1\n"], "outputs": []},
+            ],
+            "metadata": {"kernelspec": {"language": "python"}},
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+    )
+    root = tmp_path / "lab"
+    root.mkdir()
+    (root / "explore.ipynb").write_text(nb_content)
+    (root / "report.qmd").write_text("# Quarto report\n\n" + "Empirical commentary here. " * 12)
+    (root / "study.rmd").write_text("# RMarkdown study\n\n" + "Methodological prose here. " * 12)
+    (root / "analysis.do").write_text("* Stata analysis\n" + "Detailed regression notes. " * 12)
+    (root / "script.py").write_text("# python script\n" + "x = 1\n" * 60)
+
+    idx = LocalIndex(tmp_path / "i.sqlite", bytes(32))
+    try:
+        sid = idx.add_source(FolderConnector(root))
+        idx.scan()
+        py_vid = idx.current_version(sid, "script.py")["id"]
+        assert kind_of(idx, py_vid).kind == "code" and kind_of(idx, py_vid).confidence == 0.95
+        queued_keys = {
+            r[0]
+            for r in idx.store.q(
+                "SELECT i.key FROM job j JOIN version v ON v.id = j.version_id"
+                " JOIN item i ON i.id = v.item_id WHERE j.stage = ?",
+                (understand.UNDERSTAND,),
+            )
+        }
+        assert {"explore.ipynb", "report.qmd", "study.rmd", "analysis.do"} <= queued_keys
+        assert "script.py" not in queued_keys
+    finally:
+        idx.close()
+
+    # Expanded NULL_OUTCOME cues across disciplines.
+    for phrase in (
+        "We constructed a counterexample to Conjecture 3.",
+        "There is a cohomological obstruction to lifting.",
+        "The optimizer did not converge after 10k steps.",
+        "The approximation breaks down at high density.",
+        "We document a failure mode under distribution shift.",
+        "Training hit OOM on 80GB GPUs.",
+        "The regression estimate is confounded by cohort age.",
+        "The survey sample was underpowered for subgroup checks.",
+        "We found no archival evidence for the treaty claim.",
+    ):
+        assert kind_rules.null_outcome(phrase) is True, phrase

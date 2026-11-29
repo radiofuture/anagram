@@ -42,7 +42,7 @@ from Python entry points:
 | Stage | Entry point group | Built-ins | Contract |
 | --- | --- | --- | --- |
 | Source | `anagram.sources` | `folder`, `obsidian`, `git`, `zotero_file`, `zotero_web`, `orcid_works`, `github`, `gdrive`, `gmail`, `notion` | `connectors.base.Source` (v1), `connectors.sync.SyncSource` (v2) |
-| Converter | `anagram.converters` | `markitdown`, `basic`, `obsidian`, `datalab` (stub) | `convert.base.Converter` |
+| Converter | `anagram.converters` | `indra` (optional `indra-ocr`), `markitdown`, `basic`, `obsidian`, `datalab` (stub) | `convert.base.Converter` |
 | Enricher | `anagram.enrichers` | `chips`, `obsidian` | `enrich.Enricher` |
 
 - The entry point name is the registry name. For a source, the name is its
@@ -314,8 +314,9 @@ fields of its type:
 
 | Converter | Reads | Cost | Notes |
 | --- | --- | --- | --- |
-| `markitdown` | PDF, docx, pptx, xlsx, HTML, EPUB | heavy | Microsoft markitdown (MIT). The default for these types. Plug-ins off. It gets bytes only, never a URL. Slides become `<!-- Slide number: N -->` blocks. |
-| `basic` | text, Markdown, code, CSV, TSV, pptx, docx, eml, PNG, JPEG, simple PDF, JSON, CSL-JSON, index records | cheap | today's standard-library extractors (section 5.4) |
+| `indra` | PDF, `.pptx`, PNG, JPEG, WebP, TIFF | heavy | Optional local ONNX OCR (`indra-ocr`, `external = False`). Decodes images, renders PDF pages, and unpacks `.pptx` archives in memory (bounded ZIP decompression, `.rels` path-traversal checks, logo deduplication, lazy OCR on embedded slide images, `page`/`slide`/`bbox` spans). Tried ahead of `markitdown` when installed; falls back cleanly when absent or offline without cached weights. |
+| `markitdown` | PDF, docx, pptx, xlsx, HTML, EPUB | heavy | Microsoft markitdown (MIT). The default for these types when `indra-ocr` is not installed. Plug-ins off. It gets bytes only, never a URL. Slides become `<!-- Slide number: N -->` blocks. |
+| `basic` | text, Markdown, `.qmd`, `.rmd`, `.ipynb`, `.tex`, code, CSV, TSV, pptx, docx, eml, PNG, JPEG, simple PDF, JSON, CSL-JSON, index records | cheap | today's standard-library extractors (section 5.4) |
 | `datalab` | PDF, Office, images | remote | **stub only**. `available()` is false. External, paid, recipient "Datalab (datalab.to)". Not built until Datalab confirms in writing that it keeps no input. Never in tests. |
 
 ### 5.4 Router
@@ -398,6 +399,39 @@ chips, claims, or a drafter. A draft with such evidence has
 `approve_finding` gives these flags to `Client.findings.commit_finding(third_party=...)`,
 so a grant or a publish of the finding needs an explicit acknowledgement
 (`ThirdPartyWarning`).
+
+### 5.6 Buckets and provenance (`local/understanding/buckets.py`)
+
+Every indexed version belongs to exactly one of four buckets (`own_work`,
+`reading`, `confidential`, `clutter`), alongside an `origin` (`self`,
+`agent_directed`, `coauthored`, `literature`, `agent_external`, `received`,
+`confidential_notes`, `utility`) and an `artifact_class` (`atomic_finding`,
+`working_asset`, `synthesis_draft`, `published_record`, `plan_or_thesis`).
+Classification runs synchronously right after scan (before conversion) and
+refines once `document` and `kind` rows exist:
+
+- `own_work`: the person's own work, coauthored work, or agent-directed work
+  (including Git commits with AI `Co-Authored-By:` trailers). Only `own_work`
+  non-third-party versions enter priority stream checkpoints (`Streams.pending`)
+  and matching line/reading drafts.
+- `reading`: Zotero libraries, bibliographies, reading/papers folders, PDFs
+  with arXiv/DOI headers, and cloned third-party Git repositories (when
+  `owner_emails` is non-empty and zero commits match). Excluded from priority
+  checkpoints and offers; contributes light topic context only.
+- `confidential`: third-party received items, web-scraped AI research dumps
+  (`agent_external`, routed to `context_chunk`), sensitive folders/filenames
+  (`interviews`, `irb`, `hipaa`, `nda`, `peer-review`, `1on1`, `private-notes`,
+  etc.), or user-marked confidential items. Hard wall: `LocalIndex.is_confidential`
+  blocks external converters/enrichers, external models, MCP tools, matching,
+  and priority proofs.
+- `clutter`: OS/editor noise files and administrative logistics.
+
+Per-source presets (`source.prefs.bucket_preset`: `auto`, `own_work`, `reading`,
+`confidential`) override connector/path defaults for that source without
+overriding third-party or `agent_external` quarantine. Per-item user choices
+are stored in `bucket_override` (`item_id -> bucket, at`), survive new versions
+and re-indexing, and sync the signed local `TrustPolicy` when moving to or from
+`confidential`.
 
 ## 6. Enrichers and facts
 
@@ -552,25 +586,36 @@ as an extension):
   HMAC-SHA512. A wrong key or a changed page fails (`IndexStoreError`).
 - The file has no plaintext header, table name, path, name, title, chip, or
   text. The FTS5 and vector tables are pages in the same encrypted file.
-- The rollback journal is encrypted too. The store does not use WAL. A closed
-  store is one file, so a backup can copy it as opaque bytes.
+- The store uses **SQLCipher WAL mode** (`PRAGMA journal_mode = WAL`), so
+  concurrent reads do not block behind background indexing writes; WAL frames
+  are encrypted with the same key. Encrypted backups snapshot the database
+  atomically via `sqlcipher3`'s online `.backup()` API rather than copying raw
+  file bytes.
 - SQLCipher does not encrypt SQLite temp files (sorts, temp tables, VACUUM).
   The store sets `PRAGMA temp_store = MEMORY`, so none is written. A test
   (`tests/test_index_plaintext_scan.py`) scans the store folder, the OS temp
   folders, and the files open during a load for canary words and vector
   bytes.
-- Page cache: `PRAGMA cache_size` = 512 MB (`store.CACHE_MB`). SQLCipher
-  keeps decrypted pages only in this cache; with the 8 MB default each
-  vector search decrypts all vector pages again (10k chunks: 54 ms against
-  6 ms). Only pages that are read use RAM: about 160 to 250 MB for a box of
-  100k chunks, at most 512 MB for each open connection.
+- Page cache: `PRAGMA cache_size` defaults to `store.CACHE_MB` (512 MB) and is
+  sized by role (`256 MiB` for the persistent warm `UIService` connection,
+  `16 MiB` for background helper/task sessions, `8 MiB` for the read-only
+  `SourceEventBridge`). SQLCipher keeps decrypted pages only in this cache;
+  reusing the warm connection avoids re-decrypting vector pages on every search.
+- Fast open: `IndexStore` checks `PRAGMA user_version` and existing core tables
+  with read-only queries on open, taking zero DDL or `BEGIN IMMEDIATE` write
+  locks for already-initialized stores.
+- Versioned upgrades (`local/index/versioning.py`): `meta` stores `app_version`
+  and three stage epochs (`convert_epoch`, `enrich_epoch`, `understand_epoch`).
+  On open, a non-empty store with stale epochs atomically queues only the
+  affected stage(s) (never altering evidence openings/salts, checkpoints,
+  `finding_ref`, `bucket_override`, or `kind_override`).
 - The index key is `index-key` in the client keystore.
 
 Tables (schema version 2):
 
 | Table | Holds |
 | --- | --- |
-| `meta` | schema version, embedder ident, migration note |
+| `meta` | schema version, embedder ident, `app_version`, stage epochs (`convert_epoch`, `enrich_epoch`, `understand_epoch`), migration note |
 | `source` | ID (= stream ID), kind, label, config, stream state (`seq`, `prev`, `start`, `last_checkpoint_at`), `prefs` (converter preference and opt-ins), last scan, last change, last error |
 | `item` | one row for each source key: kind, name, media type, ref, path, mtime, time, current digest, present |
 | `version` | one row for each content version: digest, media type, evidence root, opening (salts), `checkpoint_seq` (NULL = pending), record bytes, source hints |
@@ -725,8 +770,8 @@ The model of the task `draft` comes from the model profiles
   background helper (section 7.2).
 - `python -m anagram.shell.cli.index` (`add-folder`, `add-git`, `add-zotero`,
   `add-orcid`, `sources`, `scan`, `checkpoint`,
-  `draft-findings`, `search`, `skipped`). It uses the same data directory as
-  `anagram`.
+  `draft-findings`, `search`, `skipped`, `rebuild [--stage all|convert|enrich|understand] [--source ID] [--run]`).
+  It uses the same data directory as `anagram`.
 
 ## 16. Real or fake
 
@@ -737,15 +782,18 @@ The model of the task `draft` comes from the model profiles
 | Zotero Web API, ORCID public API | Real code; tested only with fakes |
 | Source, converter, enricher registries with entry points | Real |
 | Media type from magic bytes | Real |
+| `indra` converter (PDF, images, `.pptx` local ONNX OCR) | Real (optional `indra-ocr` package) |
 | `markitdown` converter | Real (local) |
-| `basic` converter | Real, standard library |
+| `basic` converter | Real, standard library (`.ipynb`, `.tex`, `.qmd`, `.rmd`, Office, etc.) |
 | `datalab` converter | Stub only (never available) |
 | `chips` enricher (keyword fallback) | Real, deterministic |
-| SQLCipher store, FTS5, sqlite-vec | Real |
+| 4-bucket classification, folder presets, sticky overrides | Real |
+| Versioned stage-epoch auto-reindex and `rebuild` CLI | Real |
+| SQLCipher WAL store, FTS5, sqlite-vec | Real |
 | Migration from the version 1 store | Removed; no released store was version 1 |
 | Job queue with backoff | Real |
 | `FastEmbedder` (fastembed) | Real code; tests use `FakeEmbedder` |
-| Background helper (`anagram indexer`) | Real; no login item install yet |
+| Background helper (`anagram indexer` & `anagram app install`) | Real |
 | OpenAlex Topics snapshot | Real (full list, fetched 2026-10-15) |
 | Needs and offers list, topic aliases | Hand-made, version 1 |
 | Stream checkpoints | Real, through the client and the node log |

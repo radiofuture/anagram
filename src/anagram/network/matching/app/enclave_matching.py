@@ -37,6 +37,7 @@ from __future__ import annotations
 import re
 import secrets
 import ssl
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -52,7 +53,7 @@ from anagram.core.keyvalue import JsonKeys, KeyValue
 from anagram.network.formats import enclave as m
 from anagram.network.formats import pack as packs
 from anagram.network.formats.roster import credential_request
-from anagram.network.formats.strict import DAY, DOMAIN, NODE_ID, ROR, Refused, fmt_time
+from anagram.network.formats.strict import DAY, DOMAIN, MAX_U32, NODE_ID, ROR, Refused, fmt_time
 from anagram.network.matching.app.enclave_client import (
     RESEAL,
     EnclaveClient,
@@ -81,9 +82,24 @@ LENS_TYPES = {  # lens match types -> pack match types (spec/pack.md 3.3)
     "T6": "co_supervision",
 }
 MAX_LINES = 10  # spec/pack.md LIMITS["person"].lines: at most 10 offers and 10 wants
+MAX_READINGS = packs.LIMITS["person"].readings  # 40
+MAX_TOPICS = 64
+MAX_FACTS = 150
+READINGS_BUDGET = packs.LIMITS["person"].budgets["readings"]  # 11,264
+TOPICS_BUDGET = packs.LIMITS["person"].budgets["topics"]  # 1,024
+FACTS_BUDGET = packs.LIMITS["person"].budgets["facts"]  # 9,216
 MAX_DENY = 32
 MAX_BLOCK = 128
 _PERSON_LINE_ID = re.compile(r"^[ow](0[1-9]|10)$")
+_SCRUB_TOKEN = re.compile(r"[a-z0-9][a-z0-9-]*")
+_SCRUB_STOP = frozenset(
+    "the and for with from that this these those have has had been were will would could should"
+    " into over under about more most less very much many some such only also just than then"
+    " when where what which while still already using used need needs want wants offer offers"
+    " share sharing help work working research study paper method protocol dataset analysis"
+    " model system project approach experiment finding findings result results sample samples"
+    " lab labs group team open active current".split()
+)
 CHOICES = ("yes", "no", "not_now")
 TIMEOUT = 30.0
 KEEP_DAYS = 30  # items and receipts on the screen (a proposal lives 22 days at most)
@@ -93,6 +109,225 @@ NOT_SET_UP = "Matching through the network enclave is not set up in this app."
 class EnclaveNotSetUp(ClientError):
     def __init__(self) -> None:
         super().__init__(NOT_SET_UP)
+
+
+def _clean_pack_text(raw: object, max_chars: int) -> str:
+    if not isinstance(raw, str):
+        return ""
+    nfc = unicodedata.normalize("NFC", raw)
+    cleaned = "".join(" " if unicodedata.category(ch) in ("Cc", "Cs") else ch for ch in nfc)
+    joined = " ".join(cleaned.split())
+    if not joined:
+        return ""
+    if len(joined) <= max_chars:
+        return joined
+    head = joined[: max_chars - 1].rsplit(" ", 1)[0].rstrip(",;:")
+    return (head or joined[: max_chars - 1]) + "…"
+
+
+def _valid_concepts(raw: object, limit: int) -> list[int]:
+    if not isinstance(raw, list):
+        return []
+    out = sorted({v for v in raw if type(v) is int and 0 <= v <= MAX_U32})
+    return out[:limit]
+
+
+def normalize_pack_readings(raw: Iterable[object]) -> list[JsonObject]:
+    """Validate and budget-bound `pack.v1` readings (<= 40, <= 11,264B)."""
+    out: list[JsonObject] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind")
+        conf = entry.get("confidence", "med")
+        if kind not in packs.READING_KINDS or conf not in packs.CONFIDENCE:
+            continue
+        text = _clean_pack_text(entry.get("text"), 200)
+        if not text:
+            continue
+        key = (str(kind), text)
+        if key in seen:
+            continue
+        seen.add(key)
+        item: JsonObject = {
+            "concepts": _valid_concepts(entry.get("concepts"), 8),
+            "confidence": str(conf),
+            "kind": str(kind),
+            "text": text,
+        }
+        candidate = [*out, item]
+        if len(candidate) > MAX_READINGS or len(canonical_json(candidate)) > READINGS_BUDGET:
+            continue
+        out = candidate
+    return out
+
+
+def normalize_pack_topics(raw: Iterable[object]) -> list[int]:
+    """Validate and budget-bound `pack.v1` topics (<= 64 sorted unique ints,
+    <= 1,024B)."""
+    # Preserve input preference order when trimming for count/budget, then sort ascending.
+    ordered: list[int] = []
+    seen: set[int] = set()
+    for value in raw:
+        if type(value) is int and 0 <= value <= MAX_U32 and value not in seen:
+            seen.add(value)
+            ordered.append(value)
+            if len(ordered) >= MAX_TOPICS:
+                break
+    while ordered:
+        candidate = sorted(ordered)
+        if len(canonical_json(candidate)) <= TOPICS_BUDGET:
+            return candidate
+        ordered.pop()
+    return []
+
+
+def _fact_valid(entry: object) -> tuple[tuple[str, int, int, str], JsonObject] | None:
+    if not isinstance(entry, dict):
+        return None
+    kind = entry.get("kind")
+    if not isinstance(kind, str) or kind not in packs.FACTS:
+        return None
+    arg = entry.get("arg")
+    val = entry.get("value")
+    arg_type, val_type = packs.FACTS[kind]
+    if arg_type == "concept":
+        if type(arg) is not int or not 0 <= arg <= MAX_U32:
+            return None
+    elif arg_type is None:
+        if arg is not None:
+            return None
+    elif not isinstance(arg, str) or arg not in arg_type:
+        return None
+    if isinstance(val_type, range):
+        if type(val) is not int or val not in val_type:
+            return None
+    elif not isinstance(val, str) or val not in val_type:
+        return None
+    sort_key = (kind, -1 if arg is None else 0, arg if isinstance(arg, int) else 0, str(arg))
+    return sort_key, {"arg": arg, "kind": kind, "value": val}
+
+
+def normalize_pack_facts(raw: Iterable[object]) -> list[JsonObject]:
+    """Validate, sort, and budget-bound `pack.v1` facts (<= 150, <= 9,216B)."""
+    ordered: list[tuple[tuple[str, int, int, str], JsonObject]] = []
+    seen: set[tuple[str, int, int, str]] = set()
+    for entry in raw:
+        checked = _fact_valid(entry)
+        if checked is None:
+            continue
+        key, clean = checked
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append((key, clean))
+        if len(ordered) >= MAX_FACTS:
+            break
+    while ordered:
+        candidate = [item for _, item in sorted(ordered, key=lambda pair: pair[0])]
+        if len(canonical_json(candidate)) <= FACTS_BUDGET:
+            return candidate
+        ordered.pop()
+    return []
+
+
+def _scrub_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in _SCRUB_TOKEN.findall(text.casefold()):
+        tok = raw[:-1] if len(raw) > 4 and raw.endswith("s") else raw
+        if len(tok) >= 4 and tok not in _SCRUB_STOP:
+            out.append(tok)
+    return out
+
+
+def _scrub_bigrams(tokens: list[str]) -> set[str]:
+    return {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+
+
+def _overlaps_restricted(reading_text: str, restricted_texts: list[str]) -> bool:
+    r_norm = " ".join(reading_text.casefold().split())
+    r_toks = _scrub_tokens(reading_text)
+    r_set = set(r_toks)
+    r_bigrams = _scrub_bigrams(r_toks)
+    for target in restricted_texts:
+        t_norm = " ".join(target.casefold().split())
+        if not t_norm:
+            continue
+        if r_norm == t_norm or (len(t_norm) >= 12 and (t_norm in r_norm or r_norm in t_norm)):
+            return True
+        t_toks = _scrub_tokens(target)
+        t_set = set(t_toks)
+        if r_bigrams & _scrub_bigrams(t_toks):
+            return True
+        shared = r_set & t_set
+        if len(shared) >= 2 or any(len(w) >= 6 for w in shared):
+            return True
+    return False
+
+
+def scrub_pack_readings(
+    readings: Iterable[JsonObject],
+    lines: dict[str, list[JsonObject]],
+    pack_charter: JsonObject,
+    block: JsonObject,
+    *,
+    excluded_lines: Iterable[str] = (),
+    line_basis: dict[str, list[str]] | None = None,
+    reading_basis: dict[str, list[str]] | None = None,
+    private_items: set[str] | None = None,
+) -> list[JsonObject]:
+    """App-side scope/hide/exclusion scrubbing for `pack.v1` readings.
+
+    Because `pack.v1` readings carry no per-reading scope or hide rules:
+    - If every approved line is `inside`-only while outside matching is allowed,
+      emit no readings (`[]`).
+    - Drop any reading whose basis overlaps `private_items` or any restricted
+      line (`inside`-only when outside allowed, `outside`-only when inside
+      allowed, any `block.hide`-targeted line, or any `excluded_lines` entry).
+    - Drop any reading whose text shares rare content terms or bigrams with
+      any restricted or excluded line.
+    """
+    clean = normalize_pack_readings(readings)
+    if not clean:
+        return []
+    all_lines = [ln for side in ("offers", "wants") for ln in lines.get(side, ())]
+    raw_rules = pack_charter.get("rules")
+    rule_vals = set(raw_rules.values()) if isinstance(raw_rules, dict) else set()
+    outside_allowed = bool(rule_vals & {"any", "outside"})
+    inside_allowed = bool(rule_vals & {"any", "inside"})
+    if all_lines and outside_allowed and all(ln.get("scope") == "inside" for ln in all_lines):
+        return []
+    hidden_ids = {
+        str(h["line"])
+        for h in (block.get("hide") or ())
+        if isinstance(h, dict) and isinstance(h.get("line"), str)
+    }
+    restricted_texts: list[str] = [str(t) for t in excluded_lines if str(t).strip()]
+    for ln in all_lines:
+        scope = ln.get("scope")
+        is_hidden = str(ln.get("id", "")) in hidden_ids
+        if (
+            is_hidden
+            or (outside_allowed and scope == "inside")
+            or (inside_allowed and scope == "outside")
+        ):
+            restricted_texts.append(str(ln.get("text", "")))
+    restricted_items: set[str] = set(private_items or ())
+    if line_basis:
+        for txt in restricted_texts:
+            key = " ".join(txt.split())
+            restricted_items.update(line_basis.get(key, ()))
+    kept: list[JsonObject] = []
+    for r in clean:
+        r_key = f"{r['kind']}\x1f{r['text']}"
+        r_items = set((reading_basis or {}).get(r_key, ()))
+        if r_items & restricted_items:
+            continue
+        if restricted_texts and _overlaps_restricted(str(r["text"]), restricted_texts):
+            continue
+        kept.append(r)
+    return kept
 
 
 def pack_lines(draft: JsonObject) -> dict[str, list[JsonObject]]:
@@ -348,6 +583,11 @@ class EnclaveMatching:
         st.setdefault("rules", {})
         st.setdefault("mode", "manual")
         st.setdefault("excluded_lines", [])
+        st.setdefault("draft_readings", [])
+        st.setdefault("draft_topics", [])
+        st.setdefault("draft_facts", [])
+        st.setdefault("draft_line_basis", {})
+        st.setdefault("draft_reading_basis", {})
         return st
 
     def _save(self, st: JsonObject) -> None:
@@ -445,8 +685,15 @@ class EnclaveMatching:
 
     # ---- draft and approval --------------------------------------------------
 
-    def set_draft(self, draft: JsonObject) -> JsonObject:
-        """Keep the beacon draft (lens lines, edited or typed). Not sent."""
+    def set_draft(
+        self,
+        draft: JsonObject,
+        *,
+        line_basis: dict[str, list[str]] | None = None,
+        reading_basis: dict[str, list[str]] | None = None,
+    ) -> JsonObject:
+        """Keep the beacon draft (lens lines, edited or typed) and optional
+        pack context (`readings`, `topics`, `facts`). Not sent."""
         pack_lines(draft)  # the same checks as at approval
         st = self._load()
         kept: JsonObject = {"offers": draft.get("offers") or [], "wants": draft.get("wants") or []}
@@ -457,6 +704,11 @@ class EnclaveMatching:
         }
         st["excluded_lines"] = sorted(set(st.get("excluded_lines") or ()) - typed)
         st["draft"] = kept
+        st["draft_readings"] = normalize_pack_readings(draft.get("readings") or ())
+        st["draft_topics"] = normalize_pack_topics(draft.get("topics") or ())
+        st["draft_facts"] = normalize_pack_facts(draft.get("facts") or ())
+        st["draft_line_basis"] = dict(line_basis or {})
+        st["draft_reading_basis"] = dict(reading_basis or {})
         self._save(st)
         return kept
 
@@ -478,12 +730,17 @@ class EnclaveMatching:
         return last if isinstance(last, str) else None
 
     def update_ambient_lines(
-        self, draft: JsonObject, *, fingerprint: str | None = None
+        self,
+        draft: JsonObject,
+        *,
+        fingerprint: str | None = None,
+        line_basis: dict[str, list[str]] | None = None,
+        reading_basis: dict[str, list[str]] | None = None,
     ) -> JsonObject | None:
         """Background ambient update: once the person has given ambient consent
-        and matching is on, update the active matching lines directly while
-        respecting `excluded_lines` and `MAX_LINES` without requiring a new
-        approval click per index change."""
+        and matching is on, update the active matching lines and pack context
+        directly while respecting `excluded_lines` and `MAX_LINES` without
+        requiring a new approval click per index change."""
         st = self._load()
         approved = st.get("approved")
         if not (
@@ -512,11 +769,30 @@ class EnclaveMatching:
         except ClientError:
             self._save(st)
             return None
-        if packed == approved.get("lines") and st.get("draft") == filtered:
+        new_readings = normalize_pack_readings(draft.get("readings") or ())
+        new_topics = normalize_pack_topics(draft.get("topics") or ())
+        new_facts = normalize_pack_facts(draft.get("facts") or ())
+        if (
+            packed == approved.get("lines")
+            and st.get("draft") == filtered
+            and new_readings == (approved.get("readings") or [])
+            and new_topics == (approved.get("topics") or [])
+            and new_facts == (approved.get("facts") or [])
+        ):
             self._save(st)
             return None
         st["draft"] = filtered
+        st["draft_readings"] = new_readings
+        st["draft_topics"] = new_topics
+        st["draft_facts"] = new_facts
+        st["draft_line_basis"] = dict(line_basis or {})
+        st["draft_reading_basis"] = dict(reading_basis or {})
         approved["lines"] = packed
+        approved["readings"] = new_readings
+        approved["topics"] = new_topics
+        approved["facts"] = new_facts
+        approved["line_basis"] = dict(line_basis or {})
+        approved["reading_basis"] = dict(reading_basis or {})
         self._save(st)
         return filtered
 
@@ -702,8 +978,13 @@ class EnclaveMatching:
             "ambient": bool(ambient),
             "at": self.now(),
             "descriptor_set": consent["descriptor_set"],
+            "facts": normalize_pack_facts(st.get("draft_facts") or ()),
+            "line_basis": dict(st.get("draft_line_basis") or {}),
             "lines": lines,
+            "reading_basis": dict(st.get("draft_reading_basis") or {}),
+            "readings": normalize_pack_readings(st.get("draft_readings") or ()),
             "statement_hash": statement_hash,
+            "topics": normalize_pack_topics(st.get("draft_topics") or ()),
         }
         st["approved"] = approved
         st["mode"] = "ambient" if ambient else "manual"
@@ -795,18 +1076,33 @@ class EnclaveMatching:
         deny, block = self._effective_controls(st, approved["lines"])
         st["version"] = self._version(st)
         cap = min(st["weekly_cap"], target.matching["weekly_cap_max"])
+        pack_charter = charter(approved["lines"], cap, st.get("rules"))
+        scrubbed_readings = scrub_pack_readings(
+            approved.get("readings") or (),
+            approved["lines"],
+            pack_charter,
+            block,
+            excluded_lines=st.get("excluded_lines") or (),
+            line_basis=approved.get("line_basis"),
+            reading_basis=approved.get("reading_basis"),
+        )
+        topics = normalize_pack_topics(approved.get("topics") or ())
+        facts = normalize_pack_facts(approved.get("facts") or ())
         doc = pack_doc(
             c.subject,
             c.reply_key,
             cred,
             target,
             approved["lines"],
-            charter(approved["lines"], cap, st.get("rules")),
+            pack_charter,
             st["version"],
             self.now(),
             approved["at"],
             deny=deny,
             block=block,
+            readings=scrubbed_readings,
+            topics=topics,
+            facts=facts,
         )
         st["packs"][str(st["version"])] = approved["lines"]
         c.upload_pack(doc)

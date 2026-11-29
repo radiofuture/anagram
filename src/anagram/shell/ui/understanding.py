@@ -26,26 +26,35 @@ import base64
 import json
 from collections import Counter
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from anagram.core.errors import ClientError, FormatError
 from anagram.local.api import (
+    BUCKET_IDS,
+    BUCKETS,
     BUILDS_ON,
     KIND_IDS,
     KINDS,
     PRIVATE,
     RELATED,
     SUPPORTS,
+    TRUST_PRIVATE,
     FindingDraft,
     ScopeError,
+    TrustStore,
+    buckets_of,
     check_scope,
     ensure_understanding_schema,
     humanize_title,
     kind_name,
     kinds_of,
     loads,
+    make_policy,
     placeholders,
     proposals,
     readable_spaces,
+    set_bucket_override,
     set_kind_override,
     space_of,
 )
@@ -149,10 +158,26 @@ class UnderstandingUI:
                     best[r[0]] = (rank, r["value"])
         return {vid: text for vid, (_, text) in best.items()}
 
+    @staticmethod
+    def _checkpointed_at(idx: Any, vids: list[int]) -> dict[int, str]:
+        """ISO timestamp of the stream checkpoint covering each version, if any."""
+        out: dict[int, str] = {}
+        for start in range(0, len(vids), 500):
+            part = vids[start : start + 500]
+            for r in idx.store.q(
+                "SELECT v.id, c.created_at FROM version v"  # noqa: S608
+                " JOIN checkpoint c ON c.source_id = v.source_id AND c.seq = v.checkpoint_seq"
+                f" WHERE v.checkpoint_seq IS NOT NULL AND v.id IN ({placeholders(len(part))})",
+                part,
+            ):
+                if r["created_at"]:
+                    out[r["id"]] = r["created_at"]
+        return out
+
     def rows(self, idx: Any, scope: frozenset[str], ids: list[int] | None = None) -> list[dict]:
         """The present items in `scope` (all, or the items of `ids`), each
-        with its kind, title, space, and summary. The keys `id` and `vid` are
-        for this module; `_public` removes them."""
+        with its kind, bucket, title, space, summary, and checkpoint date.
+        The keys `id` and `vid` are for this module; `_public` removes them."""
         ensure_understanding_schema(idx.store)
         sources = idx.sources()  # no source that is being removed
         space = {sid: space_of(idx, sid) for sid in sources}
@@ -173,13 +198,20 @@ class UnderstandingUI:
         ]
         vids = [r["vid"] for r in rows]
         got = kinds_of(idx, vids)
+        bucket_map = buckets_of(idx, vids)
         summary = self._summaries(idx, vids)
+        checkpointed = self._checkpointed_at(idx, vids)
         out = []
         for r in rows:
             k = got[r["vid"]]
+            b = bucket_map[r["vid"]]
             out.append(
                 {
+                    "bucket": b.bucket,
+                    "bucket_by": "person" if b.by == "person" else "auto",
+                    "bucket_reason": b.reason,
                     "by": k.by,
+                    "checkpointed_at": checkpointed.get(r["vid"]),
                     "confidence": round(k.confidence, 2),
                     "id": r["id"],
                     "kind": k.kind,
@@ -199,6 +231,26 @@ class UnderstandingUI:
     def _public(row: dict) -> dict:
         return {k: v for k, v in row.items() if k not in ("id", "vid")}
 
+    def bucket_counts(self, space: object = None) -> dict:
+        """Each of the 4 provenance buckets with its count in `scope`, plus
+        the current local re-index status."""
+        with self.ui.session(index=True) as (client, idx):
+            rows = self.rows(idx, self.scope(client, space))
+            reindex = idx.reindex_status()
+        count = Counter(r["bucket"] for r in rows)
+        return {
+            "buckets": [
+                {
+                    "count": count[bid],
+                    "description": BUCKETS[bid][1],
+                    "id": bid,
+                    "label": BUCKETS[bid][0],
+                }
+                for bid in BUCKET_IDS
+            ],
+            "reindex": reindex,
+        }
+
     def kind_counts(self, space: object = None) -> list[dict]:
         """Each kind of the taxonomy, in its order, with the count of items
         in the scope. The screen shows the kinds with items in the filter and
@@ -215,10 +267,13 @@ class UnderstandingUI:
         q: object = None,
         cursor: object = None,
         limit: object = None,
+        bucket: object = None,
     ) -> dict:
         """The items of the scope, newest first, in pages of `limit`."""
         if kind not in (None, "") and kind not in KINDS:
             raise UIError(400, "Choose a kind from the list.")
+        if bucket not in (None, "") and bucket not in BUCKETS:
+            raise UIError(400, "Choose a bucket from the list.")
         words = str(q or "").strip().lower()
         if len(words) > MAX_QUERY:
             raise UIError(400, f"Type at most {MAX_QUERY} characters.")
@@ -233,6 +288,8 @@ class UnderstandingUI:
             rows = self.rows(idx, self.scope(client, space))
         if kind:
             rows = [r for r in rows if r["kind"] == kind]
+        if bucket:
+            rows = [r for r in rows if r["bucket"] == bucket]
         if words:
             rows = [
                 r
@@ -321,6 +378,66 @@ class UnderstandingUI:
             if not self.rows(idx, scope, [iid]):
                 raise UIError(404, NOT_FOUND_ITEM)
             set_kind_override(idx, iid, kind, publish=publish)  # type: ignore[arg-type]
+            out = self._item(idx, scope, iid)
+        self._send(events)
+        return out
+
+    def _sync_bucket_trust(self, client: Any, idx: Any, iid: int, bucket: str) -> None:
+        """Keep the signed `TrustPolicy` item mark in sync with manual bucket moves:
+        moving to `confidential` marks the item `private`; moving back to `own_work`
+        clears any item mark. Skips quietly when the device key is unavailable."""
+        if bucket not in ("confidential", "own_work"):
+            return
+        item_row = idx.store.one("SELECT source_id, key FROM item WHERE id = ?", (iid,))
+        device = getattr(client, "device", None)
+        subject = getattr(device, "subject", None) if device is not None else None
+        if item_row is None or not subject:
+            return
+        try:
+            dev_key = device.device_key()
+            trust = TrustStore(idx.store, subject, [dev_key.public_bytes()])
+            cur = trust.current()
+        except (ClientError, FormatError, KeyError, OSError, ValueError):
+            return
+        sid, key = item_row["source_id"], item_row["key"]
+        items: dict[str, dict[str, str]] = {s: dict(m) for s, m in cur.items.items()}
+        if bucket == "confidential":
+            if items.get(sid, {}).get(key) == TRUST_PRIVATE:
+                return
+            items.setdefault(sid, {})[key] = TRUST_PRIVATE
+        else:
+            if sid not in items or key not in items[sid]:
+                return
+            del items[sid][key]
+            if not items[sid]:
+                del items[sid]
+        doc = make_policy(
+            owner=cur.owner,
+            rev=cur.rev + 1,
+            key=dev_key,
+            updated_at=datetime.fromtimestamp(int(self.ui.clock()), UTC),
+            own_default=cur.own_default,
+            sources=cur.sources,
+            folders=cur.folders,
+            items=items,
+            allow=cur.subjects("allow"),
+            deny=cur.subjects("deny"),
+        )
+        trust.save(doc)
+
+    def set_bucket(self, ref: str, bucket: object) -> dict:
+        """Persist the user's explicit bucket choice for `ref`. Survives new
+        versions and re-indexing, and syncs the signed `TrustPolicy` item mark."""
+        iid = _item_id(ref)
+        if bucket not in BUCKETS:
+            raise UIError(400, "Choose a bucket from the list.")
+        events, publish = self._deferred()
+        with self.ui.session(index=True) as (client, idx):
+            scope = self.scope(client, ALL)
+            if not self.rows(idx, scope, [iid]):
+                raise UIError(404, NOT_FOUND_ITEM)
+            set_bucket_override(idx, iid, str(bucket), publish=publish)
+            self._sync_bucket_trust(client, idx, iid, str(bucket))
             out = self._item(idx, scope, iid)
         self._send(events)
         return out

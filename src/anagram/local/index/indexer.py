@@ -174,8 +174,9 @@ class Indexer:
                         self._error(f"checkpoint {sid}", exc)
             done = idx.jobs.run(limit=jobs)
             out["jobs"] = done.done + done.skipped
-            self.state.last_cycle_at = self.clock()
-            self._write_status(idx)
+            cycle_at = self.clock()
+            self._write_status(idx, last_cycle_at=cycle_at)
+            self.state.last_cycle_at = cycle_at
         if self.on_indexed is not None and (out["new"] or out["changed"]):
             try:
                 self.on_indexed()
@@ -194,7 +195,7 @@ class Indexer:
                 self._write_status(idx)
             return done.done + done.skipped
 
-    def status(self, idx: LocalIndex) -> dict:
+    def status(self, idx: LocalIndex, *, last_cycle_at: float | None = None) -> dict:
         sources = []
         for sid, src in sorted(idx.sources().items()):
             sources.append(
@@ -209,9 +210,10 @@ class Indexer:
                     **idx.jobs.progress(sid),
                 }
             )
+        cycle_at = self.state.last_cycle_at if last_cycle_at is None else last_cycle_at
         return {
             "errors": list(self.state.errors),
-            "last_cycle_at": iso_or_none(self.state.last_cycle_at),
+            "last_cycle_at": iso_or_none(cycle_at),
             "last_full_scan_at": iso_or_none(self.state.last_full_scan_at),
             "next_poll_at": iso_or_none((self.state.last_poll_at or self.clock()) + self.poll_s),
             "pid": os.getpid(),
@@ -220,8 +222,8 @@ class Indexer:
             "watching": sum(len(p) for p in self._watched.values()),
         }
 
-    def _write_status(self, idx: LocalIndex) -> None:
-        idx.set_status(STATUS_KEY, self.status(idx))
+    def _write_status(self, idx: LocalIndex, *, last_cycle_at: float | None = None) -> None:
+        idx.set_status(STATUS_KEY, self.status(idx, last_cycle_at=last_cycle_at))
         self._last_heartbeat = self.clock()
 
     # ------------------------------------------------------------ watching

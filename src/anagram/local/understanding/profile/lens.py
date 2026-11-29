@@ -28,21 +28,31 @@ from __future__ import annotations
 
 import hashlib
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
+from anagram.core.canonical import canonical_json
 from anagram.core.timefmt import format_time
 from anagram.local.understanding import understand_schema
-from anagram.local.understanding.profile.combine import combine, draft
+from anagram.local.understanding.profile.combine import (
+    combine,
+    draft,
+    parse_openalex_topic_id,
+    recency,
+)
 from anagram.local.understanding.profile.schema import (
     CLASSES,
     MATCH,
+    MAX_LINES,
+    READING_CHARS,
     READINGS,
     LensItem,
     Line,
     Reading,
+    cut,
 )
 from anagram.local.understanding.profile.signals import PROMPT_VERSION, ItemSignals, read_item
 from anagram.models import TextModel
@@ -51,7 +61,14 @@ from anagram.models.embed import Embedder
 if TYPE_CHECKING:
     from anagram.local.index.store import IndexStore
 
-POLICY_VERSION = "n5.c20.v1"
+POLICY_VERSION = "n5.c20.v2"
+PACK_MAX_READINGS = 40
+PACK_READINGS_BYTES = 11_264
+PACK_MAX_TOPICS = 64
+PACK_TOPICS_BYTES = 1_024
+PACK_MAX_FACTS = 150
+PACK_FACTS_BYTES = 9_216
+_VALID_STAGES = frozenset({"early", "idea", "mature", "ongoing"})
 _LINE = {
     "type": "object",
     "properties": {
@@ -66,8 +83,8 @@ _LINE = {
 OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
-        "offers": {"type": "array", "items": _LINE, "maxItems": 5},
-        "wants": {"type": "array", "items": _LINE, "maxItems": 5},
+        "offers": {"type": "array", "items": _LINE, "maxItems": MAX_LINES},
+        "wants": {"type": "array", "items": _LINE, "maxItems": MAX_LINES},
         "readings": {
             "type": "array",
             "items": {
@@ -125,6 +142,132 @@ class SqliteLensCache(MutableMapping[str, str]):
         return self._store.one("SELECT 1 FROM lens_cache WHERE key = ?", (key,)) is not None
 
 
+def _clean_pack_text(raw: str, limit: int) -> str:
+    """Sanitize text to satisfy `spec/pack.md` section 2 (NFC, no Cc/Cs,
+    trimmed, 1..limit code points)."""
+    nfc = unicodedata.normalize("NFC", raw)
+    no_ctrl = "".join(" " if unicodedata.category(ch) in ("Cc", "Cs") else ch for ch in nfc)
+    return cut(" ".join(no_ctrl.split()), limit)
+
+
+def _reading_confidence(reading: Reading) -> str:
+    if len(reading.items) >= 2 or reading.weight >= 1.2:
+        return "high"
+    if reading.weight >= 0.5:
+        return "med"
+    return "low"
+
+
+def extract_openalex_topics(
+    items: Iterable[LensItem],
+    today: date | None = None,
+    *,
+    limit: int = PACK_MAX_TOPICS,
+    max_bytes: int = PACK_TOPICS_BYTES,
+) -> list[int]:
+    """Weighted OpenAlex integer concept IDs from `own_work` and `reading` items.
+    `own_work` carries higher weight than `reading`; `confidential`, `clutter`,
+    `private`, and `received` items are ignored. Returns sorted unique ints
+    within `pack.v1` count and byte budgets."""
+    scores: dict[int, float] = {}
+    for item in items:
+        if item.tier not in ("discoverable", "shared") or item.role == "received":
+            continue
+        if item.bucket not in ("own_work", "reading"):
+            continue
+        base_w = 2.0 if item.bucket == "own_work" else 1.0
+        w = base_w * (recency(item.date, today) if today is not None and item.date else 1.0)
+        for raw in item.topics:
+            cid = parse_openalex_topic_id(raw)
+            if cid is not None:
+                scores[cid] = scores.get(cid, 0.0) + w
+    ranked = [cid for cid, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
+    while ranked:
+        candidate = sorted(ranked)
+        if len(canonical_json(candidate)) <= max_bytes:
+            return candidate
+        ranked.pop()
+    return []
+
+
+def _format_pack_readings(
+    readings: Sequence[Reading],
+    *,
+    limit: int = PACK_MAX_READINGS,
+    max_bytes: int = PACK_READINGS_BYTES,
+) -> list[dict]:
+    """Serialize `Reading`s into `pack.v1` reading dicts (<= 40, <= 11,264B)."""
+    ranked = sorted(readings, key=lambda r: (-r.weight, r.kind, r.text))
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for r in ranked:
+        if r.kind not in READINGS:
+            continue
+        text = _clean_pack_text(r.text, READING_CHARS)
+        if not text:
+            continue
+        key = (r.kind, text)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = {
+            "concepts": sorted({c for c in r.concepts if isinstance(c, int) and 0 <= c < 2**32})[
+                :8
+            ],
+            "confidence": _reading_confidence(r),
+            "kind": r.kind,
+            "text": text,
+        }
+        candidate = [*out, entry]
+        if len(candidate) > limit or len(canonical_json(candidate)) > max_bytes:
+            continue
+        out = candidate
+    return out
+
+
+def _fact_sort_key(fact: dict) -> tuple[str, int, int, str]:
+    arg = fact["arg"]
+    return (
+        str(fact["kind"]),
+        -1 if arg is None else 0,
+        arg if isinstance(arg, int) else 0,
+        str(arg),
+    )
+
+
+def _format_pack_facts(
+    readings: Sequence[Reading],
+    *,
+    limit: int = PACK_MAX_FACTS,
+    max_bytes: int = PACK_FACTS_BYTES,
+) -> list[dict]:
+    """Derive typed `pack.v1` facts (stage, has_method, uses_method) within
+    count and byte budgets (spec/pack.md 3.6)."""
+    by_key: dict[tuple[str, int | str | None], tuple[float, dict]] = {}
+    for r in sorted(readings, key=lambda x: -x.weight):
+        if r.kind == "stage":
+            stage = r.value.get("stage")
+            if isinstance(stage, str) and stage in _VALID_STAGES:
+                by_key.setdefault(
+                    ("stage", None), (r.weight, {"arg": None, "kind": "stage", "value": stage})
+                )
+        elif r.kind in ("tacit_skill", "offers") and r.cls in ("method", "skill"):
+            fact_kind = "has_method" if r.kind == "offers" else "uses_method"
+            for cid in r.concepts:
+                if isinstance(cid, int) and 0 <= cid < 2**32:
+                    by_key.setdefault(
+                        (fact_kind, cid),
+                        (r.weight, {"arg": cid, "kind": fact_kind, "value": "yes"}),
+                    )
+    ranked = [f for _, f in sorted(by_key.values(), key=lambda pair: -pair[0])[:limit]]
+    while ranked:
+        candidate = sorted(ranked, key=_fact_sort_key)
+        if len(canonical_json(candidate)) <= max_bytes:
+            return candidate
+        ranked.pop()
+    return []
+
+
 @dataclass
 class ProfileView:
     readings: list[Reading]
@@ -134,6 +277,8 @@ class ProfileView:
     calls: int = 0
     errors: int = 0
     signals: dict[str, ItemSignals] = field(default_factory=dict, repr=False)
+    topics: list[int] = field(default_factory=list)
+    facts: list[dict] = field(default_factory=list)
 
     def draft_json(self) -> dict:
         """The beacon draft as the app shows it (no basis, no item ID)."""
@@ -142,13 +287,57 @@ class ProfileView:
             "wants": [ln.public() for ln in self.wants],
         }
 
+    def pack_payload(self) -> dict:
+        """Bounded `pack.v1`-ready payload for `EnclaveMatching` (no item IDs,
+        no basis spans, all fields within `spec/pack.md` count/byte budgets)."""
+        return {
+            "facts": list(self.facts),
+            "offers": [ln.public() for ln in self.offers[:MAX_LINES]],
+            "readings": _format_pack_readings(self.readings),
+            "topics": list(self.topics),
+            "wants": [ln.public() for ln in self.wants[:MAX_LINES]],
+        }
+
+    def line_basis(self) -> dict[str, list[str]]:
+        """Local-only map from normalized line text to basis item IDs for
+        app-side scope/hide scrubbing (never serialized into a pack)."""
+        out: dict[str, set[str]] = {}
+        for ln in (*self.offers, *self.wants):
+            key = " ".join(ln.text.split())
+            out.setdefault(key, set()).update(b.item for b in ln.basis)
+        return {k: sorted(v) for k, v in out.items()}
+
+    def reading_basis(self) -> dict[str, list[str]]:
+        """Local-only map from `kind\\x1ftext` to basis item IDs for app-side
+        scope/hide scrubbing (never serialized into a pack)."""
+        out: dict[str, set[str]] = {}
+        for r in self.readings:
+            if r.kind not in READINGS:
+                continue
+            text = _clean_pack_text(r.text, READING_CHARS)
+            if not text:
+                continue
+            out.setdefault(f"{r.kind}\x1f{text}", set()).update(b.item for b in r.basis)
+        return {k: sorted(v) for k, v in out.items()}
+
 
 def _digest(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
 def _item_key(item: LensItem) -> str:
-    return _digest(item.id, item.role, item.date, item.text)
+    return _digest(
+        item.id,
+        item.role,
+        item.date,
+        item.text,
+        item.bucket,
+        item.origin,
+        item.artifact_class,
+        item.polarity or "",
+        ",".join(item.topics),
+        "\x1e".join(item.claims),
+    )
 
 
 class ProfileLens:
@@ -196,13 +385,20 @@ class ProfileLens:
         grant = frozenset(grant)
         if not self.tiers <= grant:
             raise TierRefused(f"the {self.name} lens reads {sorted(self.tiers)}")
-        usable = [i for i in items if i.tier in self.tiers and i.role != "received"]
+        usable = [
+            i
+            for i in items
+            if i.tier in self.tiers and i.role != "received" and i.bucket in ("own_work", "reading")
+        ]
         key = self.cache_key(usable, today, published)
         if key in self._views:
             return self._views[key]
         got: dict[str, ItemSignals] = {}
         read = calls = errors = 0
         for item in usable:
+            if item.bucket != "own_work" or item.role == "reading":
+                got[item.id] = ItemSignals(item.id)
+                continue
             k = _item_key(item)
             if k not in self._signals:
                 s = read_item(self.model, item, self.answers)
@@ -214,7 +410,9 @@ class ProfileLens:
             got[item.id] = s
         readings = combine(usable, got, self.embedder, today)
         offers, wants = draft(readings, published)
-        out = ProfileView(readings, offers, wants, read, calls, errors, got)
+        topics = extract_openalex_topics(usable, today=today)
+        facts = _format_pack_facts(readings)
+        out = ProfileView(readings, offers, wants, read, calls, errors, got, topics, facts)
         if errors == 0:
             self._views[key] = out
         return out

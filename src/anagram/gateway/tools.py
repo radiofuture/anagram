@@ -90,7 +90,11 @@ class Context:
         )
         out = set()
         for r in rows:
-            third = r["vid"] is None or self.index.is_third_party(r["vid"])
+            third = (
+                r["vid"] is None
+                or self.index.is_third_party(r["vid"])
+                or self.index.is_confidential(r["vid"])
+            )
             tier = self.policy.item_tier(r["source_id"], r["key"], third_party=third)
             if tier_at_least(tier, TRUST_DISCOVERABLE):
                 out.add(r["id"])
@@ -272,7 +276,7 @@ def read_item(ctx: Context, args: dict) -> dict:
     if row is None or row["vid"] is None or row["source_id"] in ctx.skip:
         raise ToolError("This item is not open to this assistant.")
     vid = row["vid"]
-    if ctx.index.is_third_party(vid):  # another person wrote it: never to an assistant
+    if ctx.index.is_third_party(vid) or ctx.index.is_confidential(vid):
         raise ToolError("This item is not open to this assistant.")
     if not ctx.open_items({iid}):  # the trust policy marks it private
         raise ToolError("This item is not open to this assistant.")

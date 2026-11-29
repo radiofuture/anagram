@@ -34,6 +34,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     def refresh() -> dict:
         return sources.refresh()
 
+    @app.post("/api/sources/reindex")
+    def reindex(body: dict | None = Body(None)) -> dict:
+        return sources.reindex(body)
+
     @app.get("/api/browse")
     def browse(path: str | None = None) -> dict:
         return sources.browse(path)

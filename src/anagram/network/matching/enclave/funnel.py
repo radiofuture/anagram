@@ -65,6 +65,10 @@ TAG_EVIDENCE = "anagram/v1/room/evidence"
 INPUT_KEY = "pack"
 STAGE1_K = 50  # stage-1 default; the harness can override it
 MAX_REASONS = 4  # spec/enclave-messages.md 6.4
+# Positive cosine floors for complementarity Stage 1 tracks (Tracks B and C).
+TRACK_B_MIN_PROBLEM = 0.35
+TRACK_B_MAX_METHOD_SIM = 0.85
+TRACK_C_MIN_SCORE = 0.35
 # A waiting pair keeps its score in the sealed snapshot, and canonical JSON
 # has no floats, so the ledger keeps it in millionths.
 SCORE_SCALE = 1_000_000
@@ -143,6 +147,28 @@ def both_allow(a: Party, b: Party, kind: str) -> bool:
     return charter_allows(a, b, kind) and charter_allows(b, a, kind)
 
 
+def _has_hidden_line_for(me: Party, peer: Party) -> bool:
+    refs = peer.refs()
+    return any(h["from"] in refs for h in me.pack["block"]["hide"])
+
+
+def visible_readings(me: Party, peer: Party, kinds: Iterable[str]) -> tuple[JsonObject, ...]:
+    """Fail-closed readings visibility for `(me, peer)` across `kinds`.
+
+    Readings have no per-reading hide rules in `pack.v1`, so suppress all of
+    `me`'s readings for `peer` whenever `block.hide` hides any line of `me`
+    from `peer`, or whenever `me` has no visible lines for `peer` in `kinds`.
+    """
+    if _has_hidden_line_for(me, peer):
+        return ()
+    kind_list = list(kinds)
+    has_visible = any(visible(me, peer, side, k) for k in kind_list for side in ("wants", "offers"))
+    if not has_visible:
+        return ()
+    raw = me.pack.get("readings") or ()
+    return tuple(r for r in raw if isinstance(r, dict) and isinstance(r.get("text"), str))
+
+
 # ---- engines ----------------------------------------------------------------
 
 
@@ -196,10 +222,11 @@ class Vectors:
 
 @dataclass(frozen=True)
 class Side:
-    """One side of a judge call: the visible lines of one person."""
+    """One side of a judge call: the visible lines and readings of one person."""
 
     wants: tuple[JsonObject, ...]
     offers: tuple[JsonObject, ...]
+    readings: tuple[JsonObject, ...] = ()
 
 
 class JointJudge(ABC):
@@ -283,10 +310,17 @@ class Sweep:
 
 
 def line_digest(pack: JsonObject) -> str:
-    """Material change digest: the lines, the charter, scope
+    """Material change digest: the lines, readings, topics, charter, scope
     and the lists that change the pair's input."""
-    keys = ("block", "charter", "deny", "lines")
-    return hashlib.sha256(canonical_json({k: pack[k] for k in keys})).hexdigest()
+    material: JsonObject = {
+        "block": pack["block"],
+        "charter": pack["charter"],
+        "deny": pack["deny"],
+        "lines": pack["lines"],
+        "readings": pack.get("readings", []),
+        "topics": pack.get("topics", []),
+    }
+    return hashlib.sha256(canonical_json(material)).hexdigest()
 
 
 class PackMatch:
@@ -309,14 +343,191 @@ class PackMatch:
 
     def stage1(self, parties: dict[str, Party], changed: set[str]) -> Candidates:
         """Candidate (a, b, type) with a < b, each with its hits
-        (score, owner of the line, line ID), best first."""
+        (score, owner of the line, line ID), best first.
+
+        Combines three Stage 1 retrieval tracks:
+        - Track A: capability / resource bridge (wants <-> offers)
+        - Track B: complementary subproblems (shared problem/trajectory + divergent approach)
+        - Track C: negative-result bridge (negative_result reading <-> peer problem/want/stuck_on)
+        """
         hits: Candidates = {}
         for x in sorted(changed & set(parties)):
             me = parties[x]
-            for side, other in (("wants", "offers"), ("offers", "wants")):
-                for kind in me.pack["charter"]["protocols"]:
+            for kind in me.pack["charter"]["protocols"]:
+                for side, other in (("wants", "offers"), ("offers", "wants")):
                     self._nearest(me, parties, side, other, kind, hits)
-        return {key: sorted(set(v), reverse=True) for key, v in hits.items()}
+                self._track_b_subproblems(me, parties, kind, hits)
+                self._track_c_negative_results(me, parties, kind, hits)
+        out: Candidates = {}
+        for key, vals in hits.items():
+            a, b, _ = key
+            owners = {owner for _, owner, _ in vals}
+            if a in owners and b in owners:
+                out[key] = sorted(set(vals), reverse=True)
+        return out
+
+    def _text_sim(self, first: str, second: str) -> float:
+        return cosine(self.engines.vectors.of(first), self.engines.vectors.of(second))
+
+    def _anchor_line_id(self, text: str, vis_lines: list[JsonObject]) -> str:
+        """Pick the visible line ID closest to `text` (tie-break ascending ID)."""
+        best = max(
+            vis_lines,
+            key=lambda ln: (
+                self._text_sim(text, str(ln["text"])),
+                -ord(str(ln["id"])[0]),
+                ln["id"],
+            ),
+        )
+        return str(best["id"])
+
+    def _problem_anchors(
+        self, me: Party, peer: Party, vis_lines: list[JsonObject], kind: str
+    ) -> list[tuple[str, str | None]]:
+        anchors: list[tuple[str, str | None]] = [
+            (str(ln["text"]), str(ln["id"])) for ln in vis_lines if ln.get("class") == "problem"
+        ]
+        for reading in visible_readings(me, peer, [kind]):
+            if reading.get("kind") == "trajectory":
+                anchors.append((str(reading["text"]), None))
+        return anchors
+
+    def _approach_texts(
+        self, me: Party, peer: Party, vis_lines: list[JsonObject], kind: str
+    ) -> list[str]:
+        texts = [str(ln["text"]) for ln in vis_lines if ln.get("class") in ("method", "skill")]
+        for reading in visible_readings(me, peer, [kind]):
+            if reading.get("kind") == "tacit_skill":
+                texts.append(str(reading["text"]))
+        return texts
+
+    def _track_b_subproblems(
+        self,
+        me: Party,
+        parties: dict[str, Party],
+        kind: str,
+        hits: Candidates,
+    ) -> None:
+        """Track B: complementary subproblems on the same concrete problem
+        with divergent methods/skills. Always anchors both sides on visible
+        line IDs for `kind`."""
+        peers = [p for p in parties.values() if eligible(me, p) and both_allow(me, p, kind)]
+        problem_floor = max(self.min_score, TRACK_B_MIN_PROBLEM)
+        found: list[tuple[float, str, str, str]] = []
+        for p in peers:
+            me_vis = visible(me, p, "wants", kind) + visible(me, p, "offers", kind)
+            p_vis = visible(p, me, "wants", kind) + visible(p, me, "offers", kind)
+            if not me_vis or not p_vis:
+                continue
+            me_probs = self._problem_anchors(me, p, me_vis, kind)
+            p_probs = self._problem_anchors(p, me, p_vis, kind)
+            if not me_probs or not p_probs:
+                continue
+            best_sim = -1.0
+            best_me: tuple[str, str | None] | None = None
+            best_p: tuple[str, str | None] | None = None
+            for ma in me_probs:
+                for pa in p_probs:
+                    sim = self._text_sim(ma[0], pa[0])
+                    if sim > best_sim:
+                        best_sim, best_me, best_p = sim, ma, pa
+            if best_sim < problem_floor or best_me is None or best_p is None:
+                continue
+            me_methods = self._approach_texts(me, p, me_vis, kind)
+            p_methods = self._approach_texts(p, me, p_vis, kind)
+            if me_methods and p_methods:
+                method_sim = max(self._text_sim(a, b) for a in me_methods for b in p_methods)
+                if method_sim >= TRACK_B_MAX_METHOD_SIM:
+                    continue
+                score = best_sim * (1.0 - 0.5 * max(0.0, method_sim))
+            else:
+                score = best_sim * 0.75
+            me_lid = (
+                best_me[1] if best_me[1] is not None else self._anchor_line_id(best_me[0], me_vis)
+            )
+            p_lid = best_p[1] if best_p[1] is not None else self._anchor_line_id(best_p[0], p_vis)
+            found.append((score, p.subject, me_lid, p_lid))
+        for score, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+            a, b = sorted((me.subject, peer))
+            bucket = hits.setdefault((a, b, kind), [])
+            bucket.append((score, me.subject, me_lid))
+            bucket.append((score, peer, p_lid))
+
+    def _neg_bridge_best(
+        self,
+        neg: Party,
+        tgt: Party,
+        neg_vis: list[JsonObject],
+        tgt_vis: list[JsonObject],
+        kind: str,
+        floor: float,
+    ) -> tuple[float, str, str] | None:
+        neg_readings = [
+            r for r in visible_readings(neg, tgt, [kind]) if r.get("kind") == "negative_result"
+        ]
+        if not neg_readings:
+            return None
+        targets: list[tuple[str, str | None]] = [
+            (str(ln["text"]), str(ln["id"])) for ln in visible(tgt, neg, "wants", kind)
+        ]
+        targets += [
+            (str(ln["text"]), str(ln["id"]))
+            for ln in visible(tgt, neg, "offers", kind)
+            if ln.get("class") == "problem"
+        ]
+        targets += [
+            (str(r["text"]), None)
+            for r in visible_readings(tgt, neg, [kind])
+            if r.get("kind") in ("stuck_on", "trajectory")
+        ]
+        if not targets:
+            return None
+        best_sim = -1.0
+        best_neg = ""
+        best_tgt: tuple[str, str | None] | None = None
+        for r in neg_readings:
+            r_text = str(r["text"])
+            for target in targets:
+                sim = self._text_sim(r_text, target[0])
+                if sim > best_sim:
+                    best_sim, best_neg, best_tgt = sim, r_text, target
+        if best_sim < floor or best_tgt is None:
+            return None
+        neg_lid = self._anchor_line_id(best_neg, neg_vis)
+        tgt_lid = (
+            best_tgt[1] if best_tgt[1] is not None else self._anchor_line_id(best_tgt[0], tgt_vis)
+        )
+        return best_sim, neg_lid, tgt_lid
+
+    def _track_c_negative_results(
+        self,
+        me: Party,
+        parties: dict[str, Party],
+        kind: str,
+        hits: Candidates,
+    ) -> None:
+        """Track C: negative-result bridge (`negative_result` reading <-> peer
+        `problem`/`wants`/`stuck_on`). Always anchors both sides on visible
+        line IDs for `kind`."""
+        peers = [p for p in parties.values() if eligible(me, p) and both_allow(me, p, kind)]
+        floor = max(self.min_score, TRACK_C_MIN_SCORE)
+        found: list[tuple[float, str, str, str]] = []
+        for p in peers:
+            me_vis = visible(me, p, "wants", kind) + visible(me, p, "offers", kind)
+            p_vis = visible(p, me, "wants", kind) + visible(p, me, "offers", kind)
+            if not me_vis or not p_vis:
+                continue
+            fwd = self._neg_bridge_best(me, p, me_vis, p_vis, kind, floor)
+            if fwd is not None:
+                found.append((fwd[0], p.subject, fwd[1], fwd[2]))
+            rev = self._neg_bridge_best(p, me, p_vis, me_vis, kind, floor)
+            if rev is not None:
+                found.append((rev[0], p.subject, rev[2], rev[1]))
+        for score, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+            a, b = sorted((me.subject, peer))
+            bucket = hits.setdefault((a, b, kind), [])
+            bucket.append((score, me.subject, me_lid))
+            bucket.append((score, peer, p_lid))
 
     def _nearest(
         self,
@@ -352,7 +563,8 @@ class PackMatch:
         def side(me: Party, peer: Party) -> Side:
             wants = tuple(w for k in kinds for w in visible(me, peer, "wants", k))
             offers = tuple(o for k in kinds for o in visible(me, peer, "offers", k))
-            return Side(_unique(wants), _unique(offers))
+            readings = visible_readings(me, peer, kinds)
+            return Side(_unique(wants), _unique(offers), readings)
 
         sa, sb = side(a, b), side(b, a)
         first = self.engines.judge.decide(sa, sb, kinds)
@@ -454,6 +666,8 @@ class PackMatch:
             if mutual and self._may(ledger, parties, a, b, kind, now):
                 hits = candidates[(a, b, kind)]
                 reasons = {s: _reasons(hits, s) for s in (a, b)}
+                if not all(reasons[s] for s in (a, b)):
+                    continue
                 nodes = {s: parties[s].node_id for s in (a, b)}
                 ready.append(Proposal(a, b, kind, reasons, nodes, hits[0][0]))
         for s in changed:

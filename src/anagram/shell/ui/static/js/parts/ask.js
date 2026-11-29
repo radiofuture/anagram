@@ -187,8 +187,11 @@ export function Examples({ info, onPick }) {
   return html`
     <div class="ag-ask-try">
       <p class="rf-ui-help" id="ask-try">${t('ask.try')}</p>
-      <ul class="ag-plain" aria-labelledby="ask-try">
-        ${info.examples.map((x) => html`<li key=${x}><button type="button" class="ag-link" onClick=${() => onPick(x)}>${x}</button></li>`)}
+      <ul class="ag-ask-chips" aria-labelledby="ask-try">
+        ${info.examples.map(
+          (x) =>
+            html`<li key=${x}><button type="button" class="ag-ask-chip" onClick=${() => onPick(x)}>${x}</button></li>`,
+        )}
       </ul>
     </div>`;
 }

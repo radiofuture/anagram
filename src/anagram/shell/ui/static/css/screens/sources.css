@@ -4,29 +4,32 @@
   color: var(--ag-muted);
   white-space: nowrap;
 }
-.ag-plain {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-.ag-plain small {
-  display: block;
-}
 .ag-sources-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0 16px;
-  margin: 8px 0 24px;
+  gap: 8px 20px;
+  margin: 12px 0 20px;
 }
 .ag-sources-foot .rf-ui-help {
   margin: 0;
 }
-.ag-sources-foot .ag-action {
+.ag-sources-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
   margin-left: auto;
+}
+.ag-source-preset {
+  max-width: 24rem;
+  margin: 0 0 16px;
+}
+.ag-source-preset .rf-ui-input {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 /* The kinds: square tiles on the rule grid. The chosen tile has the lime
@@ -92,8 +95,10 @@
   color: var(--ag-muted);
 }
 .rf-ui .ag-kind:focus-visible {
-  outline: 2px solid var(--ag-focus, var(--ag-action));
-  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
+  outline: 3px solid var(--rf-ui-focus);
+  outline-offset: 4px;
 }
 
 .ag-setup {
@@ -186,8 +191,8 @@
   transform: rotate(0deg);
 }
 .rf-ui .ag-tree-open:focus-visible {
-  outline: 2px solid var(--ag-focus, var(--ag-action));
-  outline-offset: 1px;
+  outline: 3px solid var(--rf-ui-focus);
+  outline-offset: 4px;
 }
 .ag-tree-wait {
   margin: 0 0 8px 28px;

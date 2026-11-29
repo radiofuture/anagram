@@ -18,9 +18,11 @@ shows no plaintext: no path, name, title, chip, text, or table name. Only the
 file size and the time of change are visible. A wrong key or a changed page
 fails.
 
-The rollback journal (`index.sqlite-journal`) is encrypted in the same way.
-The store does not use WAL, so a closed store is exactly one file, and a
-backup can copy it as opaque bytes.
+The write-ahead log (`index.sqlite-wal`) is encrypted in the same way. WAL lets
+readers (the local UI, MCP, and event bridge) run concurrently with writers
+(the background indexer) without write-lock contention; closing the last
+connection checkpoints and removes `-wal` and `-shm`, and backups use the
+SQLCipher online backup API.
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ import sqlcipher3
 log = logging.getLogger("anagram.local.index")
 
 SCHEMA_VERSION = 2
+# Bumped whenever SCHEMA or ADDED_COLUMNS changes so an already-initialized
+# store skips DDL and `BEGIN IMMEDIATE` write locks on read opens.
+USER_VERSION = 3
 KEY_LEN = 32
 DB_KEY_INFO = b"anagram.index.sqlcipher.v1"
 BUSY_TIMEOUT_MS = 30_000
@@ -264,6 +269,28 @@ CREATE TABLE IF NOT EXISTS source_event (
 );
 """
 
+CORE_TABLES = frozenset(
+    {
+        "meta",
+        "source",
+        "item",
+        "version",
+        "checkpoint",
+        "document",
+        "chunk",
+        "fact",
+        "relation",
+        "finding_ref",
+        "job",
+        "disclosure",
+        "status",
+        "account",
+        "source_state",
+        "context_chunk",
+        "source_event",
+    }
+)
+
 # Columns added after schema version 2. `IndexStore` adds a
 # missing column when it opens a store, so `SCHEMA_VERSION` stays 2 and an
 # old store needs no copy. Old rows get the default.
@@ -310,16 +337,31 @@ class IndexStore:
     """A thin layer over one SQLCipher connection. `LocalIndex` holds the
     logic. Rows come back as `sqlcipher3.Row` (access by column name)."""
 
-    def __init__(self, path: str | Path, key: bytes) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        key: bytes,
+        *,
+        cache_mb: int = CACHE_MB,
+        load_vec: bool = True,
+        check_same_thread: bool = True,
+    ) -> None:
         if len(key) != KEY_LEN:
             raise IndexStoreError("index key must be 32 bytes")
+        if cache_mb < 1:
+            raise IndexStoreError("cache_mb must be at least 1")
         self.path = Path(path)
-        if str(path) != ":memory:" and not self.path.exists():
+        self.cache_mb = int(cache_mb)
+        is_memory = str(path) == ":memory:"
+        if not is_memory and not self.path.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
             os.close(fd)
         self._db = sqlcipher3.connect(
-            str(self.path), isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000
+            str(self.path),
+            isolation_level=None,
+            timeout=BUSY_TIMEOUT_MS / 1000,
+            check_same_thread=check_same_thread,
         )
         self._db.row_factory = sqlcipher3.Row
         self._depth = 0
@@ -329,27 +371,54 @@ class IndexStore:
         except sqlcipher3.DatabaseError as exc:
             self._db.close()
             raise IndexStoreError("index store does not open (wrong key or changed)") from exc
-        if str(path) != ":memory:":
+        self._configure_pragmas(is_memory)
+        self.vec = self._load_vec() if load_vec else False
+        self._ensure_schema()
+
+    def _configure_pragmas(self, is_memory: bool) -> None:
+        if not is_memory:
             with contextlib.suppress(OSError):
                 os.chmod(self.path, 0o600)
         self._db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        self._db.execute("PRAGMA journal_mode = DELETE")
         # SQLCipher does not encrypt SQLite temp files (sorts, temp tables,
         # VACUUM): with temp_store = FILE they hold plaintext. The sqlcipher3
         # build keeps them in RAM by default (SQLITE_TEMP_STORE=2); this
         # pragma keeps them in RAM with any build.
         self._db.execute("PRAGMA temp_store = MEMORY")
-        self._db.execute(f"PRAGMA cache_size = -{CACHE_MB * 1024}")  # in KiB
+        self._db.execute(f"PRAGMA cache_size = -{self.cache_mb * 1024}")  # in KiB
         self._db.execute("PRAGMA foreign_keys = ON")
-        self.vec = self._load_vec()
+        if not is_memory:
+            mode = self._db.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(mode).lower() != "wal":
+                self._db.execute("PRAGMA journal_mode = WAL")
+
+    def _ensure_schema(self) -> None:
+        # Fast read-only path: already-initialized stores with all core tables
+        # take zero DDL and zero `BEGIN IMMEDIATE` write locks on open.
+        if int(self._db.execute("PRAGMA user_version").fetchone()[0]) == USER_VERSION:
+            tables = {
+                r[0]
+                for r in self._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if CORE_TABLES <= tables:
+                got = self.get_meta("schema")
+                if got != SCHEMA_VERSION:
+                    raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
+                return
         self._db.executescript(SCHEMA)
         with self.transaction():
-            self._add_columns()
-            got = self.get_meta("schema")
-            if got is None:
-                self.set_meta("schema", SCHEMA_VERSION)
-            elif got != SCHEMA_VERSION:
-                raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
+            if int(self._db.execute("PRAGMA user_version").fetchone()[0]) != USER_VERSION:
+                self._add_columns()
+                got = self.get_meta("schema")
+                if got is None:
+                    self.set_meta("schema", SCHEMA_VERSION)
+                elif got != SCHEMA_VERSION:
+                    raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
+                self._db.execute(f"PRAGMA user_version = {USER_VERSION}")
+            else:
+                got = self.get_meta("schema")
+                if got != SCHEMA_VERSION:
+                    raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
 
     def _add_columns(self) -> None:
         for table, col, decl in ADDED_COLUMNS:

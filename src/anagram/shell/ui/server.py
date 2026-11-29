@@ -297,6 +297,7 @@ class UIServer:
         if self.thread.is_alive():
             self.thread.join(timeout=10)
         self.sock.close()
+        self.service.close()
 
     def stop(self) -> None:
         self.begin_stop()
@@ -404,7 +405,7 @@ def run_indexer(
 
     @contextmanager
     def open_session():
-        with service.session(index=True) as (client, idx):
+        with service.open_client(index=True) as (client, idx):
             yield client, idx
 
     indexer = Indexer(
@@ -416,21 +417,24 @@ def run_indexer(
         ignore=(home.resolve(),),
         on_indexed=service.enclave.refresh_ambient,
     )
-    if once:
-        if not service.joined():
-            print("anagram: join a community first (anagram ui).")
-            return 1
-        out = indexer.cycle(jobs=None)
-        print(
-            f"{out['new']} new, {out['changed']} changed, {out['removed']} removed;"
-            f" {out['checkpoints']} checkpoints; {out['jobs']} jobs."
-        )
-        return 0
-    stop = threading.Event()
-    print("The Anagram helper is running. It indexes your sources in the background.")
-    print(f"Log: {log_path}. Press Ctrl+C to stop.")
     try:
-        indexer.run(stop)
-    except KeyboardInterrupt:
-        stop.set()
-    return 0
+        if once:
+            if not service.joined():
+                print("anagram: join a community first (anagram ui).")
+                return 1
+            out = indexer.cycle(jobs=None)
+            print(
+                f"{out['new']} new, {out['changed']} changed, {out['removed']} removed;"
+                f" {out['checkpoints']} checkpoints; {out['jobs']} jobs."
+            )
+            return 0
+        stop = threading.Event()
+        print("The Anagram helper is running. It indexes your sources in the background.")
+        print(f"Log: {log_path}. Press Ctrl+C to stop.")
+        try:
+            indexer.run(stop)
+        except KeyboardInterrupt:
+            stop.set()
+        return 0
+    finally:
+        service.close()

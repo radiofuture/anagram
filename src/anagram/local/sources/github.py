@@ -39,6 +39,7 @@ from anagram.local.sources.base import (
     urllib_transport,
     with_query,
 )
+from anagram.local.sources.git import has_ai_coauthor
 
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 TOKEN_URL = "https://github.com/login/oauth/access_token"  # noqa: S105 - URL, not a secret
@@ -191,6 +192,7 @@ class GitHubConnector(Connector):
         for repo in self.repos:
             for c in self.commits(repo):
                 commit = c["commit"]
+                author_email = ((commit.get("author") or {}).get("email") or "").strip().lower()
                 record = {
                     "commit": c["sha"],
                     "committer_time": commit["committer"]["date"],
@@ -199,6 +201,12 @@ class GitHubConnector(Connector):
                     "repo": repo,
                     "tree": commit["tree"]["sha"],
                 }
+                extra: dict = {}
+                if author_email:
+                    record["author_email"] = author_email
+                    extra["author_email"] = author_email
+                if has_ai_coauthor(commit["message"]):
+                    extra["origin"] = "agent_directed"
                 first = commit["message"].splitlines()[0] if commit["message"] else None
                 yield record_item(
                     key=f"{repo}@{c['sha']}",
@@ -210,6 +218,7 @@ class GitHubConnector(Connector):
                     title=first,
                     prose=True,
                     time=commit["committer"]["date"],
+                    extra=extra,
                 )
 
 
@@ -230,11 +239,23 @@ class FakeGitHub:
     calls: list[tuple[str, str]] = field(default_factory=list)
     _polls: int = 0
 
-    def add_commit(self, repo: str, sha: str, tree: str, message: str, date: str) -> None:
+    def add_commit(
+        self,
+        repo: str,
+        sha: str,
+        tree: str,
+        message: str,
+        date: str,
+        *,
+        author_email: str | None = None,
+    ) -> None:
         parents = [{"sha": c["sha"]} for c in self.repos.get(repo, [])[:1]]
+        commit_obj: dict = {"message": message, "tree": {"sha": tree}, "committer": {"date": date}}
+        if author_email is not None:
+            commit_obj["author"] = {"email": author_email}
         entry = {
             "sha": sha,
-            "commit": {"message": message, "tree": {"sha": tree}, "committer": {"date": date}},
+            "commit": commit_obj,
             "parents": parents,
         }
         # GitHub lists the newest commit first.

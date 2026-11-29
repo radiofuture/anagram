@@ -210,6 +210,10 @@ def _remove_items(index: LocalIndex, sid: str, kept_items: set) -> int:
         store.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kind_override'")
         is not None
     )
+    has_bucket_override = (
+        store.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bucket_override'")
+        is not None
+    )
     removed = 0
     for part in _chunks(items):
         with store.transaction():
@@ -224,6 +228,8 @@ def _remove_items(index: LocalIndex, sid: str, kept_items: set) -> int:
                 gm = placeholders(len(gone))
                 if has_override:
                     store.x(f"DELETE FROM kind_override WHERE item_id IN ({gm})", gone)  # noqa: S608
+                if has_bucket_override:
+                    store.x(f"DELETE FROM bucket_override WHERE item_id IN ({gm})", gone)  # noqa: S608
                 store.x(f"DELETE FROM item WHERE id IN ({gm})", gone)  # noqa: S608
                 removed += len(gone)
             keep = [i for i in part if i in kept_items]

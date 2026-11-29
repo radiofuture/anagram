@@ -16,7 +16,7 @@ cluster.
 ```mermaid
 flowchart LR
     subgraph Laptop["Researcher's computer (plaintext stays here)"]
-        App["Anagram local app<br/>SQLCipher index · local LLM / OCR<br/>profile lens · priority proofs"]
+        App["Anagram local app<br/>SQLCipher WAL index · 4-bucket sort<br/>local LLM / OCR · profile lens · priority proofs"]
     end
 
     subgraph Nodes["Community nodes (self-hosted, 1 container + SQLite)"]
@@ -77,7 +77,7 @@ sequenceDiagram
     participant Enc as Matching enclave (sealed)
     participant Log as Transparency log + 3 witnesses
 
-    Note over App: Indexes files locally (private items excluded) and user approves once
+    Note over App: Sorts files into 4 buckets (Confidential & Reading excluded from proofs/offers) and user approves once
     App->>Log: Fetch cosigned checkpoint & verify enclave attestation
     App->>Node: Send HPKE-sealed pack (or fixed-size cover if matching is off)
     Node->>Enc: Relay sealed bytes (cannot read contents)
@@ -116,6 +116,7 @@ sequenceDiagram
 
 ## Further reading
 
+- [Indexing & buckets](indexing.md) — 4-bucket organization, local OCR, versioned upgrades, and plug-ins
 - [Matching rules](matching.md) — proposal caps, answer windows, cooldowns, and anti-sybil quotas
 - [Run a community node](deploy.md) — Docker Compose setup, backups, and organizer tools
 - [Enclave operator guide](enclave.md) — running the log, witnesses, roster, and enclave instances

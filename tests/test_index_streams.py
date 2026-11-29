@@ -119,3 +119,61 @@ def test_checkpoint_refuses_to_overwrite_existing_unbundled_checkpoint(setup):
         index.streams.checkpoint(client, sid)
     row = index.store.one("SELECT root FROM checkpoint WHERE source_id = ? AND seq = 0", (sid,))
     assert row["root"] == sentinel
+
+
+def test_streams_exclude_non_own_work_buckets_and_third_party(tmp_path):
+    import json
+
+    from anagram.local.sources import ZoteroFileConnector
+    from anagram.sim.writers import eml_bytes
+
+    clock = Clock()
+    client = Client.init(tmp_path / "home", clock=clock)
+    root = tmp_path / "lab"
+    for rel, content in {
+        "notes.md": "# Own note\n\nExperiment results.\n",
+        "data.csv": "a,b\n1,2\n",
+        "blob.bin": b"\x00\x01\x02\x03",
+        "interviews/p1.md": "Confidential 1:1 interview.",
+        "papers/smith2024.md": "Paper reading note.",
+        "deep-research-report.md": "Perplexity deep research dump.",
+        "scratch.tmp": "temporary file",
+        "received.eml": eml_bytes(
+            sender=("Other", "other@uni.org"),
+            to=("Me", "me@lab.org"),
+            subject="Hi",
+            date="Mon, 02 Nov 2026 10:00:00 +0000",
+            message_id="<x@uni.org>",
+            body="Someone else's email.\n",
+        ),
+    }.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            p.write_bytes(content)
+        else:
+            p.write_text(content)
+
+    zpath = tmp_path / "zotero-export.json"
+    zpath.write_text(json.dumps([{"id": "z1", "title": "Ref Paper", "type": "article"}]))
+
+    index = LocalIndex.for_client(client, clock=clock, owner_emails=["me@lab.org"])
+    try:
+        sid = index.add_source(FolderConnector(root))
+        z_sid = index.add_source(ZoteroFileConnector(zpath))
+
+        # Synchronous pre-enrich check: Zotero, confidential, reading, clutter excluded immediately.
+        index.scan(process=False)
+        assert index.streams.pending(z_sid) == []
+        assert index.streams.checkpoint(client, z_sid) is None
+
+        # Run convert/enrich so received.eml gets third_party mark too.
+        index.jobs.run()
+        pending = index.streams.pending(sid)
+        # Only notes.md, data.csv, blob.bin are own_work!
+        assert len(pending) == 3
+        ckpt = index.streams.checkpoint(client, sid)
+        assert ckpt is not None
+        assert ckpt.opening.fields["item_count"] == 3
+    finally:
+        index.close()

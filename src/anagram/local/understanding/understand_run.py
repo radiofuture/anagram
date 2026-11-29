@@ -242,6 +242,13 @@ class Runner:
         if overridden(idx, job.version_id):
             self.finish(job, jobs.DONE)  # the person chose the kind
             return None
+        if self.model.external and (
+            idx.is_third_party(job.version_id) or idx.is_confidential(job.version_id)
+        ):
+            self.finish(
+                job, jobs.SKIPPED, "confidential items cannot be sent to an outside service"
+            )
+            return None
         reason = self.refusal(job.source_id)
         if reason is not None:
             self.finish(job, jobs.SKIPPED, reason)

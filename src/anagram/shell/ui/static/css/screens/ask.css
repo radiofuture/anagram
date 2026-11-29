@@ -76,8 +76,8 @@
   box-shadow: inset 0 -4px 0 var(--ag-selected);
 }
 .ag-place:has(input:focus-visible) span {
-  outline: 2px solid var(--ag-action);
-  outline-offset: 3px;
+  outline: 3px solid var(--rf-ui-focus);
+  outline-offset: 4px;
 }
 @media (hover: hover) {
   .rf-ui .ag-place:hover {
@@ -93,8 +93,43 @@
 .ag-ask-try .rf-ui-help {
   margin: 0 0 8px;
 }
-.ag-ask-try .ag-link {
+.ag-ask-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ag-ask-chips > li {
+  max-width: 100%;
+}
+.rf-ui .ag-ask-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 14px;
+  background: var(--ag-surface);
+  color: var(--ag-text);
+  border: 1px solid var(--ag-rule);
+  border-radius: 0;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.35;
   text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.rf-ui .ag-ask-chip:focus-visible {
+  outline: 3px solid var(--rf-ui-focus);
+  outline-offset: 4px;
+}
+@media (hover: hover) {
+  .rf-ui .ag-ask-chip:hover {
+    border-color: var(--ag-muted);
+    box-shadow: inset 4px 0 0 var(--ag-selected);
+  }
 }
 
 .ag-ask-result {
@@ -131,7 +166,7 @@
 @media (hover: hover) {
   .rf-ui .ag-cite:hover {
     background: var(--ag-selected);
-    color: #111;
+    color: var(--ag-on-selected);
   }
 }
 .rf-ui .ag-ask-head {
@@ -168,6 +203,9 @@
   content: ", ";
 }
 @media (hover: hover) {
+  .rf-ui .ag-source-main:hover {
+    background: var(--ag-surface);
+  }
   .rf-ui .ag-source-main:hover .ag-row-title {
     text-decoration: underline;
     text-underline-offset: 4px;
@@ -195,6 +233,15 @@
 @media (prefers-reduced-motion: no-preference) {
   .ag-source[data-lit="true"] {
     transition: box-shadow var(--rf-ui-change-time) var(--rf-ui-ease);
+  }
+  .rf-ui .ag-ask-chip {
+    transition:
+      box-shadow var(--rf-ui-press-time) var(--rf-ui-ease),
+      border-color var(--rf-ui-press-time) var(--rf-ui-ease);
+  }
+  .rf-ui .ag-source-main,
+  .rf-ui button.ag-ask-again {
+    transition: background-color var(--rf-ui-press-time) var(--rf-ui-ease);
   }
 }
 

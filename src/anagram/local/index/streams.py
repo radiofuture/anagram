@@ -20,6 +20,7 @@ from anagram.core.crypto.hashing import TAG_STREAM_ROOT
 from anagram.core.timefmt import seconds
 from anagram.local.index.commit import StreamCommit, commit_stream_checkpoint, verify_stream_commit
 from anagram.local.index.store import dumps, loads
+from anagram.local.understanding import buckets
 from anagram.proofs.bundle import ProofBundle
 from anagram.proofs.records import Opening
 
@@ -35,19 +36,29 @@ class Streams:
         self.index = index
         self.store = index.store
 
-    def pending(self, sid: str) -> list[bytes]:
-        """Evidence roots that wait for a checkpoint. A source with
-        `own = False`, or one that is being removed, has none."""
+    def _pending_rows(self, sid: str) -> list[tuple[int, str]]:
+        """`(version_id, root_hex)` rows eligible for a priority checkpoint:
+        only versions in the `own_work` bucket that are not third-party."""
         if not self.index.is_own(sid) or self.index.removing(sid):
             return []
+        rows = self.store.q(
+            "SELECT id, root FROM version WHERE source_id = ? AND checkpoint_seq IS NULL"
+            " ORDER BY id",
+            (sid,),
+        )
+        if not rows:
+            return []
+        bm = buckets.buckets_of(self.index, [r[0] for r in rows])
         return [
-            bytes.fromhex(r[0])
-            for r in self.store.q(
-                "SELECT root FROM version WHERE source_id = ? AND checkpoint_seq IS NULL"
-                " ORDER BY id",
-                (sid,),
-            )
+            (r[0], r[1])
+            for r in rows
+            if bm[r[0]].bucket == "own_work" and not self.index.is_third_party(r[0])
         ]
+
+    def pending(self, sid: str) -> list[bytes]:
+        """Evidence roots that wait for a checkpoint. Only `own_work` versions
+        of own, non-removing sources are pending."""
+        return [bytes.fromhex(root) for _, root in self._pending_rows(sid)]
 
     def checkpoint_due(self, sid: str, interval_s: int) -> bool:
         """True when the source has new items and the last checkpoint is older
@@ -64,16 +75,10 @@ class Streams:
         """Commit the pending items of one source as the next checkpoint.
         Return None when nothing is pending."""
         index = self.index
-        if not index.is_own(sid) or index.removing(sid):
-            return None
-        src = index.source(sid)
-        rows = self.store.q(
-            "SELECT id, root FROM version WHERE source_id = ? AND checkpoint_seq IS NULL"
-            " ORDER BY id",
-            (sid,),
-        )
+        rows = self._pending_rows(sid)
         if not rows:
             return None
+        src = index.source(sid)
         vids = [r[0] for r in rows]
         roots_hex = [r[1] for r in rows]
         seq = src["seq"]

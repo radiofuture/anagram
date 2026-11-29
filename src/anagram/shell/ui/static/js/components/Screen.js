@@ -7,6 +7,7 @@
 import { html, useEffect, useLayoutEffect, useState } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { route } from '../core/router.js';
+import { FourFrames } from './Brand.js';
 
 function stateOf(resources) {
   if (resources.some((r) => r.data.value === null && r.error.value)) return 'error';
@@ -14,14 +15,20 @@ function stateOf(resources) {
   return 'ready';
 }
 
-// A first load shows words only if it is slow. No spinner.
+// A first load shows words only if it is slow. No spinner; one-shot fade-in.
 function Loading({ text }) {
   const [show, setShow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setShow(true), 400);
     return () => clearTimeout(timer);
   }, []);
-  return show ? html`<p class="ag-empty" role="status">${text}</p>` : null;
+  return show
+    ? html`
+        <div class="ag-loading ag-m-swap" role="status">
+          <${FourFrames} class="ag-loading-mark" />
+          <p class="ag-empty">${text}</p>
+        </div>`
+    : null;
 }
 
 function LoadError({ resources }) {

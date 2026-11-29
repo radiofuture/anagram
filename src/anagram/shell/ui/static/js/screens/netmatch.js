@@ -9,6 +9,7 @@ import { t } from '../core/copy.js';
 import { announce } from '../core/a11y.js';
 import { invalidate, useResource, mutate } from '../core/resource.js';
 import { fmtTime } from '../core/format.js';
+import { once, reduced } from '../core/motion.js';
 import { store } from '../core/store.js';
 import {
   ActionButton,
@@ -188,18 +189,20 @@ function Start({ s }) {
       </div>
     <//>
     <${Section} title=${t('netmatch.consent_title')}>
-      ${c && html`<${Pledge} c=${c} />`}
-      ${
-        s.can_ambient &&
-        html`
-          <${Check} id="nm-ambient" label=${t('netmatch.ambient_opt_in')} checked=${ambient} onChange=${setAmbient} />
-          <p class="rf-ui-help">${t('netmatch.ambient_opt_in_help')}</p>
-        `
-      }
-      <${ErrorLine} text=${error || (consent.error.value ? consent.error.value.message : '')} />
-      <div class="rf-ui-actions">
-        <${ActionButton} label=${t('netmatch.start')} busyLabel=${t('netmatch.starting')} run=${start} errorTo=${setError}
-          disabled=${!c || !ready} />
+      <div class="rf-task-panel ag-nm-pledge">
+        ${c && html`<${Pledge} c=${c} />`}
+        ${
+          s.can_ambient &&
+          html`
+            <${Check} id="nm-ambient" label=${t('netmatch.ambient_opt_in')} checked=${ambient} onChange=${setAmbient} />
+            <p class="rf-ui-help">${t('netmatch.ambient_opt_in_help')}</p>
+          `
+        }
+        <${ErrorLine} text=${error || (consent.error.value ? consent.error.value.message : '')} />
+        <div class="rf-ui-actions">
+          <${ActionButton} label=${t('netmatch.start')} busyLabel=${t('netmatch.starting')} run=${start} errorTo=${setError}
+            disabled=${!c || !ready} />
+        </div>
       </div>
     <//>`;
 }
@@ -313,9 +316,9 @@ function ownCard() {
   const o = store.overview.value || {};
   return {
     name: o.name || '',
-    institution: (o.institution && o.institution.name) || '',
+    institution: o.institution?.name || '',
     email: o.email || '',
-    lab: (o.lab && o.lab.name) || '',
+    lab: o.lab?.name || '',
     orcid: o.orcid || '',
   };
 }
@@ -464,13 +467,11 @@ function letters(name) {
  * move. After the motion, and with reduced motion, the name is plain text.
  * Screen readers read the plain name; the moving letters are hidden from them.
  */
-function MetName({ id, name }) {
+function MetName({ name, animate }) {
   const ref = useRef(null);
   const [moving, setMoving] = useState(() => {
-    const parts = letters(name);
-    if (!parts || !id || seen(id)) return null;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
-    return parts;
+    if (!animate || reduced.value) return null;
+    return letters(name);
   });
   useLayoutEffect(() => {
     const el = ref.current;
@@ -484,7 +485,7 @@ function MetName({ id, name }) {
           { transform: `translate(${x[order[i]] - x[i]}px, ${i % 2 ? -0.35 : 0.35}em)`, opacity: 0.25 },
           { transform: 'none', opacity: 1 },
         ],
-        { duration: 900, delay: 120 + i * 28, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' },
+        { duration: 900, delay: 260 + i * 28, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' },
       ),
     );
     Promise.all(runs.map((r) => r.finished))
@@ -508,11 +509,16 @@ function MetName({ id, name }) {
 }
 
 function Reveal({ item }) {
+  const ref = useRef(null);
+  const [fresh] = useState(() => Boolean(item.id && !seen(item.id)));
+  useLayoutEffect(() => {
+    if (fresh && ref.current) once(ref.current, 'ag-m-proof');
+  }, []);
   const p = item.card_of_peer;
   return html`
-    <article class="ag-card ag-nm-met" aria-label=${t('netmatch.reveal', { name: p.name })}>
+    <article class="ag-card ag-nm-met" ref=${ref} aria-label=${t('netmatch.reveal', { name: p.name })}>
       <p class="ag-nm-met-lead">${t('netmatch.reveal_lead', { type: typeName(item.type) })}</p>
-      <h3 class="ag-nm-met-name"><${MetName} id=${item.id} name=${p.name} /></h3>
+      <h3 class="ag-nm-met-name"><${MetName} name=${p.name} animate=${fresh} /></h3>
       <${Facts} rows=${[
         [t('netmatch.peer_institution'), p.institution],
         [t('netmatch.peer_lab'), p.lab],

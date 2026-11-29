@@ -2,10 +2,11 @@
 // with you, what you shared and who opened it, and your rings. The history
 // of one person is `history.js`; the share sheet and "Shared with" on a
 // finding are `slots/share.js`.
-import { html, useState } from '../core/html.js';
+import { html, useRef, useState } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { search } from '../core/api.js';
 import { fmtDate } from '../core/format.js';
+import { useSlideMark } from '../core/motion.js';
 import { href } from '../core/router.js';
 import { mutate, useResource } from '../core/resource.js';
 import {
@@ -180,8 +181,11 @@ function Rings({ rings }) {
 const TABS = ['with-me', 'by-me', 'rings'];
 
 function Tabs({ current, counts }) {
+  const navRef = useRef(null);
+  const markRef = useRef(null);
+  useSlideMark(navRef, markRef, [current, counts['with-me']], { axis: 'tabs' });
   return html`
-    <nav class="ag-tabs" aria-label=${t('sharing.views')}>
+    <nav class="ag-tabs" aria-label=${t('sharing.views')} ref=${navRef}>
       <ul>
         ${TABS.map(
           (tab) => html`
@@ -194,6 +198,7 @@ function Tabs({ current, counts }) {
           </li>`,
         )}
       </ul>
+      <span class="ag-tabs-mark" aria-hidden="true" ref=${markRef}></span>
     </nav>`;
 }
 

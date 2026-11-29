@@ -7,20 +7,27 @@ using only `httpx` and the Python standard library.
 
 Security properties:
 - All traffic runs over `httpx.Client(..., trust_env=False, follow_redirects=False)`
-  with explicit timeouts so untrusted environment proxy variables or HTTP
-  redirects cannot hijack metadata tokens or GCS requests.
+  with explicit timeouts and `Accept-Encoding: identity` so untrusted
+  environment proxy variables, HTTP redirects, or compression bombs cannot
+  hijack metadata tokens, exhaust enclave RAM, or corrupt GCS requests.
+- Responses are streamed via `httpx.Client.stream(...)` with `iter_raw()` and
+  strict per-endpoint byte caps; non-2xx responses close the stream without
+  reading the body, and non-identity `Content-Encoding` is rejected fail-closed.
 - OAuth2 bearer tokens are fetched from the GCE Metadata Server under a lock,
-  validated strictly, cached with a 60-second refresh margin, and never included
-  in `repr()`, logs, or exceptions.
-- GCS buckets are untrusted storage: `__iter__` strictly filters object names
-  against `r"\\A([0-9]{12})\\.snapshot\\Z"` (snapshots) and `BLOB_KEY` (blobs),
-  silently ignoring any stray objects or nested paths.
+  validated as printable US-ASCII (`<= 8192` bytes) with bounded `expires_in`,
+  cached with a 60-second refresh margin, and never included in `repr()`, logs,
+  or exceptions.
+- GCS buckets are untrusted storage: `__iter__` passes `delimiter="/"` and
+  strictly filters object names against `r"\\A([0-9]{12})\\.snapshot\\Z"`
+  (snapshots) and `BLOB_KEY` (blobs), ignoring any stray or nested objects.
 - `__contains__` uses metadata-only `GET ...?fields=name` rather than
   `alt=media`, avoiding multi-megabyte downloads just to check existence.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
 import re
@@ -33,7 +40,9 @@ from typing import Protocol, Self
 
 import httpx
 
-from anagram.network.matching.enclave.archive import BLOB_KEY
+from anagram.core.crypto import aead
+from anagram.network.matching.enclave.archive import AEAD_TAG_LEN, ARCHIVE_BUCKETS, BLOB_KEY
+from anagram.network.matching.enclave.state import SNAPSHOT_SIZES
 
 GCS_API_BASE_URL = "https://storage.googleapis.com"
 METADATA_TOKEN_URL = (
@@ -44,12 +53,23 @@ DEFAULT_METADATA_TIMEOUT_SECONDS = 5.0
 DEFAULT_GCS_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_BACKOFF_BASE_SECONDS = 0.25
-DEFAULT_MAX_LIST_PAGES = 10_000
+DEFAULT_MAX_LIST_PAGES = 1_000
+
+MAX_METADATA_TOKEN_BYTES = 16 * 1024
+MAX_CONTROL_RESPONSE_BYTES = 256 * 1024
+MAX_LIST_PAGE_BYTES = 4 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = max(SNAPSHOT_SIZES) + 4096
+MAX_BLOB_BYTES = max(ARCHIVE_BUCKETS) + aead.NONCE_LEN + AEAD_TAG_LEN
+MAX_BEARER_TOKEN_LEN = 8192
+MAX_OBJECT_NAME_UTF8_BYTES = 1024
+MAX_PAGE_TOKEN_LEN = 4096
+MAX_TOKEN_EXPIRES_IN_SECONDS = 86_400.0
+_BOOL_PROBE_MAX_RESULTS = 100
 
 _BUCKET_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]\Z")
 _SNAPSHOT_SUFFIX_RE = re.compile(r"\A([0-9]{12})\.snapshot\Z")
 _MAX_SNAPSHOT_COUNTER = 999_999_999_999
-_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_BACKOFF_SECONDS = 4.0
 
 log = logging.getLogger("anagram.services.gcs")
@@ -73,6 +93,29 @@ def _validate_bucket(bucket: str) -> str:
     return bucket
 
 
+def _validate_url(
+    url: str,
+    *,
+    allowed_schemes: frozenset[str],
+    allow_query: bool,
+    label: str,
+) -> str:
+    if not url or _has_control_chars(url):
+        raise ValueError(f"{label} contains forbidden characters")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in allowed_schemes:
+        raise ValueError(f"{label} must use an allowed scheme")
+    if not parsed.hostname:
+        raise ValueError(f"{label} must include a hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{label} must not include userinfo")
+    if parsed.fragment:
+        raise ValueError(f"{label} must not include a fragment")
+    if not allow_query and parsed.query:
+        raise ValueError(f"{label} must not include a query string")
+    return url
+
+
 def _normalize_prefix(prefix: str) -> str:
     if _has_control_chars(prefix) or "?" in prefix or "#" in prefix:
         raise ValueError("GCS prefix contains forbidden characters")
@@ -89,7 +132,12 @@ def _normalize_prefix(prefix: str) -> str:
 
 
 def _validate_object_name(object_name: str) -> str:
-    if not object_name or _has_control_chars(object_name):
+    if (
+        not object_name
+        or object_name in (".", "..")
+        or _has_control_chars(object_name)
+        or len(object_name.encode("utf-8")) > MAX_OBJECT_NAME_UTF8_BYTES
+    ):
         raise ValueError("invalid GCS object name")
     return object_name
 
@@ -97,8 +145,8 @@ def _validate_object_name(object_name: str) -> str:
 def _validate_bearer_token(value: object) -> str:
     if (
         not isinstance(value, str)
-        or not value
-        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value)
+        or not (1 <= len(value) <= MAX_BEARER_TOKEN_LEN)
+        or not all(0x21 <= ord(ch) <= 0x7E for ch in value)
     ):
         raise GcsError("invalid OAuth2 access token")
     return value
@@ -107,10 +155,52 @@ def _validate_bearer_token(value: object) -> str:
 def _validate_expires_in(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise GcsError("metadata token 'expires_in' must be a positive number")
-    expires_in = float(value)
+    try:
+        expires_in = float(value)
+    except OverflowError:
+        raise GcsError("metadata token 'expires_in' overflow") from None
     if not math.isfinite(expires_in) or expires_in <= 0.0:
         raise GcsError("metadata token 'expires_in' must be a positive finite number")
-    return expires_in
+    return min(expires_in, MAX_TOKEN_EXPIRES_IN_SECONDS)
+
+
+def _check_identity_encoding(response: httpx.Response, label: str) -> None:
+    for header_val in response.headers.get_list("content-encoding"):
+        for part in header_val.split(","):
+            if part.strip().lower() not in ("", "identity"):
+                raise GcsError(f"{label} returned unsupported Content-Encoding")
+
+
+def _read_bounded_body(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    label: str,
+    discard: bool = False,
+) -> bytes:
+    """Read an HTTP response stream via `iter_raw()` with strict encoding & size caps."""
+    _check_identity_encoding(response, label)
+    for raw_len in response.headers.get_list("content-length"):
+        stripped = raw_len.strip()
+        if stripped.isdigit() and int(stripped) > max_bytes:
+            raise GcsError(f"{label} response exceeds maximum size")
+    if response.is_stream_consumed:
+        # In-memory responses (e.g. httpx.MockTransport with content=/json=) pre-populate content.
+        raw = response.content
+        if len(raw) > max_bytes:
+            raise GcsError(f"{label} response exceeds maximum size")
+        return b"" if discard else raw
+    total = 0
+    chunks: list[bytes] = []
+    for chunk in response.iter_raw():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise GcsError(f"{label} response exceeds maximum size")
+        if not discard:
+            chunks.append(chunk)
+    return b"" if discard else b"".join(chunks)
 
 
 def parse_gcs_uri(uri: str) -> tuple[str, str]:
@@ -174,7 +264,12 @@ class MetadataTokenProvider:
     ) -> None:
         if refresh_margin < 0.0 or not math.isfinite(refresh_margin):
             raise ValueError("refresh_margin must be a non-negative finite number")
-        self._url = url
+        self._url = _validate_url(
+            url,
+            allowed_schemes=frozenset({"http", "https"}),
+            allow_query=True,
+            label="metadata URL",
+        )
         self._refresh_margin = refresh_margin
         self._clock = clock
         self._lock = threading.Lock()
@@ -216,14 +311,23 @@ class MetadataTokenProvider:
 
     def _fetch_locked(self, now: float) -> str:
         try:
-            response = self._http.get(self._url, headers={"Metadata-Flavor": "Google"})
+            with self._http.stream(
+                "GET",
+                self._url,
+                headers={"Metadata-Flavor": "Google", "Accept-Encoding": "identity"},
+            ) as response:
+                if response.status_code != 200:
+                    raise GcsError(f"metadata token endpoint returned HTTP {response.status_code}")
+                raw = _read_bounded_body(
+                    response,
+                    max_bytes=MAX_METADATA_TOKEN_BYTES,
+                    label="metadata token",
+                )
         except httpx.HTTPError as exc:
             raise GcsError(f"metadata token request failed: {type(exc).__name__}") from None
-        if response.status_code != 200:
-            raise GcsError(f"metadata token endpoint returned HTTP {response.status_code}")
         try:
-            payload: object = response.json()
-        except ValueError:
+            payload: object = json.loads(raw)
+        except (ValueError, RecursionError):
             raise GcsError("metadata token response is not valid JSON") from None
         if not isinstance(payload, dict):
             raise GcsError("metadata token response must be a JSON object")
@@ -261,8 +365,12 @@ def _parse_list_page(payload: object) -> tuple[list[str], str | None]:
     next_token = payload.get("nextPageToken")
     if next_token is None or next_token == "":
         return names, None
-    if not isinstance(next_token, str):
-        raise GcsError("GCS list response 'nextPageToken' must be a string")
+    if (
+        not isinstance(next_token, str)
+        or len(next_token) > MAX_PAGE_TOKEN_LEN
+        or _has_control_chars(next_token)
+    ):
+        raise GcsError("GCS list response 'nextPageToken' is invalid")
     return names, next_token
 
 
@@ -282,8 +390,12 @@ class GcsClient:
         sleep: Callable[[float], None] = time.sleep,
         max_list_pages: int = DEFAULT_MAX_LIST_PAGES,
     ) -> None:
-        if not base_url.startswith("https://"):
-            raise ValueError("GCS base_url must use https://")
+        validated_base_url = _validate_url(
+            base_url,
+            allowed_schemes=frozenset({"https"}),
+            allow_query=False,
+            label="GCS base_url",
+        )
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
         if backoff_base < 0.0 or not math.isfinite(backoff_base):
@@ -299,13 +411,18 @@ class GcsClient:
         self._backoff_base = backoff_base
         self._sleep = sleep
         self._max_list_pages = max_list_pages
-        self._http = httpx.Client(
-            base_url=base_url.rstrip("/"),
-            transport=transport,
-            timeout=timeout,
-            follow_redirects=False,
-            trust_env=False,
-        )
+        try:
+            self._http = httpx.Client(
+                base_url=validated_base_url.rstrip("/"),
+                transport=transport,
+                timeout=timeout,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        except BaseException:
+            if self._owns_token_provider:
+                self._token_provider.close()
+            raise
 
     @property
     def bucket(self) -> str:
@@ -324,26 +441,40 @@ class GcsClient:
         method: str,
         path: str,
         *,
+        max_bytes: int,
+        discard_body: bool = False,
         params: Mapping[str, str] | None = None,
         content: bytes | None = None,
         headers: Mapping[str, str] | None = None,
-    ) -> httpx.Response:
+    ) -> tuple[int, bytes, bool]:
         token = self._token_provider.token()
         refreshed_on_401 = False
         attempt = 0
         while True:
-            req_headers = {"Authorization": f"Bearer {token}"}
+            req_headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept-Encoding": "identity",
+            }
             if headers:
                 req_headers.update(headers)
             try:
-                response = self._http.request(
+                with self._http.stream(
                     method,
                     path,
                     params=params,
                     content=content,
                     headers=req_headers,
-                )
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+                ) as response:
+                    status = response.status_code
+                    if 200 <= status < 300:
+                        body = _read_bounded_body(
+                            response,
+                            max_bytes=max_bytes,
+                            label=f"GCS {method}",
+                            discard=discard_body,
+                        )
+                        return status, body, attempt > 0
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 attempt += 1
                 if attempt >= self._max_attempts:
                     raise GcsError(
@@ -361,105 +492,175 @@ class GcsClient:
             except httpx.HTTPError as exc:
                 raise GcsError(f"GCS {method} transport error: {type(exc).__name__}") from None
 
-            if response.status_code == 401 and not refreshed_on_401:
+            if status == 401 and not refreshed_on_401:
                 refreshed_on_401 = True
                 token = self._token_provider.force_refresh(stale_token=token)
                 continue
 
-            if response.status_code in _RETRYABLE_STATUS_CODES:
+            if status in _RETRYABLE_STATUS_CODES:
                 attempt += 1
                 if attempt >= self._max_attempts:
                     raise GcsError(
-                        f"GCS {method} failed with HTTP {response.status_code} "
-                        f"after {attempt} attempts"
+                        f"GCS {method} failed with HTTP {status} after {attempt} attempts"
                     )
                 log.warning(
                     "GCS %s HTTP %d, retry %d/%d",
                     method,
-                    response.status_code,
+                    status,
                     attempt,
                     self._max_attempts,
                 )
                 self._sleep(self._backoff_delay(attempt))
                 continue
 
-            return response
+            return status, b"", attempt > 0
 
     def exists(self, object_name: str) -> bool:
         """Metadata-only existence check (`GET .../o/{encoded}?fields=name`)."""
-        response = self._request("GET", self._object_path(object_name), params={"fields": "name"})
-        if response.status_code == 404:
+        status, _, _ = self._request(
+            "GET",
+            self._object_path(object_name),
+            max_bytes=MAX_CONTROL_RESPONSE_BYTES,
+            discard_body=True,
+            params={"fields": "name"},
+        )
+        if status == 404:
             return False
-        if response.status_code != 200:
-            raise GcsError(f"GCS exists failed with HTTP {response.status_code}")
+        if status != 200:
+            raise GcsError(f"GCS exists failed with HTTP {status}")
         return True
 
-    def get(self, object_name: str) -> bytes:
-        """Download object bytes (`GET .../o/{encoded}?alt=media`)."""
-        response = self._request("GET", self._object_path(object_name), params={"alt": "media"})
-        if response.status_code == 404:
+    def get(self, object_name: str, *, max_bytes: int = MAX_SNAPSHOT_BYTES) -> bytes:
+        """Download object bytes (`GET .../o/{encoded}?alt=media`) with a hard size cap."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be at least 1")
+        status, body, _ = self._request(
+            "GET",
+            self._object_path(object_name),
+            max_bytes=max_bytes,
+            params={"alt": "media"},
+        )
+        if status == 404:
             raise KeyError(object_name)
-        if response.status_code != 200:
-            raise GcsError(f"GCS get failed with HTTP {response.status_code}")
-        return response.content
+        if status != 200:
+            raise GcsError(f"GCS get failed with HTTP {status}")
+        return body
 
     def put(self, object_name: str, data: bytes) -> None:
         """Atomically upload object bytes via media upload."""
         validated = _validate_object_name(object_name)
-        response = self._request(
+        status, _, _ = self._request(
             "POST",
             f"/upload/storage/v1/b/{self._bucket}/o",
+            max_bytes=MAX_CONTROL_RESPONSE_BYTES,
+            discard_body=True,
             params={"uploadType": "media", "name": validated},
             content=data,
             headers={"Content-Type": "application/octet-stream"},
         )
-        if response.status_code not in (200, 201):
-            raise GcsError(f"GCS put failed with HTTP {response.status_code}")
+        if status not in (200, 201):
+            raise GcsError(f"GCS put failed with HTTP {status}")
 
     def delete(self, object_name: str) -> None:
-        """Delete an object (`DELETE .../o/{encoded}`)."""
-        response = self._request("DELETE", self._object_path(object_name))
-        if response.status_code == 404:
-            raise KeyError(object_name)
-        if response.status_code not in (200, 204):
-            raise GcsError(f"GCS delete failed with HTTP {response.status_code}")
+        """Delete an object (`DELETE .../o/{encoded}`).
 
-    def list_names(self, prefix: str) -> list[str]:
-        """List all object names matching `prefix`, following pagination safely."""
+        A `404` returned on a transient retry is treated as idempotent success;
+        a first-attempt `404` raises `KeyError`.
+        """
+        status, _, retried = self._request(
+            "DELETE",
+            self._object_path(object_name),
+            max_bytes=MAX_CONTROL_RESPONSE_BYTES,
+            discard_body=True,
+        )
+        if status == 404:
+            if retried:
+                return
+            raise KeyError(object_name)
+        if status not in (200, 204):
+            raise GcsError(f"GCS delete failed with HTTP {status}")
+
+    def iter_name_pages(
+        self,
+        prefix: str,
+        *,
+        delimiter: str | None = None,
+        max_pages: int | None = None,
+        max_results: int | None = None,
+    ) -> Iterator[list[str]]:
+        """Yield pages of object names matching `prefix`, guarding pagination safely."""
         if _has_control_chars(prefix):
             raise ValueError("GCS list prefix contains control characters")
+        if delimiter is not None and _has_control_chars(delimiter):
+            raise ValueError("GCS list delimiter contains control characters")
+        page_limit = self._max_list_pages if max_pages is None else max_pages
+        if page_limit < 1:
+            raise ValueError("max_pages must be at least 1")
+        if max_results is not None and max_results < 1:
+            raise ValueError("max_results must be at least 1")
+
         path = f"/storage/v1/b/{self._bucket}/o"
-        names: list[str] = []
-        seen_tokens: set[str] = set()
+        seen_tokens: set[bytes] = set()
         page_token: str | None = None
-        for _ in range(self._max_list_pages):
+        for _ in range(page_limit):
             params: dict[str, str] = {
                 "prefix": prefix,
                 "fields": "items(name),nextPageToken",
             }
+            if delimiter is not None:
+                params["delimiter"] = delimiter
+            if max_results is not None:
+                params["maxResults"] = str(max_results)
             if page_token is not None:
                 params["pageToken"] = page_token
-            response = self._request("GET", path, params=params)
-            if response.status_code != 200:
-                raise GcsError(f"GCS list failed with HTTP {response.status_code}")
+            status, body, _ = self._request(
+                "GET",
+                path,
+                max_bytes=MAX_LIST_PAGE_BYTES,
+                params=params,
+            )
+            if status != 200:
+                raise GcsError(f"GCS list failed with HTTP {status}")
             try:
-                payload: object = response.json()
-            except ValueError:
+                payload: object = json.loads(body)
+            except (ValueError, RecursionError):
                 raise GcsError("GCS list response is not valid JSON") from None
             page_names, next_token = _parse_list_page(payload)
-            names.extend(page_names)
+            yield page_names
             if next_token is None:
-                return names
-            if next_token in seen_tokens:
+                return
+            digest = hashlib.sha256(next_token.encode("utf-8")).digest()
+            if digest in seen_tokens:
                 raise GcsError("GCS list response repeated nextPageToken")
-            seen_tokens.add(next_token)
+            seen_tokens.add(digest)
             page_token = next_token
         raise GcsError("GCS list exceeded maximum page limit")
 
+    def list_names(
+        self,
+        prefix: str,
+        *,
+        delimiter: str | None = None,
+        max_pages: int | None = None,
+        max_results: int | None = None,
+    ) -> list[str]:
+        """List all object names matching `prefix`, following pagination safely."""
+        names: list[str] = []
+        for page in self.iter_name_pages(
+            prefix,
+            delimiter=delimiter,
+            max_pages=max_pages,
+            max_results=max_results,
+        ):
+            names.extend(page)
+        return names
+
     def close(self) -> None:
-        self._http.close()
-        if self._owns_token_provider:
-            self._token_provider.close()
+        try:
+            self._http.close()
+        finally:
+            if self._owns_token_provider:
+                self._token_provider.close()
 
     def __enter__(self) -> Self:
         return self
@@ -489,10 +690,16 @@ class GcsSnapshots(MutableMapping[int, bytes]):
             raise KeyError(counter)
         return f"{self._prefix}{counter:012d}.snapshot"
 
+    def _match_name(self, name: str) -> int | None:
+        if not name.startswith(self._prefix):
+            return None
+        match = _SNAPSHOT_SUFFIX_RE.match(name[len(self._prefix) :])
+        return int(match.group(1)) if match is not None else None
+
     def __getitem__(self, counter: int) -> bytes:
         obj = self._object_name(counter)
         try:
-            return self._client.get(obj)
+            return self._client.get(obj, max_bytes=MAX_SNAPSHOT_BYTES)
         except KeyError:
             raise KeyError(counter) from None
 
@@ -513,15 +720,22 @@ class GcsSnapshots(MutableMapping[int, bytes]):
             return False
         return self._client.exists(obj)
 
+    def __bool__(self) -> bool:
+        for page in self._client.iter_name_pages(
+            self._prefix,
+            delimiter="/",
+            max_results=_BOOL_PROBE_MAX_RESULTS,
+        ):
+            if any(self._match_name(name) is not None for name in page):
+                return True
+        return False
+
     def _counters(self) -> list[int]:
         found: set[int] = set()
-        for name in self._client.list_names(self._prefix):
-            if not name.startswith(self._prefix):
-                continue
-            suffix = name[len(self._prefix) :]
-            match = _SNAPSHOT_SUFFIX_RE.match(suffix)
-            if match is not None:
-                found.add(int(match.group(1)))
+        for name in self._client.list_names(self._prefix, delimiter="/"):
+            counter = self._match_name(name)
+            if counter is not None:
+                found.add(counter)
         return sorted(found)
 
     def __iter__(self) -> Iterator[int]:
@@ -547,10 +761,21 @@ class GcsBlobs(MutableMapping[str, bytes]):
             raise KeyError(key)
         return f"{self._prefix}{key}.blob"
 
+    def _match_name(self, name: str) -> str | None:
+        if not name.startswith(self._prefix):
+            return None
+        suffix = name[len(self._prefix) :]
+        if not suffix.endswith(".blob"):
+            return None
+        stem = suffix[: -len(".blob")]
+        if "\n" not in stem and BLOB_KEY.fullmatch(stem) is not None:
+            return stem
+        return None
+
     def __getitem__(self, key: str) -> bytes:
         obj = self._object_name(key)
         try:
-            return self._client.get(obj)
+            return self._client.get(obj, max_bytes=MAX_BLOB_BYTES)
         except KeyError:
             raise KeyError(key) from None
 
@@ -571,17 +796,22 @@ class GcsBlobs(MutableMapping[str, bytes]):
             return False
         return self._client.exists(obj)
 
+    def __bool__(self) -> bool:
+        for page in self._client.iter_name_pages(
+            self._prefix,
+            delimiter="/",
+            max_results=_BOOL_PROBE_MAX_RESULTS,
+        ):
+            if any(self._match_name(name) is not None for name in page):
+                return True
+        return False
+
     def _keys(self) -> list[str]:
         found: set[str] = set()
-        for name in self._client.list_names(self._prefix):
-            if not name.startswith(self._prefix):
-                continue
-            suffix = name[len(self._prefix) :]
-            if not suffix.endswith(".blob"):
-                continue
-            stem = suffix[: -len(".blob")]
-            if "\n" not in stem and BLOB_KEY.fullmatch(stem) is not None:
-                found.add(stem)
+        for name in self._client.list_names(self._prefix, delimiter="/"):
+            key = self._match_name(name)
+            if key is not None:
+                found.add(key)
         return sorted(found)
 
     def __iter__(self) -> Iterator[str]:
@@ -618,6 +848,9 @@ def open_snapshot_stores(
             gcs_client = client
             closer = _noop
         return GcsSnapshots(gcs_client, prefix), GcsBlobs(gcs_client, prefix), closer
+
+    if loc.lower().startswith("gs:"):
+        raise ValueError("malformed GCS URI: pass 'gs://bucket[/prefix]' as str, not Path")
 
     if client is not None:
         raise ValueError("client parameter is only valid for gs:// locations")

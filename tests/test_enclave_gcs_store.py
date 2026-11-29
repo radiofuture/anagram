@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import threading
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,9 +22,15 @@ from anagram.network.matching.enclave.journal import Journal
 from anagram.network.matching.enclave.simulated_engines import FakeEmbedder
 from anagram.network.matching.enclave.state import SNAPSHOT_SIZES
 from anagram.network.matching.enclave.vector_index import VectorIndex
+from anagram.network.matching.hosting import gcs as gcs_mod
 from anagram.network.matching.hosting.enclave import DiskBlobs, DiskSnapshots
 from anagram.network.matching.hosting.gcs import (
     GCS_API_BASE_URL,
+    MAX_BLOB_BYTES,
+    MAX_LIST_PAGE_BYTES,
+    MAX_METADATA_TOKEN_BYTES,
+    MAX_SNAPSHOT_BYTES,
+    MAX_TOKEN_EXPIRES_IN_SECONDS,
     METADATA_TOKEN_URL,
     GcsBlobs,
     GcsClient,
@@ -49,10 +56,12 @@ class FakeGcsServer:
     bucket: str = BUCKET
     expected_auth: str = "valid-bearer-value"
     page_size: int = 100
+    ignore_delimiter: bool = False
     objects: dict[str, bytes] = field(default_factory=dict)
     requests: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Accept-Encoding") == "identity"
         raw_path, _, raw_query = request.url.raw_path.decode("ascii").partition("?")
         params = dict(urllib.parse.parse_qsl(raw_query, keep_blank_values=True))
         self.requests.append((request.method, raw_path, params))
@@ -77,13 +86,22 @@ class FakeGcsServer:
         if request.method == "GET" and raw_path == api_prefix:
             prefix = params.get("prefix", "")
             assert params.get("fields") == "items(name),nextPageToken"
-            matched = sorted(name for name in self.objects if name.startswith(prefix))
+            delimiter = params.get("delimiter")
+            matched = sorted(
+                name
+                for name in self.objects
+                if name.startswith(prefix)
+                and (self.ignore_delimiter or not delimiter or delimiter not in name[len(prefix) :])
+            )
+            eff_page_size = self.page_size
+            if "maxResults" in params:
+                eff_page_size = min(eff_page_size, int(params["maxResults"]))
             start = int(params.get("pageToken", "0"))
-            chunk = matched[start : start + self.page_size]
+            chunk = matched[start : start + eff_page_size]
             body: dict[str, object] = {}
             if chunk:
                 body["items"] = [{"name": n} for n in chunk]
-            next_start = start + self.page_size
+            next_start = start + eff_page_size
             if next_start < len(matched):
                 body["nextPageToken"] = str(next_start)
             return httpx.Response(200, json=body)
@@ -703,8 +721,25 @@ def test_gcs_transient_503_and_connect_error_retries() -> None:
 
 
 def test_gcs_client_constructor_validation() -> None:
-    with pytest.raises(ValueError, match="https://"):
-        GcsClient(BUCKET, base_url="http://storage.googleapis.com")
+    for bad_base in (
+        "http://storage.googleapis.com",
+        "https:///no-host",
+        "https://user:pass@storage.googleapis.com",
+        "https://storage.googleapis.com?foo=1",
+        "https://storage.googleapis.com#frag",
+        "https://storage.googleapis.com\n",
+    ):
+        with pytest.raises(ValueError):
+            GcsClient(BUCKET, base_url=bad_base)
+    for bad_meta_url in (
+        "file:///etc/passwd",
+        "http:///no-host/token",
+        "http://user:pass@metadata.google.internal/token",
+        "http://metadata.google.internal/token#frag",
+        "http://metadata.google.internal/token\n",
+    ):
+        with pytest.raises(ValueError):
+            MetadataTokenProvider(url=bad_meta_url)
     with pytest.raises(ValueError, match="bucket"):
         GcsClient("INVALID_BUCKET")
     with pytest.raises(ValueError, match="max_attempts"):
@@ -942,3 +977,533 @@ def test_end_to_end_journal_archive_and_standby_vector_reload_over_gcs() -> None
         assert json.dumps(reloaded_cards[c3["id"]], sort_keys=True) == json.dumps(
             c3, sort_keys=True
         )
+
+
+# ---------------------------------------------------------------------------
+# 5. TEE security audit regression tests (HIGH-1..3, MEDIUM-1..3, LOW-1..3)
+# ---------------------------------------------------------------------------
+
+
+class _UnreadGuardStream(httpx.SyncByteStream):
+    """Stream that fails if iterated and records whether close() was called."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        raise AssertionError("non-2xx response body must not be read")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _ChunkStream(httpx.SyncByteStream):
+    """Chunked stream without Content-Length for testing streaming size caps."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.chunks_read = 0
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self._chunks:
+            self.chunks_read += 1
+            yield chunk
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_accept_encoding_identity_and_non_2xx_stream_closed_unread() -> None:
+    """HIGH-1: Accept-Encoding: identity on all calls; non-2xx closes stream without reading."""
+    meta_stream = _UnreadGuardStream()
+
+    def meta_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Accept-Encoding") == "identity"
+        return httpx.Response(500, stream=meta_stream)
+
+    with MetadataTokenProvider(transport=httpx.MockTransport(meta_handler)) as provider:
+        with pytest.raises(GcsError, match="500"):
+            provider.token()
+    assert meta_stream.closed is True
+
+    gcs_stream = _UnreadGuardStream()
+
+    def gcs_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Accept-Encoding") == "identity"
+        return httpx.Response(404, stream=gcs_stream)
+
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(gcs_handler),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(KeyError):
+            client.get("snapshots/000000000000.snapshot")
+    assert gcs_stream.closed is True
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "br", "deflate", "identity, gzip"])
+def test_compressed_content_encoding_rejected_everywhere(encoding: str) -> None:
+    """HIGH-1: Reject any Content-Encoding other than absent or 'identity' before reading."""
+    gz_meta = gzip.compress(b'{"access_token":"tok","expires_in":300}')
+    meta_stream = _ChunkStream([gz_meta])
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                stream=meta_stream,
+                headers={"Content-Encoding": encoding},
+            )
+        )
+    ) as provider:
+        with pytest.raises(GcsError, match="Content-Encoding"):
+            provider.token()
+    assert meta_stream.chunks_read == 0
+    assert meta_stream.closed is True
+
+    gz_list = gzip.compress(b'{"items":[]}')
+
+    def gcs_compressed(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            stream=_ChunkStream([gz_list]),
+            headers={"Content-Encoding": encoding},
+        )
+
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(gcs_compressed),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(GcsError, match="Content-Encoding"):
+            client.get("snapshots/000000000000.snapshot")
+        with pytest.raises(GcsError, match="Content-Encoding"):
+            client.exists("snapshots/000000000000.snapshot")
+        with pytest.raises(GcsError, match="Content-Encoding"):
+            client.list_names("snapshots/")
+
+
+def test_bounded_streaming_size_caps_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HIGH-1: Enforce strict byte caps on metadata, snapshots, blobs, and list pages."""
+    # 1. Oversized metadata response via streaming chunks stops early.
+    meta_chunks = _ChunkStream([b"x" * 8192, b"x" * 8192, b"x" * 8192, b"x" * 8192])
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=meta_chunks))
+    ) as provider:
+        with pytest.raises(GcsError, match="maximum size"):
+            provider.token()
+    assert meta_chunks.closed is True
+    assert meta_chunks.chunks_read == 3  # stopped immediately once > 16 KiB
+
+    # 2. Oversized metadata response rejected upfront via Content-Length.
+    guard = _UnreadGuardStream()
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"Content-Length": str(MAX_METADATA_TOKEN_BYTES + 1)},
+                stream=guard,
+            )
+        )
+    ) as provider:
+        with pytest.raises(GcsError, match="maximum size"):
+            provider.token()
+    assert guard.closed is True
+
+    # 3. Oversized snapshot (> MAX_SNAPSHOT_BYTES) rejected upfront via Content-Length.
+    snap_guard = _UnreadGuardStream()
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"Content-Length": str(MAX_SNAPSHOT_BYTES + 1)},
+                stream=snap_guard,
+            )
+        ),
+        sleep=lambda _: None,
+    ) as client:
+        snaps = GcsSnapshots(client, PREFIX)
+        with pytest.raises(GcsError, match="maximum size"):
+            _ = snaps[0]
+    assert snap_guard.closed is True
+
+    # 4. Oversized blob (> MAX_BLOB_BYTES) rejected upfront via Content-Length AND streaming.
+    blob_guard = _UnreadGuardStream()
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"Content-Length": str(MAX_BLOB_BYTES + 1)},
+                stream=blob_guard,
+            )
+        ),
+        sleep=lambda _: None,
+    ) as client:
+        blobs = GcsBlobs(client, PREFIX)
+        with pytest.raises(GcsError, match="maximum size"):
+            _ = blobs[VALID_BLOB_KEY]
+    assert blob_guard.closed is True
+
+    monkeypatch.setattr(gcs_mod, "MAX_BLOB_BYTES", 32)
+    blob_chunks = _ChunkStream([b"a" * 20, b"b" * 20, b"c" * 20])
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=blob_chunks)),
+        sleep=lambda _: None,
+    ) as client:
+        blobs = GcsBlobs(client, PREFIX)
+        with pytest.raises(GcsError, match="maximum size"):
+            _ = blobs[VALID_BLOB_KEY]
+    assert blob_chunks.closed is True
+    assert blob_chunks.chunks_read == 2
+
+    # 5. Oversized list page (> MAX_LIST_PAGE_BYTES) rejected upfront.
+    list_guard = _UnreadGuardStream()
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                headers={"Content-Length": str(MAX_LIST_PAGE_BYTES + 1)},
+                stream=list_guard,
+            )
+        ),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(GcsError, match="maximum size"):
+            client.list_names("snapshots/")
+    assert list_guard.closed is True
+
+
+def test_list_delimiter_and_next_page_token_validation() -> None:
+    """HIGH-1: GcsSnapshots/GcsBlobs send delimiter='/' and reject bad nextPageToken."""
+    # Even if an untrusted server ignores delimiter='/', client regex still filters nested names.
+    server = FakeGcsServer(ignore_delimiter=True)
+    server.objects[f"{PREFIX}snapshots/000000000001.snapshot"] = b"ok"
+    server.objects[f"{PREFIX}snapshots/nested/000000000002.snapshot"] = b"nested"
+    server.objects[f"{PREFIX}blobs/{VALID_BLOB_KEY}.blob"] = b"ok-blob"
+    server.objects[f"{PREFIX}blobs/nested/{VALID_BLOB_KEY}.blob"] = b"nested-blob"
+
+    with server.client() as client:
+        snaps = GcsSnapshots(client, PREFIX)
+        blobs = GcsBlobs(client, PREFIX)
+        server.requests.clear()
+        assert [c for c in snaps] == [1]
+        assert server.requests[-1][2]["delimiter"] == "/"
+        server.requests.clear()
+        assert [k for k in blobs] == [VALID_BLOB_KEY]
+        assert server.requests[-1][2]["delimiter"] == "/"
+
+    # Oversized and control-char nextPageToken rejected fail-closed.
+    for bad_token in ("x" * 4097, "bad\ntoken", "bad\x00token"):
+        with GcsClient(
+            BUCKET,
+            token_provider=StaticTokenProvider("tok"),
+            transport=httpx.MockTransport(
+                lambda _, tok=bad_token: httpx.Response(
+                    200, json={"items": [], "nextPageToken": tok}
+                )
+            ),
+            sleep=lambda _: None,
+        ) as client:
+            with pytest.raises(GcsError, match="nextPageToken"):
+                client.list_names("snapshots/")
+
+
+@pytest.mark.parametrize(
+    "bad_bearer",
+    [
+        "tok-\u00e9",
+        "tok-\u2603",
+        "tok with space",
+        "a" * 8193,
+    ],
+)
+def test_bearer_token_rejects_non_ascii_and_oversized_without_leaking(bad_bearer: str) -> None:
+    """HIGH-2: Printable US-ASCII <= 8192 chars only; never leaks token value."""
+    with pytest.raises(GcsError) as exc_static:
+        StaticTokenProvider(bad_bearer)
+    assert bad_bearer not in str(exc_static.value)
+
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"access_token": bad_bearer, "expires_in": 300})
+        )
+    ) as provider:
+        with pytest.raises(GcsError) as exc_meta:
+            provider.token()
+        assert bad_bearer not in str(exc_meta.value)
+
+
+def test_object_name_rejects_dot_segments_and_oversized_names() -> None:
+    """HIGH-3: Reject '.', '..', and >1024 UTF-8 byte object names before HTTP calls."""
+    server = FakeGcsServer()
+    with server.client() as client:
+        for bad_name in ("", ".", "..", "a" * 1025, "\u00e9" * 513, "bad\nname"):
+            with pytest.raises(ValueError, match="object name"):
+                client.get(bad_name)
+            with pytest.raises(ValueError, match="object name"):
+                client.exists(bad_name)
+            with pytest.raises(ValueError, match="object name"):
+                client.delete(bad_name)
+            with pytest.raises(ValueError, match="object name"):
+                client.put(bad_name, b"x")
+    assert server.requests == []
+
+
+def test_metadata_expires_in_overflow_clamping_and_json_recursion_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MEDIUM-1: Handle OverflowError on huge int, clamp expires_in, catch RecursionError."""
+    # 1. OverflowError on 10**400 -> GcsError.
+    raw_overflow = b'{"access_token": "tok-overflow", "expires_in": ' + b"1" + b"0" * 400 + b"}"
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=raw_overflow))
+    ) as provider:
+        with pytest.raises(GcsError, match="overflow"):
+            provider.token()
+
+    # 2. Huge finite expires_in is clamped to MAX_TOKEN_EXPIRES_IN_SECONDS (86400s).
+    now = 1_000.0
+    calls = 0
+
+    def huge_exp_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"access_token": f"tok-{calls}", "expires_in": 10_000_000})
+
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(huge_exp_handler),
+        clock=lambda: now,
+    ) as provider:
+        assert provider.token() == "tok-1"
+        now = 1_000.0 + MAX_TOKEN_EXPIRES_IN_SECONDS - 61.0
+        assert provider.token() == "tok-1"
+        assert calls == 1
+        now = 1_000.0 + MAX_TOKEN_EXPIRES_IN_SECONDS - 60.0
+        assert provider.token() == "tok-2"
+        assert calls == 2
+
+    # 3. Real deeply nested JSON triggers RecursionError -> caught as GcsError in list_names.
+    deep_json = (b"[" * 100_000) + (b"]" * 100_000)
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=deep_json)),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(GcsError, match="valid JSON"):
+            client.list_names("snapshots/")
+
+    # And RecursionError during metadata JSON parsing is also caught cleanly as GcsError.
+    def _boom_recursion(_raw: object) -> object:
+        raise RecursionError("deeply nested")
+
+    monkeypatch.setattr(gcs_mod.json, "loads", _boom_recursion)
+    with MetadataTokenProvider(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"{}"))
+    ) as provider:
+        with pytest.raises(GcsError, match="valid JSON"):
+            provider.token()
+
+
+def test_delete_idempotent_on_transient_retry_but_raises_on_first_404() -> None:
+    """MEDIUM-2: 404 after transient retry succeeds; first-attempt or post-401 404 -> KeyError."""
+    # Case A: 503 then 404 -> idempotent success!
+    seq_a = [httpx.Response(503), httpx.Response(404)]
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(lambda _: seq_a.pop(0)),
+        sleep=lambda _: None,
+    ) as client:
+        client.delete("snapshots/000000000001.snapshot")
+    assert seq_a == []
+
+    # Case B: ReadError then 404 -> idempotent success!
+    attempts_b = 0
+
+    def read_err_then_404(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts_b
+        attempts_b += 1
+        if attempts_b == 1:
+            raise httpx.ReadError("reset after commit", request=request)
+        return httpx.Response(404)
+
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(read_err_then_404),
+        sleep=lambda _: None,
+    ) as client:
+        client.delete("snapshots/000000000001.snapshot")
+    assert attempts_b == 2
+
+    # Case C: First-attempt 404 -> KeyError.
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(KeyError):
+            client.delete("snapshots/000000000001.snapshot")
+
+    # Case D: 401 token refresh followed by 404 (not a transient retry) -> KeyError!
+    seq_d = [httpx.Response(401), httpx.Response(404)]
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(lambda _: seq_d.pop(0)),
+        sleep=lambda _: None,
+    ) as client:
+        with pytest.raises(KeyError):
+            client.delete("snapshots/000000000001.snapshot")
+
+
+def test_retries_read_error_write_error_and_http_408() -> None:
+    """MEDIUM-3: NetworkError subclasses (ReadError/WriteError) and HTTP 408 are retried."""
+    sleeps: list[float] = []
+    step = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal step
+        step += 1
+        if step == 1:
+            raise httpx.ReadError("mid-read reset", request=request)
+        if step == 2:
+            return httpx.Response(408)
+        return httpx.Response(200, content=b"recovered-408")
+
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(handler),
+        sleep=sleeps.append,
+    ) as client:
+        assert client.get("snapshots/000000000001.snapshot") == b"recovered-408"
+        assert step == 3
+        assert sleeps == [0.25, 0.5]
+
+    write_step = 0
+
+    def write_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal write_step
+        write_step += 1
+        if write_step == 1:
+            raise httpx.WriteError("broken pipe", request=request)
+        return httpx.Response(200, json={"name": "snapshots/000000000001.snapshot"})
+
+    with GcsClient(
+        BUCKET,
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(write_handler),
+        sleep=lambda _: None,
+    ) as client:
+        client.put("snapshots/000000000001.snapshot", b"data")
+        assert write_step == 2
+
+
+def test_gcs_client_cleanup_guards_and_malformed_gs_path_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """LOW-2 & LOW-3: Cleanup guards on init/close; Path('gs://...') rejected cleanly."""
+    # 1. If httpx.Client init fails inside GcsClient.__init__, owned MetadataTokenProvider closes.
+    closed_providers: list[bool] = []
+    orig_close = MetadataTokenProvider.close
+
+    def tracked_close(self: MetadataTokenProvider) -> None:
+        closed_providers.append(True)
+        orig_close(self)
+
+    monkeypatch.setattr(MetadataTokenProvider, "close", tracked_close)
+    orig_httpx_client = httpx.Client
+
+    def failing_client(*args: object, **kwargs: object) -> httpx.Client:
+        if "base_url" in kwargs:
+            raise RuntimeError("boom during client init")
+        return orig_httpx_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(gcs_mod.httpx, "Client", failing_client)
+    with pytest.raises(RuntimeError, match="boom during client init"):
+        GcsClient(BUCKET)
+    assert closed_providers == [True]
+    monkeypatch.setattr(gcs_mod.httpx, "Client", orig_httpx_client)
+
+    # 2. GcsClient.close() closes owned token provider even if _http.close() raises.
+    closed_providers.clear()
+    client = GcsClient(BUCKET)
+
+    def failing_http_close() -> None:
+        raise RuntimeError("http close failed")
+
+    monkeypatch.setattr(client._http, "close", failing_http_close)
+    with pytest.raises(RuntimeError, match="http close failed"):
+        client.close()
+    assert closed_providers == [True]
+
+    # 3. Path("gs://bucket/prefix") and "gs:/..." raise ValueError and never create local dir.
+    monkeypatch.chdir(tmp_path)
+    for bad_loc in (Path(f"gs://{BUCKET}/prefix"), f"gs:/{BUCKET}/prefix", f"GS://{BUCKET}"):
+        with pytest.raises(ValueError, match="malformed GCS URI"):
+            open_snapshot_stores(bad_loc)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fast_bool_avoids_full_bucket_scan_and_handles_stray_pages() -> None:
+    """LOW-3: __bool__ stops at the first valid match without scanning all pages."""
+    server = FakeGcsServer(page_size=2)
+    with server.client() as client:
+        snaps = GcsSnapshots(client, PREFIX)
+        blobs = GcsBlobs(client, PREFIX)
+
+        # Empty stores return False in 1 request.
+        server.requests.clear()
+        assert bool(snaps) is False
+        assert len(server.requests) == 1
+        server.requests.clear()
+        assert bool(blobs) is False
+        assert len(server.requests) == 1
+
+        # Multi-page populated stores return True on page 1 without scanning pages 2+.
+        for counter in range(6):
+            snaps[counter] = b"s"
+        for seq in range(1, 7):
+            blobs[blob_key(VALID_AID, seq)] = b"b"
+
+        server.requests.clear()
+        assert bool(snaps) is True
+        assert len(server.requests) == 1
+
+        server.requests.clear()
+        assert bool(blobs) is True
+        assert len(server.requests) == 1
+
+    # Page 1 has only stray objects (ASCII '-' < '0'), page 2 has a valid object -> still True!
+    stray_server = FakeGcsServer(page_size=2)
+    stray_server.objects[f"{PREFIX}snapshots/---stray_a.txt"] = b"x"
+    stray_server.objects[f"{PREFIX}snapshots/---stray_b.txt"] = b"x"
+    stray_server.objects[f"{PREFIX}snapshots/000000000005.snapshot"] = b"valid"
+    stray_server.objects[f"{PREFIX}blobs/---stray_a.txt"] = b"x"
+    stray_server.objects[f"{PREFIX}blobs/---stray_b.txt"] = b"x"
+    stray_server.objects[f"{PREFIX}blobs/{VALID_BLOB_KEY}.blob"] = b"valid"
+
+    with stray_server.client() as client:
+        snaps = GcsSnapshots(client, PREFIX)
+        blobs = GcsBlobs(client, PREFIX)
+        stray_server.requests.clear()
+        assert bool(snaps) is True
+        assert len(stray_server.requests) == 2
+        stray_server.requests.clear()
+        assert bool(blobs) is True
+        assert len(stray_server.requests) == 2

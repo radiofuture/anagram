@@ -859,6 +859,100 @@ def test_judge_descriptor_name_and_llama_cpp_cpu_and_gpu_kwargs(
     }
 
 
+def test_engines_from_env_supports_custom_embed_model_and_dim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    embed_dir, judge_file = _make_weights(tmp_path)
+    monkeypatch.setattr(
+        "importlib.util.find_spec", lambda name: object() if name == "llama_cpp" else None
+    )
+    emb = OnnxEmbedder(model="BAAI/bge-large-en-v1.5", dim=1024, model_path=embed_dir)
+    judge = LlmJointJudge(model="Qwen2.5-14B-Instruct-Q4_K_M", model_path=judge_file)
+    descs = real_model_descriptors(emb, judge)
+    factory = engines_from_env(
+        {
+            "ANAGRAM_ENCLAVE_ENGINE": "real",
+            "ANAGRAM_ENCLAVE_EMBED_MODEL": "BAAI/bge-large-en-v1.5",
+            "ANAGRAM_ENCLAVE_EMBED_DIM": "1024",
+            "ANAGRAM_ENCLAVE_JUDGE_MODEL": "Qwen2.5-14B-Instruct-Q4_K_M",
+            "ANAGRAM_ENCLAVE_EMBED_MODEL_PATH": str(embed_dir),
+            "ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH": str(judge_file),
+            "ANAGRAM_ENCLAVE_JUDGE_CTX": "8192",
+        }
+    )
+    built = factory(descs)
+    assert isinstance(built.vectors.embedder, OnnxEmbedder)
+    assert built.vectors.embedder.model == "BAAI/bge-large-en-v1.5"
+    assert built.vectors.embedder.dim == 1024
+
+
+def test_onnx_embedder_rejects_mismatched_vector_dimension_and_count() -> None:
+    emb = OnnxEmbedder(
+        model="BAAI/bge-large-en-v1.5",
+        dim=1024,
+        embed_fn=lambda texts: [[0.5] * 384 for _ in texts],
+    )
+    with pytest.raises(ValueError, match="ANAGRAM_ENCLAVE_EMBED_DIM=384"):
+        emb.embed("hello")
+    with pytest.raises(ValueError, match="ANAGRAM_ENCLAVE_EMBED_DIM=384"):
+        emb.embed_lines([{"text": "hello"}])
+
+    empty_emb = OnnxEmbedder(model="BAAI/bge-small-en-v1.5", dim=8, embed_fn=lambda _texts: [])
+    with pytest.raises(ValueError, match="returned 0 vectors for 1 input"):
+        empty_emb.embed("hello")
+    with pytest.raises(ValueError, match="returned 0 vectors for 2 inputs"):
+        empty_emb.embed_lines([{"text": "a"}, {"text": "b"}])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"embed_dim": 0}, "embed_dim"),
+        ({"embed_dim": -384}, "embed_dim"),
+        ({"embed_dim": 16_385}, "embed_dim"),
+        ({"embed_dim": True}, "embed_dim"),
+        ({"embed_model": ""}, "embed_model"),
+        ({"embed_model": " bad"}, "embed_model"),
+        ({"embed_model": "bad\nmodel"}, "embed_model"),
+        ({"embed_model": "a" * 129}, "embed_model"),
+        ({"judge_timeout": 0}, "timeout"),
+        ({"judge_timeout": -5.0}, "timeout"),
+        ({"judge_timeout": float("nan")}, "timeout"),
+        ({"judge_timeout": float("inf")}, "timeout"),
+        ({"judge_timeout": 3601.0}, "timeout"),
+        ({"judge_timeout": True}, "timeout"),
+        ({"min_score": float("nan")}, "min_score"),
+        ({"min_score": float("inf")}, "min_score"),
+        ({"min_score": 1.5}, "min_score"),
+        ({"min_score": -0.1}, "min_score"),
+        ({"min_score": True}, "min_score"),
+    ],
+)
+def test_real_engines_rejects_invalid_embed_dim_and_min_score(
+    tmp_path: Path, kwargs: dict[str, Any], match: str
+) -> None:
+    embed_dir, judge_file = _make_weights(tmp_path)
+    with pytest.raises(ValueError, match=match):
+        real_engines(
+            "qwen2.5:7b",
+            judge_model_path=judge_file,
+            judge_complete_fn=lambda _s, _u: "",
+            embed_model_path=embed_dir,
+            **kwargs,
+        )
+
+
+def test_real_engines_validates_judge_model_eagerly(tmp_path: Path) -> None:
+    embed_dir, judge_file = _make_weights(tmp_path)
+    with pytest.raises(ValueError, match="prefix"):
+        real_engines(
+            "anagram-llm-judge-v1:qwen2.5:7b",
+            judge_model_path=judge_file,
+            judge_complete_fn=lambda _s, _u: "",
+            embed_model_path=embed_dir,
+        )
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
@@ -900,6 +994,16 @@ def test_llm_judge_and_real_engines_reject_invalid_runtime_options(
 @pytest.mark.parametrize(
     ("env_override", "match"),
     [
+        ({"ANAGRAM_ENCLAVE_EMBED_DIM": "0"}, "embed_dim"),
+        ({"ANAGRAM_ENCLAVE_EMBED_DIM": "-384"}, "embed_dim"),
+        ({"ANAGRAM_ENCLAVE_EMBED_DIM": "16385"}, "embed_dim"),
+        ({"ANAGRAM_ENCLAVE_EMBED_DIM": "large"}, "ANAGRAM_ENCLAVE_EMBED_DIM"),
+        ({"ANAGRAM_ENCLAVE_EMBED_DIM": "３８４"}, "ANAGRAM_ENCLAVE_EMBED_DIM"),
+        ({"ANAGRAM_ENCLAVE_MIN_SCORE": "nan"}, "ANAGRAM_ENCLAVE_MIN_SCORE"),
+        ({"ANAGRAM_ENCLAVE_MIN_SCORE": "０.３"}, "ANAGRAM_ENCLAVE_MIN_SCORE"),
+        ({"ANAGRAM_ENCLAVE_MIN_SCORE": "0.3_0"}, "ANAGRAM_ENCLAVE_MIN_SCORE"),
+        ({"ANAGRAM_ENCLAVE_MIN_SCORE": "-0.1"}, "min_score"),
+        ({"ANAGRAM_ENCLAVE_MIN_SCORE": "1.5"}, "min_score"),
         ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "-2"}, "n_gpu_layers"),
         ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "1025"}, "n_gpu_layers"),
         ({"ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS": "all"}, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS"),

@@ -45,7 +45,7 @@ import httpx
 from anagram.core.canonical import JsonObject, canonical_json
 from anagram.models.embed import DEFAULT_DIM as FASTEMBED_DIM
 from anagram.models.embed import DEFAULT_MODEL as FASTEMBED_MODEL
-from anagram.models.embed import FastEmbedder
+from anagram.models.embed import EmbedderError, FastEmbedder
 from anagram.network.matching.enclave.funnel import (
     Embedder,
     EngineFactory,
@@ -61,8 +61,12 @@ log = logging.getLogger(__name__)
 
 DEFAULT_EMBED_MODEL = FASTEMBED_MODEL
 DEFAULT_EMBED_DIM = FASTEMBED_DIM
+MIN_EMBED_DIM = 1
+MAX_EMBED_DIM = 16_384
+MAX_EMBED_MODEL_NAME = 128
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_TIMEOUT = 30.0
+MAX_TIMEOUT = 3600.0
 DEFAULT_JUDGE_GPU_LAYERS = 0
 MAX_JUDGE_GPU_LAYERS = 1024
 DEFAULT_JUDGE_CTX = 4096
@@ -108,6 +112,7 @@ JUDGE_SYSTEM_PROMPT = (
 
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _ENV_INT = re.compile(r"\A[+-]?[0-9]{1,9}\Z")
+_ENV_FLOAT = re.compile(r"\A[+-]?[0-9]{1,9}(?:\.[0-9]{1,9})?\Z")
 _FIT_VALUES = frozenset({"fit", "pass"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LOOPBACK_ERR = "judge must run inside the enclave on loopback only (127.0.0.1 / ::1 / localhost)"
@@ -240,6 +245,45 @@ def format_line_for_embedding(line: JsonObject) -> str:
     return f"[{cls}] {text}" if isinstance(cls, str) and cls else text
 
 
+def _check_embed_dim(embed_dim: int) -> None:
+    if type(embed_dim) is not int or not MIN_EMBED_DIM <= embed_dim <= MAX_EMBED_DIM:
+        raise ValueError(f"embed_dim must be an integer in {MIN_EMBED_DIM}..{MAX_EMBED_DIM}")
+
+
+def _check_embed_model(model: str) -> None:
+    if (
+        not isinstance(model, str)
+        or not model
+        or model != model.strip()
+        or len(model) > MAX_EMBED_MODEL_NAME
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in model)
+    ):
+        raise ValueError(
+            f"embed_model must be a non-empty trimmed string (<= {MAX_EMBED_MODEL_NAME} chars) "
+            "without control chars"
+        )
+
+
+def _check_timeout(timeout: float) -> None:
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not math.isfinite(timeout)
+        or not 0.0 < float(timeout) <= MAX_TIMEOUT
+    ):
+        raise ValueError(f"timeout must be a finite number in (0, {MAX_TIMEOUT}]")
+
+
+def _check_min_score(min_score: float) -> None:
+    if (
+        isinstance(min_score, bool)
+        or not isinstance(min_score, int | float)
+        or not math.isfinite(min_score)
+        or not 0.0 <= float(min_score) <= 1.0
+    ):
+        raise ValueError("min_score must be a finite float in 0.0..1.0")
+
+
 @dataclass
 class OnnxEmbedder(Embedder):
     """Semantic stage-1 embedder backed by offline `FastEmbedder` (ONNX Runtime)
@@ -260,6 +304,8 @@ class OnnxEmbedder(Embedder):
     _backend: FastEmbedder | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        _check_embed_model(self.model)
+        _check_embed_dim(self.dim)
         if self.embed_fn is None:
             if self.model_path is None:
                 raise ValueError(
@@ -300,13 +346,27 @@ class OnnxEmbedder(Embedder):
                 cache_dir=self.model_path,
                 local_files_only=True,
             )
-        return self._backend.embed(texts)
+        try:
+            return self._backend.embed(texts)
+        except EmbedderError as exc:
+            raise ValueError(
+                f"embedder {self.model!r} failed (configured dim={self.dim}; "
+                f"check ANAGRAM_ENCLAVE_EMBED_DIM): {exc}"
+            ) from exc
+
+    def _quantize_checked(self, vec: Sequence[float]) -> list[int]:
+        if len(vec) != self.dim:
+            raise ValueError(
+                f"embedder {self.model!r} returned {len(vec)}-dim vector, expected {self.dim}; "
+                f"set ANAGRAM_ENCLAVE_EMBED_DIM={len(vec)}"
+            )
+        return quantize_int8(vec)
 
     def embed(self, text: str) -> list[int]:
         vectors = self._raw_embed([text])
-        if not vectors:
-            return [0] * self.dim
-        return quantize_int8(vectors[0])
+        if len(vectors) != 1:
+            raise ValueError(f"embedder {self.model!r} returned {len(vectors)} vectors for 1 input")
+        return self._quantize_checked(vectors[0])
 
     def embed_line(self, line: JsonObject) -> list[int]:
         return self.embed(format_line_for_embedding(line))
@@ -316,7 +376,11 @@ class OnnxEmbedder(Embedder):
             return []
         texts = [format_line_for_embedding(line) for line in lines]
         vectors = self._raw_embed(texts)
-        return [quantize_int8(v) for v in vectors]
+        if len(vectors) != len(texts):
+            raise ValueError(
+                f"embedder {self.model!r} returned {len(vectors)} vectors for {len(texts)} inputs"
+            )
+        return [self._quantize_checked(v) for v in vectors]
 
 
 def _format_archive_cards(cards: Sequence[JsonObject]) -> list[str]:
@@ -510,6 +574,7 @@ class LlmJointJudge(JointJudge):
 
     def __post_init__(self) -> None:
         _check_judge_runtime_opts(self.n_gpu_layers, self.n_ctx, self.n_threads)
+        _check_timeout(self.timeout)
         if self.base_url is not None and self.complete_fn is not None:
             raise ValueError("specify either base_url or complete_fn, not both")
         if self.base_url is not None:
@@ -677,7 +742,12 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     n_threads: int | None = None,
 ) -> EngineFactory:
     """Build an `EngineFactory` backed by `OnnxEmbedder` and `LlmJointJudge`."""
+    _check_embed_model(embed_model)
+    _check_embed_dim(embed_dim)
+    judge_descriptor_name(judge_model)
+    _check_timeout(judge_timeout)
     _check_judge_runtime_opts(n_gpu_layers, n_ctx, n_threads)
+    _check_min_score(min_score)
     validated_url = check_local_judge_url(judge_url) if judge_url is not None else None
     if embed_fn is None:
         if embed_model_path is None:
@@ -747,6 +817,15 @@ def _parse_optional_env_int(source: Mapping[str, str], name: str) -> int | None:
     return int(raw)
 
 
+def _parse_env_float(source: Mapping[str, str], name: str, default: float) -> float:
+    raw = source.get(name, "").strip()
+    if not raw:
+        return default
+    if not _ENV_FLOAT.match(raw):
+        raise ValueError(f"{name} must be an ASCII decimal number, got {raw!r}")
+    return float(raw)
+
+
 def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     """Choose the enclave engine factory from environment variables.
 
@@ -756,9 +835,12 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     `FastEmbedder`), and `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` (plus optional
     loopback-only `ANAGRAM_ENCLAVE_JUDGE_URL`; omit to run the local GGUF
     weights directly in-process via `llama_cpp`, which refuses to start if
-    `llama_cpp` is not installed). Optional llama.cpp runtime tuning:
-    `ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS` (default 0 for CPU, -1 for full GPU),
-    `ANAGRAM_ENCLAVE_JUDGE_CTX` (default 4096), and
+    `llama_cpp` is not installed). Optional embedder tuning:
+    `ANAGRAM_ENCLAVE_EMBED_MODEL` (default `BAAI/bge-small-en-v1.5`),
+    `ANAGRAM_ENCLAVE_EMBED_DIM` (default `384`; must match the model's vector
+    dimension), and `ANAGRAM_ENCLAVE_MIN_SCORE` (default `0.30`). Optional
+    llama.cpp runtime tuning: `ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS` (default 0 for
+    CPU, -1 for full GPU), `ANAGRAM_ENCLAVE_JUDGE_CTX` (default 4096), and
     `ANAGRAM_ENCLAVE_JUDGE_THREADS` (positive integer when set).
     """
     source = os.environ if env is None else env
@@ -783,8 +865,8 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     judge_url_raw = source.get("ANAGRAM_ENCLAVE_JUDGE_URL", "").strip()
     judge_url = check_local_judge_url(judge_url_raw) if judge_url_raw else None
     embed_model = source.get("ANAGRAM_ENCLAVE_EMBED_MODEL", DEFAULT_EMBED_MODEL).strip()
-    min_raw = source.get("ANAGRAM_ENCLAVE_MIN_SCORE", "").strip()
-    min_score = float(min_raw) if min_raw else DEFAULT_MIN_SCORE
+    embed_dim = _parse_env_int(source, "ANAGRAM_ENCLAVE_EMBED_DIM", DEFAULT_EMBED_DIM)
+    min_score = _parse_env_float(source, "ANAGRAM_ENCLAVE_MIN_SCORE", DEFAULT_MIN_SCORE)
     n_gpu_layers = _parse_env_int(
         source, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS", DEFAULT_JUDGE_GPU_LAYERS
     )
@@ -795,6 +877,7 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
         judge_url=judge_url,
         judge_model_path=judge_model_path,
         embed_model=embed_model or DEFAULT_EMBED_MODEL,
+        embed_dim=embed_dim,
         embed_model_path=embed_model_path,
         min_score=min_score,
         n_gpu_layers=n_gpu_layers,

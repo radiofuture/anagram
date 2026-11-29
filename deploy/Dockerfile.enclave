@@ -31,10 +31,12 @@ ARG ACCEL=cpu
 ARG PYTHON_PATCH_VERSION=3.13.3
 ARG LLAMA_CPP_PYTHON_VERSION=0.3.16
 ARG EMBED_MODEL=BAAI/bge-small-en-v1.5
+ARG EMBED_DIM=384
 ARG EMBED_MODEL_SHA256=
 ARG JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M
 ARG JUDGE_MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
 ARG JUDGE_MODEL_SHA256=
+ARG JUDGE_CTX=4096
 ARG PINS_FILE=network/pins.json
 ARG LOG_REDIRECT=debugonly
 
@@ -83,14 +85,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra node --no-editable
-# Build llama.cpp with NVIDIA CUDA support for H100 (sm_90) / L4 (sm_89).
+# Build llama.cpp with NVIDIA CUDA support for Confidential H100 (sm_90).
 # Link temporarily against CUDA driver stubs so GPU-less build hosts succeed;
 # the stub symlink is removed immediately and never copied into runtime-cuda.
 RUN --mount=type=cache,target=/root/.cache/uv \
     ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 \
     && LIBRARY_PATH="/usr/local/cuda/lib64/stubs:${LIBRARY_PATH:-}" \
        LD_LIBRARY_PATH="/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH:-}" \
-       CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=89;90" FORCE_CMAKE=1 \
+       CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=90" FORCE_CMAKE=1 \
        uv pip install --python /app/.venv/bin/python \
            "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}" \
     && rm -f /usr/local/cuda/lib64/stubs/libcuda.so.1
@@ -98,27 +100,57 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---- Model baking stage (shared by CPU and CUDA) ---------------------------
 FROM builder-${ACCEL} AS builder
 ARG EMBED_MODEL
+ARG EMBED_DIM
 ARG EMBED_MODEL_SHA256
 ARG JUDGE_MODEL_URL
 ARG JUDGE_MODEL_SHA256
 
-# Bake ONNX embedder weights into /models/embed, strip .locks/, materialize
-# any symlinks into clean regular files, and verify deterministic fingerprint
+# Bake ONNX embedder weights into /models/embed, verify the model's vector
+# dimension matches EMBED_DIM, strip .locks/, safely materialize symlinks
+# (refusing targets outside /models/embed), and verify deterministic fingerprint
 # (failing closed on mismatch when EMBED_MODEL_SHA256 is set).
 RUN mkdir -p /models/embed /models/judge \
-    && /app/.venv/bin/python -c "\
-from pathlib import Path; \
-from anagram.models.embed import FastEmbedder; \
-FastEmbedder(model='${EMBED_MODEL}', cache_dir=Path('/models/embed')).embed(['warmup'])" \
-    && find /models/embed -name '.locks' -type d -exec rm -rf {} + \
-    && find /models/embed -type l -exec sh -c \
-        'for l; do cp --remove-destination "$(readlink -f "$l")" "$l"; done' _ {} + \
-    && EMBED_MODEL_SHA256="${EMBED_MODEL_SHA256}" /app/.venv/bin/python - <<'PY'
+    && EMBED_MODEL="${EMBED_MODEL}" EMBED_DIM="${EMBED_DIM}" /app/.venv/bin/python - <<'PY'
 import os, sys
+from pathlib import Path
+from anagram.models.embed import EmbedderError, FastEmbedder
+
+embed_model = os.environ["EMBED_MODEL"].strip()
+embed_dim_raw = os.environ["EMBED_DIM"].strip()
+if not (embed_dim_raw.isascii() and embed_dim_raw.isdigit() and 1 <= int(embed_dim_raw) <= 16384):
+    sys.exit(f"ERROR: EMBED_DIM must be an ASCII integer in 1..16384, got {embed_dim_raw!r}")
+embed_dim = int(embed_dim_raw)
+try:
+    vecs = FastEmbedder(model=embed_model, dim=embed_dim, cache_dir=Path("/models/embed")).embed(["warmup"])
+except EmbedderError as exc:
+    sys.exit(f"ERROR: embed model {embed_model!r} failed with --build-arg EMBED_DIM={embed_dim}: {exc}")
+got_dim = len(vecs[0]) if vecs else 0
+if got_dim != embed_dim:
+    sys.exit(
+        f"ERROR: embed model {embed_model!r} produced {got_dim}-dim vectors, "
+        f"but --build-arg EMBED_DIM={embed_dim}; pass --build-arg EMBED_DIM={got_dim}"
+    )
+print(f"verified embed model: {embed_model} (dim={got_dim})")
+PY
+RUN find /models/embed -name '.locks' -type d -exec rm -rf {} + \
+    && EMBED_MODEL_SHA256="${EMBED_MODEL_SHA256}" /app/.venv/bin/python - <<'PY'
+import os, shutil, sys
 from pathlib import Path
 from anagram.network.matching.enclave.real_engines import fingerprint_model_path
 
-got = fingerprint_model_path(Path("/models/embed"))
+root = Path("/models/embed").resolve()
+for path in sorted(root.rglob("*")):
+    if path.is_symlink():
+        target = path.resolve(strict=True)
+        if not target.is_relative_to(root):
+            sys.exit(f"ERROR: refusing symlink escaping {root}: {path} -> {target}")
+        if not target.is_file():
+            sys.exit(f"ERROR: refusing non-file symlink in {root}: {path} -> {target}")
+        tmp = path.with_name(path.name + ".anagram-materialize")
+        shutil.copyfile(target, tmp)
+        os.replace(tmp, path)
+
+got = fingerprint_model_path(root)
 want = os.environ.get("EMBED_MODEL_SHA256", "").strip()
 print("embed_digest:", got)
 if want and got != want:
@@ -128,10 +160,10 @@ if not want:
 PY
 
 # Download and SHA-256-verify GGUF judge weights into /models/judge/model.gguf.
-RUN test -n "${JUDGE_MODEL_SHA256}" \
-        || (echo "ERROR: --build-arg JUDGE_MODEL_SHA256=<64-hex-sha256> is required" >&2; exit 1) \
-    && curl -fsSL --proto '=https' --tlsv1.2 -o /models/judge/model.gguf "${JUDGE_MODEL_URL}" \
-    && echo "${JUDGE_MODEL_SHA256}  /models/judge/model.gguf" | sha256sum -c - \
+RUN printf '%s' "${JUDGE_MODEL_SHA256}" | grep -Eq '^[0-9a-f]{64}$' \
+        || (echo "ERROR: --build-arg JUDGE_MODEL_SHA256=<64-lowercase-hex-sha256> is required" >&2; exit 1) \
+    && curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o /models/judge/model.gguf -- "${JUDGE_MODEL_URL}" \
+    && printf '%s  /models/judge/model.gguf\n' "${JUDGE_MODEL_SHA256}" | sha256sum -c --strict - \
     && /app/.venv/bin/python -c "\
 from pathlib import Path; \
 from anagram.network.matching.enclave.real_engines import fingerprint_model_path; \
@@ -157,7 +189,9 @@ ENV ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1
 # ---- Final sealed image ----------------------------------------------------
 FROM runtime-${ACCEL} AS final
 ARG EMBED_MODEL
+ARG EMBED_DIM
 ARG JUDGE_MODEL
+ARG JUDGE_CTX
 ARG PINS_FILE
 ARG LOG_REDIRECT
 
@@ -171,20 +205,24 @@ COPY --from=builder --chown=root:root /models /models
 # Network trust roots baked into the measured image digest (never read from GCE metadata).
 COPY --chown=root:root --chmod=0444 "${PINS_FILE}" /app/pins.json
 
-# Verify baked pins and read-only model access as UID 10001 at build time.
-RUN chmod 0555 /app /models \
-    && su -s /bin/sh anagram -c "/app/.venv/bin/python -c \"from anagram.network.matching.trust.pins import Pins; pins = Pins.read('/app/pins.json'); assert pins.profile == 'gcp-cs'; assert pins.dev_root is None; print('verified baked pins:', pins.network, pins.profile)\"" \
-    && su -s /bin/sh anagram -c "/app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --json"
-
 ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PYTHONUNBUFFERED=1 \
     HF_HUB_OFFLINE=1 \
     ANAGRAM_ENCLAVE_ENGINE=real \
     ANAGRAM_ENCLAVE_EMBED_MODEL="${EMBED_MODEL}" \
+    ANAGRAM_ENCLAVE_EMBED_DIM="${EMBED_DIM}" \
     ANAGRAM_ENCLAVE_EMBED_MODEL_PATH=/models/embed \
     ANAGRAM_ENCLAVE_JUDGE_MODEL="${JUDGE_MODEL}" \
     ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH=/models/judge/model.gguf \
-    ANAGRAM_ENCLAVE_JUDGE_CTX=4096
+    ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}"
+
+# Validate LOG_REDIRECT allowlist (never silently enable Cloud Logging on STABLE images)
+# and lock /app and /models read-only before switching to unprivileged UID 10001.
+RUN case "${LOG_REDIRECT}" in \
+        debugonly|never) ;; \
+        *) echo "ERROR: LOG_REDIRECT must be 'debugonly' or 'never', got '${LOG_REDIRECT}'" >&2; exit 1 ;; \
+    esac \
+    && chmod 0555 /app /models
 
 # Confidential Space launch policy labels (Rule 3: no cmd/env overrides;
 # "debugonly" ensures C++ stderr never leaks to Cloud Logging on STABLE images).
@@ -194,6 +232,34 @@ LABEL "tee.launch_policy.allow_cmd_override"="false" \
 
 USER anagram
 WORKDIR /app
+
+# Verify baked pins, real engine env (never simulated), offline read-only embedder
+# warmup, and model fingerprints directly as UID 10001 at build time.
+RUN /app/.venv/bin/python - <<'PY'
+import os
+from pathlib import Path
+from anagram.network.matching.enclave.real_engines import OnnxEmbedder, engines_from_env
+from anagram.network.matching.enclave.simulated_engines import simulated_engines
+from anagram.network.matching.trust.pins import Pins
+
+pins = Pins.read("/app/pins.json")
+assert pins.profile == "gcp-cs", f"unexpected profile: {pins.profile}"
+assert pins.dev_root is None, "production image must have dev_root=None"
+print("verified baked pins:", pins.network, pins.profile)
+
+factory = engines_from_env()
+assert factory is not simulated_engines, "enclave image must configure real engines"
+emb = OnnxEmbedder(
+    model=os.environ["ANAGRAM_ENCLAVE_EMBED_MODEL"],
+    dim=int(os.environ["ANAGRAM_ENCLAVE_EMBED_DIM"]),
+    model_path=Path(os.environ["ANAGRAM_ENCLAVE_EMBED_MODEL_PATH"]),
+)
+vec = emb.embed("warmup")
+assert len(vec) == emb.dim, f"unexpected warmup dim: {len(vec)} != {emb.dim}"
+print("verified enclave engine env and offline embedder warmup:", emb.model, emb.dim)
+PY
+RUN /app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --json
+
 EXPOSE 8790
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \

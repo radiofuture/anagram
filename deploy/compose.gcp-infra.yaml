@@ -109,6 +109,9 @@ services:
       - 0.0.0.0
       - --port
       - "8781"
+    ports:
+      # Loopback-only for SSH-tunneled `anagram enclave line` / `failover`.
+      - "127.0.0.1:8783:8781"
     volumes:
       - ./network:/network:ro
       - ./keys/witness-2:/key:ro
@@ -133,6 +136,9 @@ services:
       - 0.0.0.0
       - --port
       - "8781"
+    ports:
+      # Loopback-only for SSH-tunneled `anagram enclave line` / `failover`.
+      - "127.0.0.1:8784:8781"
     volumes:
       - ./network:/network:ro
       - ./keys/witness-3:/key:ro
@@ -180,7 +186,7 @@ services:
     environment:
       ANAGRAM_ENCLAVE_LOG_URL: http://log:8780
       ANAGRAM_ENCLAVE_PINS: /network/devnet.json
-      ANAGRAM_FORWARDED_ALLOW_IPS: "*"
+      ANAGRAM_FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,127.0.0.1"
     volumes:
       - node-data:/data
       - ./network:/network:ro
@@ -207,7 +213,7 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile.gcp-infra:/etc/caddy/Caddyfile:ro
-      - ./network:/srv/network:ro
+      - ./network/release.json:/srv/network/release.json:ro
       - caddy-data:/data
       - caddy-config:/config
 

@@ -20,6 +20,7 @@ the record URL (`rewrite`, for a private network).
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -39,17 +40,54 @@ from anagram.network.matching.trust.roots import Roots
 
 log = logging.getLogger(__name__)
 WRITE = "/log/write"
+IDENTITY_HEADERS = {"Accept-Encoding": "identity"}
+MAX_LOG_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_FEED_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_CONTROL_ERROR_BYTES = 64 * 1024
+MAX_HANDOFF_RESPONSE_BYTES = 256 * 1024
 
 
-def _refusal(r: httpx.Response) -> Refused:
+def _check_identity_encoding(response: httpx.Response, label: str) -> None:
+    for header_val in response.headers.get_list("content-encoding"):
+        for part in header_val.split(","):
+            if part.strip().lower() not in ("", "identity"):
+                raise ValueError(f"{label} returned unsupported Content-Encoding")
+
+
+def read_bounded_response(response: httpx.Response, *, max_bytes: int, label: str) -> bytes:
+    """Read an HTTP response stream via `iter_raw()` with strict identity
+    encoding and size caps so compressed or oversized payloads fail closed."""
+    _check_identity_encoding(response, label)
+    for raw_len in response.headers.get_list("content-length"):
+        stripped = raw_len.strip()
+        if stripped.isascii() and stripped.isdigit() and int(stripped) > max_bytes:
+            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
+    if response.is_stream_consumed:
+        raw = response.content
+        if len(raw) > max_bytes:
+            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
+        return raw
+    total = 0
+    chunks: list[bytes] = []
+    for chunk in response.iter_raw(chunk_size=4096):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _refusal(status_code: int, raw: bytes) -> Refused:
     try:
-        body = r.json()
+        body = json.loads(raw)
     except ValueError:
         body = {}
     detail = body.get("detail") if isinstance(body, dict) else None
     if isinstance(detail, dict):
         return Refused(str(detail.get("code", "unavailable")), str(detail.get("detail", "")))
-    return Refused("unavailable", f"log answered {r.status_code}")
+    return Refused("unavailable", f"log answered {status_code}")
 
 
 @dataclass
@@ -63,28 +101,38 @@ class HttpLog:
     def __post_init__(self) -> None:
         self.follower = LogFollower(self, self.roots)
 
-    def _get(self, path: str, **params: int) -> httpx.Response:
+    def _get_bytes(self, path: str, **params: int) -> bytes:
         try:
-            r = self.http.get(path, params=params or None)
-        except httpx.HTTPError as exc:
+            with self.http.stream(
+                "GET", path, params=params or None, headers=IDENTITY_HEADERS
+            ) as r:
+                if r.status_code != 200:
+                    err = read_bounded_response(r, max_bytes=MAX_CONTROL_ERROR_BYTES, label="log")
+                    raise _refusal(r.status_code, err)
+                return read_bounded_response(r, max_bytes=MAX_LOG_RESPONSE_BYTES, label="log")
+        except Refused:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
             raise Refused("unavailable", f"log: {exc}") from exc
-        if r.status_code != 200:
-            raise _refusal(r)
-        return r
 
     # ---- read API ------------------------------------------------------------
 
     def checkpoint(self) -> str:
-        return self._get("/log/checkpoint").text
+        return self._get_bytes("/log/checkpoint").decode("utf-8")
 
     def covering(self, index: int) -> str:
-        return self._get(f"/log/checkpoint/covering/{index}").text
+        return self._get_bytes(f"/log/checkpoint/covering/{index}").decode("utf-8")
 
     def read(self, start: int, end: int) -> list[JsonObject]:
         out: list[JsonObject] = []
         while start < end:
             stop = min(end, start + MAX_ENTRIES)
-            out += self._get("/log/entries", start=start, end=stop).json()["entries"]
+            raw = self._get_bytes("/log/entries", start=start, end=stop)
+            try:
+                entries = json.loads(raw)["entries"]
+            except (ValueError, KeyError, TypeError) as exc:
+                raise Refused("unavailable", f"log: bad entries JSON ({exc})") from exc
+            out += entries
             start = stop
         return out
 
@@ -113,12 +161,17 @@ class HttpLog:
 
     def _post(self, path: str, body: JsonObject) -> int:
         try:
-            r = self.http.post(f"{WRITE}/{path}", json=body)
-        except httpx.HTTPError as exc:
+            with self.http.stream(
+                "POST", f"{WRITE}/{path}", json=body, headers=IDENTITY_HEADERS
+            ) as r:
+                raw = read_bounded_response(r, max_bytes=MAX_CONTROL_ERROR_BYTES, label="log")
+                if r.status_code != 200:
+                    raise _refusal(r.status_code, raw)
+                return int(json.loads(raw)["index"])
+        except Refused:
+            raise
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise Refused("unavailable", f"log: {exc}") from exc
-        if r.status_code != 200:
-            raise _refusal(r)
-        return int(r.json()["index"])
 
     def append(self, entry: JsonObject) -> int:
         return self._post("entries", {"entry": entry})
@@ -138,6 +191,16 @@ class HttpLog:
             time.sleep(every)
 
 
+def _default_feed_client(url: str) -> httpx.Client:
+    return httpx.Client(
+        base_url=url,
+        timeout=10.0,
+        trust_env=False,
+        follow_redirects=False,
+        headers=IDENTITY_HEADERS,
+    )
+
+
 @dataclass
 class HttpFeed:
     """Control events (spec/network.md 8.7), fetched at most every
@@ -148,7 +211,7 @@ class HttpFeed:
     rewrite: dict[str, str] = field(default_factory=dict)  # record URL prefix -> mirror
     every: float = 5.0
     clock: Callable[[], float] = time.monotonic
-    connect: Callable[[str], httpx.Client] = lambda url: httpx.Client(base_url=url, timeout=10)
+    connect: Callable[[str], httpx.Client] = _default_feed_client
     chains: dict[str, list[JsonObject]] = field(default_factory=dict)
     fetched: dict[str, float] = field(default_factory=dict)
     urls: dict[str, str] = field(default_factory=dict)  # node ID -> record URL
@@ -163,13 +226,17 @@ class HttpFeed:
     def _fetch(self, chain: str) -> None:
         have = self.chains.setdefault(chain, [])
         try:
-            if chain == ROSTER:
-                r = self.roster.get("/net/roster/events", params={"after": len(have)})
-            else:
-                r = self._node(chain).get("/net/control", params={"after": len(have)})
-            r.raise_for_status()
-            new = r.json()["events"]
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            client = self.roster if chain == ROSTER else self._node(chain)
+            path = "/net/roster/events" if chain == ROSTER else "/net/control"
+            with client.stream(
+                "GET", path, params={"after": len(have)}, headers=IDENTITY_HEADERS
+            ) as r:
+                r.raise_for_status()
+                raw = read_bounded_response(
+                    r, max_bytes=MAX_FEED_RESPONSE_BYTES, label="control feed"
+                )
+            new = json.loads(raw)["events"]
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             log.warning(
                 "control feed %s: %s", "roster" if chain == ROSTER else "node", type(exc).__name__
             )

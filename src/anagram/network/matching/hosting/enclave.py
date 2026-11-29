@@ -56,7 +56,13 @@ from anagram.network.matching.enclave.http import FrontEnd, relay_router
 from anagram.network.matching.enclave.instance import RENEW_COOLDOWN, EnclaveInstance
 from anagram.network.matching.enclave.real_engines import engines_from_env
 from anagram.network.matching.enclave.state import Host, Release, Role
-from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
+from anagram.network.matching.hosting.clients import (
+    IDENTITY_HEADERS,
+    MAX_HANDOFF_RESPONSE_BYTES,
+    HttpFeed,
+    HttpLog,
+    read_bounded_response,
+)
 from anagram.network.matching.hosting.runtime import Ticker, event
 from anagram.network.matching.hosting.tools.operator import ReleaseFile
 from anagram.network.matching.trust.platform import Platform
@@ -432,17 +438,39 @@ class EnclaveHost:
     def _ask_for_standby(self, writer: httpx.Client, document: JsonObject) -> None:
         """A new instance asks the writer for the state key. The HTTP calls
         to the writer run without the lock."""
-        r = writer.post("/v1/handoff/standby", json={"document": document})
-        if r.status_code != 200:
-            event(log, "standby_refused", logging.WARNING, status=r.status_code)
+        try:
+            with writer.stream(
+                "POST",
+                "/v1/handoff/standby",
+                json={"document": document},
+                headers=IDENTITY_HEADERS,
+            ) as r:
+                if r.status_code != 200:
+                    event(log, "standby_refused", logging.WARNING, status=r.status_code)
+                    return
+                raw = read_bounded_response(
+                    r, max_bytes=MAX_HANDOFF_RESPONSE_BYTES, label="standby handoff"
+                )
+            msg = json.loads(raw)["message"]
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            event(log, "standby_refused", logging.WARNING, status=0)
             return
-        msg = r.json()["message"]
         with self.lock:
             self.instance.accept_hand_off(msg)
             self.save()
             note = self.instance.ready(msg)
-        r = writer.post("/v1/handoff/finish", json={"ready": note})
-        event(log, "standby_ready", status=r.status_code, role=self.instance.role)
+        with writer.stream(
+            "POST",
+            "/v1/handoff/finish",
+            json={"ready": note},
+            headers=IDENTITY_HEADERS,
+        ) as r:
+            status = r.status_code
+            if status == 200:
+                read_bounded_response(
+                    r, max_bytes=MAX_HANDOFF_RESPONSE_BYTES, label="standby finish"
+                )
+        event(log, "standby_ready", status=status, role=self.instance.role)
 
     def give_standby(self, document: JsonObject) -> JsonObject:
         with self.lock:

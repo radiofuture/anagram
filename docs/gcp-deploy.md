@@ -179,13 +179,17 @@ copy the operator key to the enclave VMs.
    ```
 
 2. Build the reproducible CPU image with `./network/devnet.json` baked into
-   `/app/pins.json`:
+   `/app/pins.json` (for fully reproducible rebuilds, pin both
+   `EMBED_MODEL_SHA256` and `JUDGE_MODEL_SHA256`; on a first discovery build
+   you may omit `EMBED_MODEL_SHA256` to read the printed `embed_digest`, then
+   pass it on every production build):
 
    ```sh
    docker build -f deploy/Dockerfile.enclave \
      --platform linux/amd64 \
      --build-arg ACCEL=cpu \
      --build-arg PINS_FILE=network/devnet.json \
+     --build-arg EMBED_MODEL_SHA256="${EMBED_MODEL_SHA256:-}" \
      --build-arg JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M \
      --build-arg JUDGE_MODEL_URL="$JUDGE_URL" \
      --build-arg JUDGE_MODEL_SHA256="$JUDGE_SHA256" \
@@ -226,6 +230,17 @@ Create the control-plane VM (`anagram-infra` tag) and copy `deploy/compose.gcp-i
 (`log`, `roster`, `witness-1`, `witness-2`, `witness-3`) onto it. Never copy
 `keys/operator/` onto the control-plane VM if you run operator commands over an
 SSH tunnel.
+
+Set ownership on `./keys` so the unprivileged container user (UID `10001`) can
+read each service's mounted key file:
+
+```sh
+sudo chown -R 10001:10001 ./keys
+```
+
+`compose.gcp-infra.yaml` binds `witness-2` to `127.0.0.1:8783` and `witness-3`
+to `127.0.0.1:8784` on the control-plane VM (loopback-only) so your SSH tunnel
+can reach the log (`8780`) and both independent witnesses (`8783`, `8784`).
 
 Create `gcp-infra.env` next to `compose.gcp-infra.yaml`:
 
@@ -268,7 +283,9 @@ docker compose -f compose.gcp-infra.yaml exec -T roster \
 ### Production path (standard 14-day notice)
 
 Log the release with your offline operator key (for example over an SSH tunnel
-forwarding `127.0.0.1:8780` to the control-plane log):
+forwarding `127.0.0.1:8780`, `8783`, and `8784` to the control-plane VM).
+`--image-config` is required for `--profile gcp-cs` so the logged measurement
+captures the image's exact `Entrypoint + Cmd` and inherited `Env` map:
 
 ```sh
 uv run anagram enclave release \
@@ -292,6 +309,13 @@ uv run anagram enclave release \
   --judge-digest "$JUDGE_DIGEST" \
   --commit "$(git rev-parse HEAD)"
 ```
+
+> **First bring-up tip:** On your first staging bring-up, inspect the live
+> Confidential Space PKI token's `submods.container.args` and
+> `submods.container.env` claims to confirm they match `./image-config.json`
+> exactly (some Confidential Space launcher versions inject runtime defaults
+> such as `HOSTNAME`); if any launcher-injected env key differs, capture it in
+> `image-config.json` before logging the production release.
 
 Copy `./network/release.json` to the control-plane VM so Caddy serves it at
 `https://log.example.org/release.json` (the enclave still cryptographically

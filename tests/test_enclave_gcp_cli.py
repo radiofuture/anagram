@@ -27,7 +27,12 @@ from anagram.network.matching.enclave.real_engines import (
     real_engines,
 )
 from anagram.network.matching.enclave.state import Host, Release
-from anagram.network.matching.hosting.clients import HttpLog
+from anagram.network.matching.hosting.clients import (
+    MAX_FEED_RESPONSE_BYTES,
+    MAX_LOG_RESPONSE_BYTES,
+    HttpFeed,
+    HttpLog,
+)
 from anagram.network.matching.hosting.enclave import EphemeralSeal
 from anagram.network.matching.hosting.gce_config import (
     ATTR_FEED_REWRITES,
@@ -78,7 +83,14 @@ from anagram.network.matching.trust.release import NOTICE, accept_release
 from anagram.network.matching.trust.roots import Roots
 from anagram.shell.cli import enclave as enclave_cli
 from anagram.shell.cli.main import main
-from anagram.shell.node.setup import SetupError, enclave_from_env, enclave_line
+from anagram.shell.node.home import NodeHome
+from anagram.shell.node.setup import (
+    SetupError,
+    check_existing,
+    enclave_from_env,
+    enclave_line,
+    prepare,
+)
 
 IMAGE_DIGEST = "sha256:" + "ab" * 32
 EMBED_DIGEST = "sha256:" + "cd" * 32
@@ -954,28 +966,393 @@ def test_node_setup_preserves_gcp_cs_profile_and_suppresses_dev_banner(
         enclave_from_env({**env, "ANAGRAM_ENCLAVE_PINS": str(bad_pins)})
 
 
-# --- 6. Dockerfile.enclave structural security invariants --------------------
+# --- 6. Dockerfile.enclave & infra security invariants + audit regressions ---
 
 
 def test_dockerfile_enclave_security_invariants() -> None:
     text = (REPO_ROOT / "deploy" / "Dockerfile.enclave").read_text(encoding="utf-8")
     assert "ARG ACCEL=cpu" in text
+    assert "ARG PYTHON_PATCH_VERSION=" in text
+    assert "ARG EMBED_MODEL_SHA256=" in text
     assert "FROM nvidia/cuda:" in text
+    assert "/usr/local/cuda/lib64/stubs" in text
     assert "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}" in text
     assert '"tee.launch_policy.allow_cmd_override"="false"' in text
     assert '"tee.launch_policy.allow_env_override"=""' in text
     assert '"tee.launch_policy.log_redirect"="${LOG_REDIRECT}"' in text
-    assert "ARG LOG_REDIRECT=debug_only" in text
-    assert "/app/pins.json" in text
+    # H1: Confidential Space enum is "debugonly" (no underscore).
+    assert "ARG LOG_REDIRECT=debugonly" in text
+    assert "debug_only" not in text
+    # H2: baked pins verified at build time.
+    assert "Pins.read('/app/pins.json')" in text
+    assert "pins.profile == 'gcp-cs'" in text
+    assert "pins.dev_root is None" in text
+    # M1: /app and /models owned by root:root and read-only.
+    assert "COPY --chown=root:root --chmod=0444" in text
+    assert "chmod -R a-w /app /models" in text
+    assert "--chown=anagram:anagram" not in text
     assert "sha256sum -c -" in text
     assert "HF_HUB_OFFLINE=1" in text
     assert "ANAGRAM_ENCLAVE_ENGINE=real" in text
     expected_ep = json.dumps(list(DEFAULT_GCP_CONTAINER_ARGS))
     assert f"ENTRYPOINT {expected_ep}" in text
-    # build-essential and cmake must NOT appear in runtime stage instructions.
+    # build-essential, cmake, and CUDA stubs must NOT appear in runtime instructions.
     runtime_section = text.split("FROM python:3.13-slim-bookworm AS runtime-cpu", 1)[1]
     runtime_instructions = "\n".join(
         line for line in runtime_section.splitlines() if not line.lstrip().startswith("#")
     )
     assert "build-essential" not in runtime_instructions
     assert "cmake" not in runtime_instructions
+    assert "lib64/stubs" not in runtime_instructions
+
+
+def test_h2_pins_dev_root_invariant_and_node_prod_simulated_guard(tmp_path: Path) -> None:
+    gcp_net = init_devnet(
+        tmp_path / "gcp", "net.example.org", "log.example.org/enclave", profile=GCP_PROFILE
+    )
+    gcp_doc = gcp_net.pins().to_json()
+    with pytest.raises(ValueError, match="dev_root"):
+        Pins.from_json({**gcp_doc, "dev_root": "aa" * 32})
+
+    sim_net = init_devnet(
+        tmp_path / "sim", "net.sim.test", "log.sim.test/enclave", profile="simulated"
+    )
+    sim_doc = sim_net.pins().to_json()
+    with pytest.raises(ValueError, match="dev_root"):
+        Pins.from_json({**sim_doc, "dev_root": None})
+
+    # Production node refuses simulated enclave unless explicitly overridden.
+    prod_env = {
+        "ANAGRAM_DOMAIN": "node.example.org",
+        "ANAGRAM_COMMUNITY": "Prod Network",
+        "ANAGRAM_ENCLAVE_URLS": "http://10.128.0.10:8790",
+        "ANAGRAM_ENCLAVE_LOG_URL": "http://10.128.0.2:8780",
+        "ANAGRAM_ENCLAVE_PINS": str(sim_net.pins_path),
+        "ANAGRAM_ENCLAVE_AFFILIATION": "Lab",
+        "ANAGRAM_ENCLAVE_ADMIN": "admin@example.org",
+    }
+    nh_refused = NodeHome(tmp_path / "prod-sim-refused")
+    with pytest.raises(SetupError, match="simulated enclave profile is refused"):
+        prepare(nh_refused, prod_env, out=lambda _s: None)
+
+    # Explicit non-production override allows simulated enclave on a non-dev node.
+    nh_override = NodeHome(tmp_path / "prod-sim-override")
+    prepare(
+        nh_override,
+        {**prod_env, "ANAGRAM_DEV_ALLOW_SIMULATED_ENCLAVE": "1"},
+        out=lambda _s: None,
+    )
+    # Subsequent startup without override refuses the persisted simulated enclave.
+    with pytest.raises(SetupError, match="simulated enclave profile is refused"):
+        check_existing(nh_override, {})
+
+    # Real gcp-cs enclave succeeds cleanly on a production node without any override.
+    nh_gcp = NodeHome(tmp_path / "prod-gcp")
+    prepare(
+        nh_gcp,
+        {**prod_env, "ANAGRAM_ENCLAVE_PINS": str(gcp_net.pins_path)},
+        out=lambda _s: None,
+    )
+    check_existing(nh_gcp, {})
+    assert nh_gcp.enclave_config()["profile"] == "gcp-cs"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1:8780",
+        "http://[::1]:8780",
+        "http://localhost:8780",
+        "http://sub.localhost:8780",
+        "http://169.254.169.254/computeMetadata/v1/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://metadata/computeMetadata/v1/",
+        "http://foo.google.internal/x",
+        "http://0.0.0.0:8780",
+        "http://224.0.0.1:8780",
+        "http://10.128.0.2:notaport",
+    ],
+)
+def test_h3_gce_config_blocks_ssrf_to_loopback_link_local_and_metadata(
+    tmp_path: Path, bad_url: str
+) -> None:
+    clock_box = [gcpkit.T0]
+    _, _, rel_file, roots = _make_signed_gcp_release(tmp_path, clock_box)
+    rel_text = json.dumps(rel_file.to_json())
+
+    def _meta(attrs: dict[str, str]) -> httpx.MockTransport:
+        return httpx.MockTransport(
+            lambda r: (
+                httpx.Response(200, text=attrs[k])
+                if (k := r.url.path.rsplit("/", 1)[-1]) in attrs
+                else httpx.Response(404)
+            )
+        )
+
+    for attr_name in (ATTR_LOG_URL, ATTR_ROSTER_URL, ATTR_STANDBY_OF, ATTR_RELEASE_URL):
+        attrs = {
+            ATTR_SNAPSHOTS: "gs://anagram-snaps-123/line-1",
+            ATTR_LOG_URL: "http://10.128.0.2:8780",
+            ATTR_ROSTER_URL: "http://10.128.0.2:8782",
+            ATTR_RELEASE_JSON: rel_text,
+        }
+        if attr_name == ATTR_RELEASE_URL:
+            del attrs[ATTR_RELEASE_JSON]
+        attrs[attr_name] = bad_url
+        with pytest.raises(ValueError):
+            load_gce_runtime_config(roots, metadata_transport=_meta(attrs))
+
+
+def test_h3_http_log_and_feed_reject_gzip_and_oversized_responses(tmp_path: Path) -> None:
+    clock_box = [gcpkit.T0]
+    net, _, _, roots = _make_gcp_log_and_operator(tmp_path, clock_box)
+    seen_accept: list[str] = []
+
+    def gzip_log_handler(request: httpx.Request) -> httpx.Response:
+        seen_accept.append(request.headers.get("Accept-Encoding", ""))
+        return httpx.Response(
+            200, content=gzip.compress(b"checkpoint"), headers={"Content-Encoding": "gzip"}
+        )
+
+    bad_log = HttpLog(
+        net.pins().origin,
+        roots,
+        httpx.Client(
+            base_url="http://10.128.0.2:8780", transport=httpx.MockTransport(gzip_log_handler)
+        ),
+    )
+    with pytest.raises(Refused, match="Content-Encoding"):
+        bad_log.checkpoint()
+    assert seen_accept == ["identity"]
+
+    huge_log = HttpLog(
+        net.pins().origin,
+        roots,
+        httpx.Client(
+            base_url="http://10.128.0.2:8780",
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, content=b"x" * (MAX_LOG_RESPONSE_BYTES + 1))
+            ),
+        ),
+    )
+    with pytest.raises(Refused, match="exceeds maximum size"):
+        huge_log.checkpoint()
+
+    # HttpFeed fails closed (returns no events) on gzip or oversized roster responses.
+    feed_gzip = HttpFeed(
+        httpx.Client(
+            base_url="http://10.128.0.2:8782",
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    content=gzip.compress(b'{"events":[{"kind":"x"}]}'),
+                    headers={"Content-Encoding": "gzip"},
+                )
+            ),
+        )
+    )
+    assert feed_gzip.events("roster", 0) == []
+
+    feed_huge = HttpFeed(
+        httpx.Client(
+            base_url="http://10.128.0.2:8782",
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, content=b"x" * (MAX_FEED_RESPONSE_BYTES + 1))
+            ),
+        )
+    )
+    assert feed_huge.events("roster", 0) == []
+
+
+def test_h3_gcp_serve_hardens_http_clients(tmp_path: Path) -> None:
+    clock_box = [gcpkit.T0]
+    net, _, rel_file, _ = _make_signed_gcp_release(tmp_path, clock_box)
+    rel_path = tmp_path / "release.json"
+    rel_file.write(rel_path)
+    args = argparse.Namespace(
+        profile="gcp-cs",
+        pins=str(net.pins_path),
+        devnet=None,
+        key=None,
+        release=str(rel_path),
+        state=None,
+        snapshots="gs://anagram-snaps-test/line-1",
+        log_url="http://10.128.0.2:8780",
+        roster_url="http://10.128.0.2:8782",
+        first_line=False,
+        standby_of="http://10.128.0.10:8790",
+        feed_rewrite=None,
+        config_from_gce_metadata=False,
+        teeserver_socket="/tmp/fake-teeserver.sock",  # noqa: S108
+    )
+    host, _ = enclave_cli._build_enclave_host(args, engines=_stub_real_engines(tmp_path))
+    try:
+        log_http = host.instance.host.log.http  # type: ignore[attr-defined]
+        roster_http = host.instance.host.feed.roster  # type: ignore[attr-defined]
+        assert host.standby_of is not None
+        for client in (log_http, roster_http, host.standby_of):
+            assert client.follow_redirects is False
+            assert client.headers.get("accept-encoding") == "identity"
+    finally:
+        host.close()
+
+
+def test_m1_gce_config_rejects_local_path_in_snapshots_metadata(tmp_path: Path) -> None:
+    clock_box = [gcpkit.T0]
+    _, _, rel_file, roots = _make_signed_gcp_release(tmp_path, clock_box)
+    attrs = {
+        ATTR_SNAPSHOTS: "/tmp/local-snapshots",  # noqa: S108 - testing rejection of local path
+        ATTR_LOG_URL: "http://10.128.0.2:8780",
+        ATTR_ROSTER_URL: "http://10.128.0.2:8782",
+        ATTR_RELEASE_JSON: json.dumps(rel_file.to_json()),
+    }
+    transport = httpx.MockTransport(
+        lambda r: (
+            httpx.Response(200, text=attrs[k])
+            if (k := r.url.path.rsplit("/", 1)[-1]) in attrs
+            else httpx.Response(404)
+        )
+    )
+    with pytest.raises(ValueError, match="gs://"):
+        load_gce_runtime_config(roots, metadata_transport=transport)
+
+
+def test_m3_cli_release_gcp_cs_requires_image_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock_box = [gcpkit.T0]
+    net, sim_log, _, _ = _make_gcp_log_and_operator(tmp_path, clock_box)
+    app = log_app(LogService(sim_log, lambda: clock_box[0]))
+    monkeypatch.setattr(enclave_cli, "_client", lambda url: TestClient(app, base_url=url))
+
+    rc = main(
+        [
+            "enclave",
+            "release",
+            "--profile",
+            "gcp-cs",
+            "--devnet",
+            str(net.dir),
+            "--log-url",
+            "http://log.test",
+            "--out",
+            str(tmp_path / "release.json"),
+            "--image-digest",
+            IMAGE_DIGEST,
+            "--project-number",
+            "123456",
+            "--zone",
+            "us-central1-a",
+            "--embed-digest",
+            EMBED_DIGEST,
+            "--judge-digest",
+            JUDGE_DIGEST,
+        ]
+    )
+    assert rc == 1
+    assert "--image-config" in capsys.readouterr().err
+
+
+def test_l1_verify_release_file_checks_dev_root_and_roster_key(tmp_path: Path) -> None:
+    clock_box = [gcpkit.T0]
+    _, _, rel_file, roots = _make_signed_gcp_release(tmp_path, clock_box)
+    doc = rel_file.to_json()
+
+    roots_with_dev = dataclasses.replace(roots, dev_root="aa" * 32)
+    with pytest.raises(Refused, match="untrusted_root"):
+        verify_release_file(doc, roots_with_dev, profile=GCP_PROFILE)
+
+    roots_wrong_roster = dataclasses.replace(roots, roster_key="bb" * 32)
+    with pytest.raises(Refused, match="roster_key"):
+        verify_release_file(doc, roots_wrong_roster, profile=GCP_PROFILE)
+
+
+def test_l2_compose_caddyfile_and_dockerignore_hardening() -> None:
+    compose = (REPO_ROOT / "deploy" / "compose.gcp-infra.yaml").read_text(encoding="utf-8")
+    assert "./network/release.json:/srv/network/release.json:ro" in compose
+    assert "./network:/srv/network:ro" not in compose
+    assert 'ANAGRAM_FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,127.0.0.1"' in compose
+    assert '"127.0.0.1:8783:8781"' in compose
+    assert '"127.0.0.1:8784:8781"' in compose
+
+    caddyfile = (REPO_ROOT / "deploy" / "Caddyfile.gcp-infra").read_text(encoding="utf-8")
+    assert caddyfile.count("method GET HEAD") == 3
+
+    dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "keys/" in dockerignore
+    assert "deploy/gcp-infra.env" in dockerignore
+
+
+def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock_box = [gcpkit.T0]
+    _, _, op, _ = _make_gcp_log_and_operator(tmp_path, clock_box)
+
+    # Project ID (non-numeric) rejected; only numeric GCP project numbers allowed.
+    with pytest.raises(ValueError, match="numeric GCP project numbers"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["my-project-id"],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+
+    # Unknown TDX TCB status rejected.
+    with pytest.raises(ValueError, match="unknown Intel TDX tcb_status"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456"],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+            tcb_status=["BogusStatus"],
+        )
+
+    # Duplicate-key release.json rejected on local CLI path via parse_strict_json.
+    gcp_net = init_devnet(
+        tmp_path / "dup-net", "net.example.org", "log.example.org/enclave", profile=GCP_PROFILE
+    )
+    dup_rel = tmp_path / "dup_release.json"
+    dup_rel.write_text('{"schema":"a","schema":"b"}', encoding="utf-8")
+    dup_args = argparse.Namespace(
+        profile="gcp-cs",
+        pins=str(gcp_net.pins_path),
+        devnet=None,
+        key=None,
+        release=str(dup_rel),
+        state=None,
+        snapshots="gs://anagram-snaps-test/line-1",
+        log_url="http://10.128.0.2:8780",
+        roster_url="http://10.128.0.2:8782",
+        first_line=True,
+        standby_of=None,
+        feed_rewrite=None,
+        config_from_gce_metadata=False,
+        teeserver_socket="/tmp/fake-teeserver.sock",  # noqa: S108
+    )
+    with pytest.raises(enclave_cli.ClientError, match="duplicate keys"):
+        enclave_cli._build_enclave_host(dup_args)
+
+    # NodeHome.enclave() ignores ANAGRAM_DEV_CLOCK_FILE when profile != "simulated".
+    clock_file = tmp_path / "node_offset"
+    clock_file.write_text("888888888", encoding="utf-8")
+    monkeypatch.setenv("ANAGRAM_DEV_CLOCK_FILE", str(clock_file))
+    node_env = make_net(tmp_path / "node-clock")
+    node_env.home.set_enclave(
+        {
+            "enabled": True,
+            "log_url": "http://10.128.0.2:8780",
+            "pins": gcp_net.pins().to_json(),
+            "profile": GCP_PROFILE,
+            "record": {"admin": "admin@example.org", "affiliation": "Lab"},
+            "urls": ["http://10.128.0.10:8790"],
+        }
+    )
+    enclave = node_env.home.enclave()
+    assert enclave is not None
+    try:
+        assert abs(enclave.clock() - int(time.time())) <= 5
+    finally:
+        enclave.close()

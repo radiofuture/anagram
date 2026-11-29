@@ -37,6 +37,7 @@ from anagram.network.matching.hosting.enclave import EnclaveHost, EphemeralSeal,
 from anagram.network.matching.hosting.gce_config import (
     load_gce_runtime_config,
     parse_image_config,
+    parse_strict_json,
     verify_release_file,
 )
 from anagram.network.matching.hosting.gcs import open_snapshot_stores
@@ -98,6 +99,7 @@ __all__ = [
     "log_app",
     "open_snapshot_stores",
     "parse_image_config",
+    "parse_strict_json",
     "roster_app",
     "serve_service",
     "setup_service_logging",

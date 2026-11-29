@@ -85,8 +85,19 @@ DEFAULT_GCP_CONTAINER_ARGS = (
 
 _IMAGE_DIGEST_RE = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_PROJECT_NUMBER_RE = re.compile(r"\A[0-9]{1,20}\Z")
 _DECIMAL_VERSION_RE = re.compile(r"\A[0-9]{1,8}(\.[0-9]{1,8}){0,7}\Z")
 _HEX_VERSION_RE = re.compile(r"\A[0-9A-Fa-f]{1,8}(\.[0-9A-Fa-f]{1,8}){0,7}\Z")
+VALID_TDX_TCB_STATUSES = frozenset(
+    {
+        "UpToDate",
+        "SWHardeningNeeded",
+        "ConfigurationNeeded",
+        "ConfigurationAndSWHardeningNeeded",
+        "OutOfDate",
+        "OutOfDateConfigurationNeeded",
+    }
+)
 
 
 def simulated_descriptors(
@@ -219,6 +230,11 @@ def _build_gcp_tcb_floor(
     for status in statuses:
         if status in NEVER_PASSES:
             raise ValueError(f"tcb_status must not allow {status!r}")
+        if status not in VALID_TDX_TCB_STATUSES:
+            raise ValueError(
+                f"unknown Intel TDX tcb_status {status!r}; expected one of "
+                f"{sorted(VALID_TDX_TCB_STATUSES)}"
+            )
     floor: JsonObject = {
         "swversion": swversion,
         "tcb_evaluation_data_number": tcb_eval_number,
@@ -377,6 +393,12 @@ class Operator:
             raise ValueError(f"network pins profile is {pins.profile!r}, expected {GCP_PROFILE!r}")
         if not _COMMIT_RE.match(commit):
             raise ValueError("commit must be a 40-character lowercase hex git SHA")
+        cleaned_projects = [p.strip() for p in project_numbers if isinstance(p, str) and p.strip()]
+        if not cleaned_projects or any(not _PROJECT_NUMBER_RE.match(p) for p in cleaned_projects):
+            raise ValueError(
+                "project_numbers must be 1 to 16 numeric GCP project numbers (digits only, "
+                "not project IDs)"
+            )
         reference = _build_gcp_reference(
             image_digest=image_digest,
             container_args=container_args,

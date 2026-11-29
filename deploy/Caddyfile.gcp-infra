@@ -23,11 +23,18 @@
 		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
-	@read path /log/checkpoint /log/checkpoint/* /log/entries /log/issuance /healthz
+	@read {
+		method GET HEAD
+		path /log/checkpoint /log/checkpoint/* /log/entries /log/issuance /healthz
+	}
 	handle @read {
 		reverse_proxy log:8780
 	}
-	handle /release.json {
+	@release {
+		method GET HEAD
+		path /release.json
+	}
+	handle @release {
 		root * /srv/network
 		file_server
 	}
@@ -42,7 +49,10 @@
 		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
-	@read path /net/roster /net/roster/* /healthz
+	@read {
+		method GET HEAD
+		path /net/roster /net/roster/* /healthz
+	}
 	handle @read {
 		reverse_proxy roster:8782
 	}

@@ -61,6 +61,20 @@ def _client(url: str):
     return httpx.Client(base_url=url, timeout=TIMEOUT)
 
 
+def _gcp_client(url: str):
+    """Hardened HTTP client for `gcp-cs` enclaves: no env proxies, no HTTP
+    redirects, and identity-only content encoding."""
+    import httpx
+
+    return httpx.Client(
+        base_url=url,
+        timeout=TIMEOUT,
+        trust_env=False,
+        follow_redirects=False,
+        headers={"Accept-Encoding": "identity"},
+    )
+
+
 def _log(net, url: str):
     from anagram.network.api import HttpLog
 
@@ -111,12 +125,13 @@ def cmd_fingerprint(args) -> int:
 
 
 def _release_gcp(args, op):
-    from anagram.network.api import parse_image_config
+    from anagram.network.api import parse_image_config, parse_strict_json
 
     missing = [
         flag
         for flag, val in (
             ("--image-digest", args.image_digest),
+            ("--image-config", args.image_config),
             ("--project-number", args.project_number),
             ("--zone", args.zone),
             ("--embed-digest", args.embed_digest),
@@ -126,15 +141,18 @@ def _release_gcp(args, op):
     ]
     if missing:
         raise ClientError(f"--profile gcp-cs requires: {', '.join(missing)}")
-    extra: dict[str, object] = {}
-    if args.image_config:
-        try:
-            raw_doc = json.loads(Path(args.image_config).read_text(encoding="utf-8"))
-            container_args, container_env = parse_image_config(raw_doc)
-        except (OSError, ValueError) as exc:
-            raise ClientError(f"--image-config: {exc}") from exc
-        extra["container_args"] = container_args
-        extra["container_env"] = container_env
+    try:
+        raw_doc = parse_strict_json(
+            Path(args.image_config).read_bytes(),
+            "image config",
+        )
+        container_args, container_env = parse_image_config(raw_doc)
+    except (OSError, ValueError) as exc:
+        raise ClientError(f"--image-config: {exc}") from exc
+    extra: dict[str, object] = {
+        "container_args": container_args,
+        "container_env": container_env,
+    }
     if args.tcb_status:
         extra["tcb_status"] = args.tcb_status
     try:
@@ -242,7 +260,7 @@ def _load_gcp_pins(args):
 
 
 def _resolve_gcp_wiring(args, pins):
-    from anagram.network.api import load_gce_runtime_config, verify_release_file
+    from anagram.network.api import load_gce_runtime_config, parse_strict_json, verify_release_file
 
     if args.config_from_gce_metadata:
         conflicts = [
@@ -277,7 +295,7 @@ def _resolve_gcp_wiring(args, pins):
         "gcp-cs serve without --config-from-gce-metadata",
     )
     try:
-        raw_release = json.loads(Path(args.release).read_text(encoding="utf-8"))
+        raw_release = parse_strict_json(Path(args.release).read_bytes(), "release.json")
     except (OSError, ValueError) as exc:
         raise ClientError(f"--release: {exc}") from exc
     release = verify_release_file(raw_release, pins.roots, profile="gcp-cs")
@@ -312,8 +330,8 @@ def _open_gcp_host(args, *, engines=None):
     wiring = _resolve_gcp_wiring(args, pins)
     disk, blobs, store_closer = open_snapshot_stores(wiring.snapshots)
     platform = GcpConfidentialSpacePlatform(socket_path=args.teeserver_socket)
-    feed = HttpFeed(_client(wiring.roster_url), wiring.feed_rewrites)
-    log_client = HttpLog(pins.origin, pins.roots, _client(wiring.log_url))
+    feed = HttpFeed(_gcp_client(wiring.roster_url), wiring.feed_rewrites, connect=_gcp_client)
+    log_client = HttpLog(pins.origin, pins.roots, _gcp_client(wiring.log_url))
     state_dir = Path(args.state) if args.state else Path("/tmp/anagram-enclave")  # noqa: S108 - EphemeralSeal never writes to disk
     host = EnclaveHost.open(
         state_dir,
@@ -330,7 +348,7 @@ def _open_gcp_host(args, *, engines=None):
         closers=[store_closer],
     )
     if wiring.standby_of:
-        host.standby_of = _client(wiring.standby_of)
+        host.standby_of = _gcp_client(wiring.standby_of)
     return host, bool(wiring.first_line)
 
 

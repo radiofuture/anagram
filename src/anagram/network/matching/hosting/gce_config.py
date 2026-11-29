@@ -20,6 +20,7 @@ GCE instance metadata attributes (`anagram-*`). Security boundary:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import urllib.parse
@@ -29,6 +30,7 @@ from typing import Any
 import httpx
 
 from anagram.network.formats.strict import HEX16, Refused
+from anagram.network.matching.hosting.clients import read_bounded_response
 from anagram.network.matching.hosting.gcs import parse_gcs_uri
 from anagram.network.matching.hosting.tools.operator import RELEASE_SCHEMA, ReleaseFile
 from anagram.network.matching.trust import descriptor as dsc
@@ -55,13 +57,29 @@ ATTR_RELEASE_JSON = "anagram-release-json"
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 _RELEASE_FILE_KEYS = frozenset({"descriptors", "line_id", "release", "schema"})
+_FORBIDDEN_HOSTS = frozenset({"localhost", "metadata", "metadata.google.internal"})
 
 
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
-def _validate_http_url(url: str, label: str) -> str:
+def _check_safe_remote_host(hostname: str, label: str) -> None:
+    """Reject loopback, link-local, metadata, unspecified, and multicast hosts
+    to prevent untrusted GCE metadata URLs from SSRFing local daemons or the
+    GCE metadata server. RFC1918 VPC IPs (e.g. 10.x.x.x) remain allowed."""
+    host = hostname.rstrip(".").lower()
+    if host in _FORBIDDEN_HOSTS or host.endswith((".localhost", ".google.internal")):
+        raise ValueError(f"{label} targets forbidden loopback or metadata host {hostname!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError(f"{label} targets forbidden loopback/link-local/metadata IP {hostname!r}")
+
+
+def _validate_http_url(url: str, label: str, *, allow_internal_metadata: bool = False) -> str:
     cleaned = url.strip()
     if not cleaned or _has_control_chars(cleaned):
         raise ValueError(f"{label} must be a valid http(s) URL without control characters")
@@ -74,18 +92,22 @@ def _validate_http_url(url: str, label: str) -> str:
         raise ValueError(f"{label} must not include userinfo")
     if parsed.fragment:
         raise ValueError(f"{label} must not include a fragment")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} has an invalid port") from exc
+    if not allow_internal_metadata:
+        _check_safe_remote_host(parsed.hostname, label)
     return cleaned
 
 
 def _validate_snapshots_location(value: str) -> str:
+    """Untrusted GCE metadata MUST name a `gs://bucket[/prefix]` URI (never a
+    local filesystem path inside the Confidential Space VM)."""
     cleaned = value.strip()
-    if not cleaned or _has_control_chars(cleaned):
-        raise ValueError("anagram-snapshots must be a non-empty path or gs:// URI")
-    if cleaned.startswith("gs://"):
-        parse_gcs_uri(cleaned)
-        return cleaned
-    if cleaned.lower().startswith("gs:"):
-        raise ValueError("malformed GCS URI in anagram-snapshots")
+    if not cleaned or _has_control_chars(cleaned) or not cleaned.startswith("gs://"):
+        raise ValueError("anagram-snapshots must be a gs://bucket[/prefix] URI")
+    parse_gcs_uri(cleaned)
     return cleaned
 
 
@@ -100,7 +122,8 @@ def _no_json_constant(name: str) -> None:
     raise ValueError(f"JSON contains forbidden constant {name!r}")
 
 
-def _parse_strict_json(raw: bytes | str, label: str) -> object:
+def parse_strict_json(raw: bytes | str, label: str) -> object:
+    """Strictly parse JSON, refusing duplicate keys and NaN/Infinity constants."""
     try:
         return json.loads(
             raw,
@@ -109,37 +132,6 @@ def _parse_strict_json(raw: bytes | str, label: str) -> object:
         )
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ValueError(f"{label} is not valid JSON: {exc}") from exc
-
-
-def _check_identity_encoding(response: httpx.Response, label: str) -> None:
-    for header_val in response.headers.get_list("content-encoding"):
-        for part in header_val.split(","):
-            if part.strip().lower() not in ("", "identity"):
-                raise ValueError(f"{label} returned unsupported Content-Encoding")
-
-
-def _read_bounded_response(response: httpx.Response, *, max_bytes: int, label: str) -> bytes:
-    """Read an HTTP response stream via `iter_raw()` with strict encoding & size caps."""
-    _check_identity_encoding(response, label)
-    for raw_len in response.headers.get_list("content-length"):
-        stripped = raw_len.strip()
-        if stripped.isascii() and stripped.isdigit() and int(stripped) > max_bytes:
-            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
-    if response.is_stream_consumed:
-        raw = response.content
-        if len(raw) > max_bytes:
-            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
-        return raw
-    total = 0
-    chunks: list[bytes] = []
-    for chunk in response.iter_raw(chunk_size=4096):
-        if not chunk:
-            continue
-        total += len(chunk)
-        if total > max_bytes:
-            raise ValueError(f"{label} response exceeds maximum size ({max_bytes} bytes)")
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def parse_image_config(doc: object) -> tuple[list[str], dict[str, str]]:
@@ -210,6 +202,8 @@ def verify_release_file(
     profile: str = GCP_PROFILE,
 ) -> ReleaseFile:
     """Strictly validate an untrusted `release.json` against baked `roots`."""
+    if profile != "simulated" and roots.dev_root is not None:
+        raise Refused("untrusted_root", "non-simulated profile forbids roots.dev_root")
     if not isinstance(doc, dict) or set(doc) != _RELEASE_FILE_KEYS:
         raise Refused("bad_entry", "release file fields")
     if doc.get("schema") != RELEASE_SCHEMA:
@@ -227,7 +221,14 @@ def verify_release_file(
     descriptors = doc.get("descriptors")
     if not isinstance(descriptors, list) or not all(isinstance(d, dict) for d in descriptors):
         raise Refused("bad_descriptor", "release file descriptors form")
-    dsc.check_set(descriptors, release["descriptor_hashes"])
+    by_kind = dsc.check_set(descriptors, release["descriptor_hashes"])
+    if roots.roster_key is not None:
+        matching = by_kind["matching"][0]
+        if matching["body"]["roster_key"] != roots.roster_key:
+            raise Refused(
+                "bad_descriptor",
+                "matching descriptor roster_key does not match pinned roster_key",
+            )
     return ReleaseFile(release, descriptors, line_id)
 
 
@@ -247,7 +248,7 @@ def _parse_feed_rewrites(raw: str | None) -> dict[str, str]:
         return {}
     text = raw.strip()
     if text.startswith("{"):
-        parsed = _parse_strict_json(text, ATTR_FEED_REWRITES)
+        parsed = parse_strict_json(text, ATTR_FEED_REWRITES)
         if not isinstance(parsed, dict):
             raise ValueError(f"{ATTR_FEED_REWRITES} JSON must be an object")
         out: dict[str, str] = {}
@@ -288,7 +289,7 @@ def _fetch_metadata_attr(
                 raise ValueError(
                     f"GCE metadata attribute {name!r} returned HTTP {response.status_code}"
                 )
-            raw = _read_bounded_response(response, max_bytes=max_bytes, label=f"metadata {name}")
+            raw = read_bounded_response(response, max_bytes=max_bytes, label=f"metadata {name}")
     except httpx.HTTPError as exc:
         raise ValueError(f"GCE metadata request failed for {name!r}") from exc
     try:
@@ -315,7 +316,7 @@ def _fetch_release_bytes(
                 with client.stream("GET", validated, headers=headers) as response:
                     if response.status_code != 200:
                         raise ValueError(f"release URL returned HTTP {response.status_code}")
-                    return _read_bounded_response(
+                    return read_bounded_response(
                         response, max_bytes=MAX_RELEASE_BYTES, label="release.json"
                     )
         client = httpx.Client(
@@ -327,7 +328,7 @@ def _fetch_release_bytes(
         with client.stream("GET", validated, headers=headers) as response:
             if response.status_code != 200:
                 raise ValueError(f"release URL returned HTTP {response.status_code}")
-            return _read_bounded_response(
+            return read_bounded_response(
                 response, max_bytes=MAX_RELEASE_BYTES, label="release.json"
             )
     except httpx.HTTPError as exc:
@@ -390,7 +391,9 @@ def load_gce_runtime_config(
     against the baked `roots` (never reading trust pins from metadata)."""
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a finite positive number")
-    base_url = _validate_http_url(metadata_base_url, "metadata_base_url")
+    base_url = _validate_http_url(
+        metadata_base_url, "metadata_base_url", allow_internal_metadata=True
+    )
     if metadata_transport is None:
         with httpx.Client(
             trust_env=False,
@@ -430,7 +433,7 @@ def load_gce_runtime_config(
         )
     else:
         raw_release = release_json
-    release_doc = _parse_strict_json(raw_release, "release.json")
+    release_doc = parse_strict_json(raw_release, "release.json")
     release = verify_release_file(release_doc, roots, profile=profile)
     return GceRuntimeConfig(
         snapshots=snapshots,

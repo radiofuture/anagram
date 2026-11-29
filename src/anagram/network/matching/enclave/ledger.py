@@ -121,6 +121,11 @@ class Subject:
     rate_day: int | None = None  # the UTC day of the latest pack or cover
     queue: list[JsonObject] = field(default_factory=list)  # {"item", "queued"}
     changed: bool = False  # a material change since the last sweep
+    archive_id: str | None = None  # random 16-byte hex, unlinkable to subject
+    archive_seq: int = 0  # latest applied archive delta sequence
+    archive_root: str | None = None  # hex32 canonical archive root
+    archive_subkey: str | None = None  # random 32-byte hex AEAD key (wiped on erase)
+    archive_embed_digest: str | None = None  # embedder digest bound in sealed archive AAD
 
 
 @dataclass
@@ -255,13 +260,34 @@ class Ledger:
         need(s is None or s.rate_day != day_of(now), "rate_limited")
 
     def keep_pack(
-        self, subject: str, pack: JsonObject, facts: JsonObject, changed: bool, node: str, now: int
+        self,
+        subject: str,
+        pack: JsonObject,
+        facts: JsonObject,
+        changed: bool,
+        node: str,
+        now: int,
+        *,
+        archive_id: str | None = None,
+        archive_seq: int | None = None,
+        archive_root: str | None = None,
+        archive_subkey: str | None = None,
+        archive_embed_digest: str | None = None,
     ) -> None:
         """The newest pack replaces the older one at once (pack.md 8)."""
         s = self._upload(subject, node, pack["reply_key"], now)
         s.version, s.rate_day = pack["version"], day_of(now)
         s.pack, s.facts = pack, facts
         s.changed = s.changed or changed
+        if archive_id is not None:
+            s.archive_id = archive_id
+            s.archive_embed_digest = archive_embed_digest
+        if archive_seq is not None:
+            s.archive_seq = archive_seq
+        if archive_root is not None:
+            s.archive_root = archive_root
+        if archive_subkey is not None:
+            s.archive_subkey = archive_subkey
 
     def check_cover(self, subject: str, now: int) -> None:
         s = self.subjects.get(subject)
@@ -271,20 +297,31 @@ class Ledger:
         """A cover changes no matching state; it keeps only the slot record."""
         self._upload(subject, node, reply_key, now).rate_day = day_of(now)
 
-    def withdraw(self, subject: str, version: int, node: str, reply_key: str, now: int) -> None:
+    def withdraw(
+        self, subject: str, version: int, node: str, reply_key: str, now: int
+    ) -> str | None:
         tomb = self.tombstones.get(tombstone_id(subject))
         s = self.subjects.get(subject)
         floor = max(s.version if s else 0, tomb["version"] if tomb else 0)
         need(version > floor, "old_version")
-        self.erase(subject, version, now, "withdrawn")
+        erased_archive = self.erase(subject, version, now, "withdrawn")
         self._upload(subject, node, reply_key, now)
+        return erased_archive
 
-    def erase(self, subject: str, version: int, now: int, reason: str) -> None:
+    def erase(self, subject: str, version: int, now: int, reason: str) -> str | None:
         """Delete what the enclave holds about the subject; keep queued
-        reveals and the slot record; add a tombstone (enclave-trust.md 7.1)."""
+        reveals and the slot record; add a tombstone (enclave-trust.md 7.1).
+        Return the erased `archive_id` (if any) for Tier-2 blob cleanup."""
+        erased_archive: str | None = None
         s = self.subjects.get(subject)
         if s is not None:
+            erased_archive = s.archive_id
             s.pack = s.facts = s.known = None
+            s.archive_id = None
+            s.archive_seq = 0
+            s.archive_root = None
+            s.archive_subkey = None
+            s.archive_embed_digest = None
             s.changed = False
             s.version = max(s.version, version)
             s.queue = [e for e in s.queue if e["item"]["kind"] == "reveal"]
@@ -301,6 +338,7 @@ class Ledger:
             self.declines.pop(tombstone_id(subject), None)
         self.tombstones[tombstone_id(subject)] = {"reason": reason, "time": now, "version": version}
         self.count(f"erase_{reason}")
+        return erased_archive
 
     # ---- known objects (section 8.2) -----------------------------------
 
@@ -594,18 +632,22 @@ class Ledger:
 
     # ---- time (sections 5.3, 6.4; pack.md 8; enclave-trust.md 6.3) ------
 
-    def expire(self, now: int) -> None:
+    def expire(self, now: int) -> list[str]:
+        erased_archives: list[str] = []
         for pid in sorted(self.proposals):
             if pid in self.proposals:
                 self._expire_copy(pid, now)
         for subject, s in sorted(self.subjects.items()):
             if s.pack is not None and parse_time(s.pack["expires"], "expires") <= now:
-                self.erase(subject, s.version, now, "expired")
+                aid = self.erase(subject, s.version, now, "expired")
+                if aid is not None:
+                    erased_archives.append(aid)
         for table, life in ((self.tombstones, TOMBSTONE_LIFE), (self.receipts, RECEIPT_LIFE)):
             for key in [k for k, v in table.items() if v["time"] + life < now]:
                 del table[key]
         self._prune_peer_nodes(now)
         _prune(self.declines, lambda t: t > now)
+        return erased_archives
 
     def _prune_peer_nodes(self, now: int) -> None:
         """Keep only the proposal times that the node rule still counts."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -286,7 +286,7 @@ ITEM_FIELDS = {
     "reveal": {"card", "kind", "known", "node", "peer", "proposal", "type"},
     "ended": {"kind", "proposal"},
 }
-LINE_REF = re.compile(r"^[ow](0[1-9]|1[0-9]|20)$")
+LINE_REF = re.compile(r"^[ow](0[1-9]|1[0-9]|20)$|^a[0-9a-f]{16}$")
 
 
 def check_item(item: Any) -> None:
@@ -501,16 +501,19 @@ def check_cover(doc: Any, ctx: packs.Context) -> cred.MemberFacts:
     return packs.check_credential(doc, ctx)
 
 
-def upload_kind(body: bytes) -> str:
+def upload_kind(body: bytes, accepted_schemas: Iterable[str] | None = None) -> str:
     doc = read_json(body)
     schema = doc.get("schema")
     kinds = {
         "anagram.pack.v1": "pack",
+        "anagram.pack.v2": "pack",
         "anagram.enclave.withdrawal.v1": "withdrawal",
         "anagram.enclave.cover.v1": "cover",
     }
     if not (isinstance(schema, str) and schema in kinds):  # a list or dict is not hashable
         raise Refused("unsupported_schema", str(schema))
+    if kinds[schema] == "pack" and accepted_schemas is not None and schema not in accepted_schemas:
+        raise Refused("unsupported_schema", schema)
     return kinds[schema]
 
 

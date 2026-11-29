@@ -1,0 +1,1248 @@
+{
+  "archive_roots": {
+    "after_step2": {
+      "archive_root": "df55e99e7cf6a0dcbcd70f9b9ca4c92682fa551670884852f2f3a8da1787735b",
+      "cards": [
+        {
+          "class": "data",
+          "concepts": [
+            101
+          ],
+          "id": "a4253dd0371e10dae",
+          "kind": "dataset",
+          "scope": "both",
+          "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+          "types": [
+            "data_material_share",
+            "replication"
+          ],
+          "year": 2026
+        },
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide and tilt collection",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2026
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ]
+    },
+    "empty": {
+      "archive_root": "8cfd13f2b3bfaa2f394f839f0264827a49b41e5172c15f57964479f2ff2d7a00",
+      "cards": []
+    },
+    "initial": {
+      "archive_root": "1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d",
+      "cards": [
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2024
+        },
+        {
+          "class": "skill",
+          "concepts": [
+            313
+          ],
+          "id": "aac8f847a73d525bd",
+          "kind": "tacit_skill",
+          "scope": "outside",
+          "text": "Bayesian polishing of thin membrane transporter micrographs",
+          "types": [
+            "method_help"
+          ],
+          "year": 2025
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ]
+    }
+  },
+  "context": {
+    "descriptor_set": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861",
+    "formats": [
+      "biscuit-v3"
+    ],
+    "log_roots": {
+      "4294967295": "4f7adfd37fb73f1841edc3c4af40081268ea664d955b9ca594adf314553f32e1",
+      "5": "06a05bf6c448c4cee00770fc9c07e5afb6298f152b7eb1ea00e73f9bd78c202e"
+    },
+    "network": "net.anagram.example",
+    "node_keys": {
+      "node-0902212061b255349638e314a1731dba": "4bfc31f9b0d69c4542685eb2b7cede99034d6bba40ad29761dd73f0ca4c3e86b"
+    },
+    "now": "2026-11-25T12:00:00Z",
+    "schemas": [
+      "anagram.pack.v1",
+      "anagram.pack.v2"
+    ],
+    "statement": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1",
+    "teasers_allowed": false
+  },
+  "delta_cases": [
+    {
+      "base_cards": [
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2024
+        },
+        {
+          "class": "skill",
+          "concepts": [
+            313
+          ],
+          "id": "aac8f847a73d525bd",
+          "kind": "tacit_skill",
+          "scope": "outside",
+          "text": "Bayesian polishing of thin membrane transporter micrographs",
+          "types": [
+            "method_help"
+          ],
+          "year": 2025
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ],
+      "current_seq": 1,
+      "delta": {
+        "archive_root": "df55e99e7cf6a0dcbcd70f9b9ca4c92682fa551670884852f2f3a8da1787735b",
+        "base_seq": 1,
+        "deletes": [
+          "aac8f847a73d525bd"
+        ],
+        "seq": 2,
+        "upserts": [
+          {
+            "class": "data",
+            "concepts": [
+              101
+            ],
+            "id": "a4253dd0371e10dae",
+            "kind": "dataset",
+            "scope": "both",
+            "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+            "types": [
+              "data_material_share",
+              "replication"
+            ],
+            "year": 2026
+          },
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "a5196018a8e2670d7",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "Mitigated cryo-EM preferred orientation with graphene oxide and tilt collection",
+            "types": [
+              "method_help",
+              "research_fit"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "expect": "ok",
+      "expected_root": "df55e99e7cf6a0dcbcd70f9b9ca4c92682fa551670884852f2f3a8da1787735b",
+      "expected_seq": 2,
+      "kind": "person",
+      "label": "incremental_ok"
+    },
+    {
+      "base_cards": [
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2024
+        },
+        {
+          "class": "skill",
+          "concepts": [
+            313
+          ],
+          "id": "aac8f847a73d525bd",
+          "kind": "tacit_skill",
+          "scope": "outside",
+          "text": "Bayesian polishing of thin membrane transporter micrographs",
+          "types": [
+            "method_help"
+          ],
+          "year": 2025
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ],
+      "current_seq": 2,
+      "delta": {
+        "archive_root": "df55e99e7cf6a0dcbcd70f9b9ca4c92682fa551670884852f2f3a8da1787735b",
+        "base_seq": 1,
+        "deletes": [
+          "aac8f847a73d525bd"
+        ],
+        "seq": 2,
+        "upserts": [
+          {
+            "class": "data",
+            "concepts": [
+              101
+            ],
+            "id": "a4253dd0371e10dae",
+            "kind": "dataset",
+            "scope": "both",
+            "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+            "types": [
+              "data_material_share",
+              "replication"
+            ],
+            "year": 2026
+          },
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "a5196018a8e2670d7",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "Mitigated cryo-EM preferred orientation with graphene oxide and tilt collection",
+            "types": [
+              "method_help",
+              "research_fit"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "expect": "old_version",
+      "kind": "person",
+      "label": "stale_base_seq"
+    },
+    {
+      "base_cards": [
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2024
+        },
+        {
+          "class": "skill",
+          "concepts": [
+            313
+          ],
+          "id": "aac8f847a73d525bd",
+          "kind": "tacit_skill",
+          "scope": "outside",
+          "text": "Bayesian polishing of thin membrane transporter micrographs",
+          "types": [
+            "method_help"
+          ],
+          "year": 2025
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ],
+      "current_seq": 5,
+      "delta": {
+        "archive_root": "c4fd47ea75892e18f763cb169f9280f4618a6c5dbe24c5bd4f43483c74d1f596",
+        "base_seq": 0,
+        "deletes": [],
+        "seq": 1,
+        "upserts": [
+          {
+            "class": "data",
+            "concepts": [
+              101
+            ],
+            "id": "a4253dd0371e10dae",
+            "kind": "dataset",
+            "scope": "both",
+            "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+            "types": [
+              "data_material_share",
+              "replication"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "expect": "ok",
+      "expected_root": "c4fd47ea75892e18f763cb169f9280f4618a6c5dbe24c5bd4f43483c74d1f596",
+      "expected_seq": 1,
+      "kind": "person",
+      "label": "idempotent_reset"
+    },
+    {
+      "base_cards": [
+        {
+          "class": "method",
+          "concepts": [
+            101,
+            2044
+          ],
+          "id": "a5196018a8e2670d7",
+          "kind": "solved_problem",
+          "scope": "both",
+          "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+          "types": [
+            "method_help",
+            "research_fit"
+          ],
+          "year": 2024
+        },
+        {
+          "class": "skill",
+          "concepts": [
+            313
+          ],
+          "id": "aac8f847a73d525bd",
+          "kind": "tacit_skill",
+          "scope": "outside",
+          "text": "Bayesian polishing of thin membrane transporter micrographs",
+          "types": [
+            "method_help"
+          ],
+          "year": 2025
+        },
+        {
+          "class": "problem",
+          "concepts": [
+            313,
+            2044
+          ],
+          "id": "abb7fac540626ae9f",
+          "kind": "negative_result",
+          "scope": "both",
+          "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+          "types": [
+            "replication",
+            "research_fit"
+          ],
+          "year": 2025
+        }
+      ],
+      "current_seq": 1,
+      "delta": {
+        "archive_root": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "base_seq": 1,
+        "deletes": [
+          "aac8f847a73d525bd"
+        ],
+        "seq": 2,
+        "upserts": [
+          {
+            "class": "data",
+            "concepts": [
+              101
+            ],
+            "id": "a4253dd0371e10dae",
+            "kind": "dataset",
+            "scope": "both",
+            "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+            "types": [
+              "data_material_share",
+              "replication"
+            ],
+            "year": 2026
+          },
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "a5196018a8e2670d7",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "Mitigated cryo-EM preferred orientation with graphene oxide and tilt collection",
+            "types": [
+              "method_help",
+              "research_fit"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "expect": "bad_message",
+      "kind": "person",
+      "label": "root_mismatch"
+    }
+  ],
+  "description": "anagram.pack.v2 wire format and archive delta vectors (spec/pack-v2.md). Keys come from SHA-256('anagram net vector seed: <label>'). Biscuit tokens are random; a verifier checks them and recomputes every other value.",
+  "descriptors": {
+    "documents": [
+      {
+        "body": {
+          "accepted_schemas": [
+            "anagram.known.v1",
+            "anagram.pack.v1",
+            "anagram.pack.v2"
+          ],
+          "anonymity_min_nodes": 3,
+          "anonymity_min_people": 10,
+          "answer_day": 7,
+          "card_option": "a",
+          "consent_statement": "Anagram matches you inside a sealed service that runs our published code; other people see your name only after you both say yes.",
+          "network": "net.anagram.example",
+          "roster_key": "60fdf70bc85dea2f4e4c4c9170e5086c2b85bf3d844866fd775017e733cb9eb2",
+          "weekly_cap_max": 3
+        },
+        "kind": "matching",
+        "schema": "anagram.enclave.descriptor.v1"
+      },
+      {
+        "body": {
+          "concepts": 120000,
+          "id": "anagram-vocab-2026-11",
+          "sha256": "516552b66ebcb6de9d1fa66838a5e753f92840ef54ddfce7530ce54fcb600d50"
+        },
+        "kind": "vocabulary",
+        "schema": "anagram.enclave.descriptor.v1"
+      }
+    ],
+    "set_hash": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861"
+  },
+  "group_with_all_protocols": {
+    "canonical_sha256": "8151b7c9830b3a84758ff242bcab1e7e0480e292ed51b963ac0a6d2dc8aba321",
+    "doc": {
+      "archive_delta": {
+        "archive_root": "2c739f9d8b2e3fb45830abc242d3504777efaf417ab4f0e2b7a977932ea4443c",
+        "base_seq": 0,
+        "deletes": [],
+        "seq": 1,
+        "upserts": [
+          {
+            "class": "instrument",
+            "concepts": [
+              101
+            ],
+            "id": "a0e4aa6700d80b186",
+            "kind": "instrument",
+            "scope": "both",
+            "text": "Titan Krios G4 with Falcon 4i direct detector available for shared runs",
+            "types": [
+              "instrument_access",
+              "method_help"
+            ],
+            "year": 2025
+          },
+          {
+            "class": "replication",
+            "concepts": [
+              313,
+              2044
+            ],
+            "id": "ad5d638a3e17ef114",
+            "kind": "resource",
+            "scope": "both",
+            "text": "Independent blind replication protocol for single-particle map validation",
+            "types": [
+              "replication",
+              "research_fit"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "block": {
+        "hide": [],
+        "people": []
+      },
+      "charter": {
+        "disclosure": "d0",
+        "protocols": [
+          "co_supervision",
+          "data_material_share",
+          "instrument_access",
+          "method_help",
+          "replication",
+          "research_fit"
+        ],
+        "rules": {
+          "co_supervision": "any",
+          "data_material_share": "any",
+          "instrument_access": "any",
+          "method_help": "any",
+          "replication": "any",
+          "research_fit": "any"
+        },
+        "weekly_cap": 3
+      },
+      "consent": {
+        "approved_at": "2026-11-15T12:00:00Z",
+        "descriptor_set": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861",
+        "statement": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1"
+      },
+      "created": "2026-11-25T11:50:00Z",
+      "credential": {
+        "format": "biscuit-v3",
+        "log": {
+          "entry_signature": "9c6ba6f014dd7bfc6900ea20b4022ced2c9208a2028863869b36bcc437795ebdc111a8e5722dfec2eb676d921e9544581ca9a5485d94fbafdc6fbb0aca57ea07",
+          "hashes": [
+            "f59e1a9a0b5b4e6ebdcaafa66df2981ad9eb8ec1cdc1ec336559dab8947dc27b",
+            "5de4d950a6b2113fb869b5da895d0eaf7d7d67f52fa723bfbf55c8bf05df96ae",
+            "8e255b7980df97cdf21b2a2d10b99df2d10033ed650c49e7ba8ac06af16ad55b",
+            "c3860f50ecaeece5b3c9dae03d0802d6e6890f11fe979ff700abd8de4c505a50",
+            "116fe47b632237584c4ac3035e5abffe38e9a6c61f16aa0053bcb25089555bb2",
+            "34465dbdde163e5b3a4570833e037b95676381e661969e5aed0375c2f990b7d7",
+            "38f9f0f2f12aa019ded33c302a82a911311a4f7d430b976d5ae22ce95fdba50a",
+            "c4a0e18490e1dceb5c4119137cfb18ecf88a6e766260bc020bf7b0edf8f7c411",
+            "f6dcefb3cf1964d0f471235ccb30fe9323cf555ef1df9f130223c69d69249e2d",
+            "7ec62c299ed52eefcbe4060aed9e882679ae30720a54ced20baccb84291edcca",
+            "5825b8dbe940db831606686978cabb829c01c318ca09eb6e0a839858920e4c99",
+            "4f2d3a0f9c1e496f9d68fb63be026552f0f793486688d44bfb968f3f4e81ec51",
+            "4f7ff2f30dcefe12cd550f7e0a3f9ea25d8ec72752defd6041319fca287de29f",
+            "c9f97897977b7a1abea573f3b92882eb6d6e3911ede98a482d23e0ab8693e6a9",
+            "fddc6e4a83056033ab209dc1b2794be6a50b05dd6465947c77b65ab2ebaf3d9c",
+            "961d797f0200ea1bd2d20491b1079d2ee9d17232bf32e5e4b2130669d8b8d34c",
+            "6ace4d451819a95d0a732e8cfd9e103f5b83b255fecce82bf342461b4cba75c3",
+            "d8095fe36b18f924dd09e55bae3920ab22e73adc5728831ac3281ad42aca3cf5",
+            "abff923d99b605ee3ae9a8a979cf236b1171eb6834eabeee38d0367d152371c1",
+            "4d38ecaf534be351ed8ddf2cebf94ded5a64ff4c09edc5df9c6c8dfafef58c3b",
+            "be4e4ef28ff22d9849c8d8d8d0afd21db636c9ab9f1c96fec8fdbc5386f70106",
+            "a2afe82ccba13ab29053132cc56aa88dc4b59d70ae4dfaee30e6722d51e168dd",
+            "dbaca91fd957825359a8230c754f4a32f31e0e8c031cae1b5ad1339653341ffb",
+            "9c000911cccca90f3e137c6d70c82eff7c99d4cf0c3bcc6f17e53baf9dbb2033",
+            "6e8fea4cc530e15b177052a3eecf378e7ec7c5e716cf78f4e0705de8d51af8b9",
+            "31c050939a93072219f1db685aaf38c488710f9cde6bf289909aba0906f78a37",
+            "28ac49096150bb05cbac3f01fdd8701503ac7df38b6aa1e7a951d5b0e0ff5caf",
+            "c0e4c483bf04a0888d460f2a4a59415392526e0115f0df8bb62610533a8f05a6",
+            "bc916f1faaf04ef6b1f665ace6a25a8b20b2ed76484a89a7fdbc096045de0679",
+            "a952bca5a57ea522bb9360fcc66d7e3deb4dcce4a9da774f8b75e8f8b773cf06",
+            "9906556639d6c8c502ddd66d83f5c902331aef5f11c79c16f96aafc516e08eb2",
+            "b391a1f7f70e876f4242e3cdcd245cfd67b2ecd355b2f8a1beddd97b27bf8d36"
+          ],
+          "index": 0,
+          "join": {
+            "index": 0,
+            "salt": "8814a872c27edb01866b78ded2115c9e"
+          },
+          "tree_size": 4294967295
+        },
+        "token": "Eq8DCsQCCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoMY29udHJvbF9oZWFkCgZpc3N1ZWQKB2V4cGlyZXMKAXQYAyIOCgwIgAgSAxiBCBICEAEiCgoICIIIEgMYgwgiCQoHCBgSAxiECCIpCicIhQgSIiogv7dBLqrXycAJ7nUBQQq995fTr0zvEWy6EQSOB11hST0iCQoHCIYIEgIYDyIJCgcIhwgSAhACIg0KCwiICBIGILD_mtgGIg0KCwiJCBIGILCioNgGMigKJgoCCBsSBwgFEgMIiggaFwoFCgMIiggKCAoGILCioNgGCgQaAggAEiQIABIg3ov_Gij5xd6Uv7IpoMPCFWNgU9_RmvJmDTc7prKAr1EaQAOhR6ui6vT0pF-EcMAX-pTBKu_3AluBUw30dXaoZ-5cvEODqCEU6yZLFbHOUnJYORZtPtYm44ICoFzAT0M-OgsiIgogxHHgQsrw4JQNzNWuYM7B5Ok_IdlvxWwaRRDhrz3JCnA"
+      },
+      "deny": {
+        "domains": [],
+        "nodes": [],
+        "rors": []
+      },
+      "expires": "2026-12-25T11:50:00Z",
+      "facts": [],
+      "kind": "group",
+      "lines": {
+        "offers": [
+          {
+            "class": "instrument",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "o01",
+            "scope": "both",
+            "text": "Single-particle cryo-EM data collection and map refinement",
+            "types": [
+              "instrument_access",
+              "method_help",
+              "research_fit"
+            ]
+          }
+        ],
+        "wants": [
+          {
+            "class": "data",
+            "concepts": [
+              313
+            ],
+            "id": "w01",
+            "scope": "outside",
+            "text": "Molecular dynamics simulations of membrane transporters",
+            "types": [
+              "replication",
+              "research_fit"
+            ]
+          }
+        ]
+      },
+      "readings": [],
+      "reply_key": "8b7eeee89dc904832a2fad3b75123011a9382b15b4b8f3bf3ad5be4e84588752",
+      "schema": "anagram.pack.v2",
+      "signature": "7d94f46f1817069f713c1164b22d21b0cad92fb123e66bbeb028bef7f2065db3e88aae8be0e6dd256ebf4725bc2da663457688f150943cdfff69aab518941d0d",
+      "subject": "bfb7412eaad7c9c009ee7501410abdf797d3af4cef116cba11048e075d61493d",
+      "teasers": [],
+      "topics": [
+        101,
+        313,
+        2044
+      ],
+      "version": 10,
+      "vocab": "anagram-vocab-2026-11"
+    },
+    "size": 5209
+  },
+  "keys": {
+    "alice": "742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030",
+    "group_a": "bfb7412eaad7c9c009ee7501410abdf797d3af4cef116cba11048e075d61493d",
+    "node_a": "4bfc31f9b0d69c4542685eb2b7cede99034d6bba40ad29761dd73f0ca4c3e86b"
+  },
+  "limits": {
+    "archive_max_cards": {
+      "group": 5000,
+      "person": 2000
+    },
+    "budgets": {
+      "group": {
+        "block": 6144,
+        "charter": 1024,
+        "credential": 3584,
+        "deny": 1536,
+        "facts": 9216,
+        "lines": 16384,
+        "readings": 5632,
+        "teasers": 512,
+        "topics": 1024
+      },
+      "person": {
+        "block": 6144,
+        "charter": 1024,
+        "credential": 3584,
+        "deny": 1536,
+        "facts": 9216,
+        "lines": 8192,
+        "readings": 11264,
+        "teasers": 512,
+        "topics": 1024
+      }
+    },
+    "counts": {
+      "group": {
+        "lines": 20,
+        "readings": 20
+      },
+      "person": {
+        "lines": 10,
+        "readings": 40
+      }
+    },
+    "pack_max_v2": 65383
+  },
+  "person_incremental_delta": {
+    "canonical_sha256": "62e8cf69b1263d81511b9717790864cae5fb77e127e79a4df1b24245df873768",
+    "doc": {
+      "archive_delta": {
+        "archive_root": "df55e99e7cf6a0dcbcd70f9b9ca4c92682fa551670884852f2f3a8da1787735b",
+        "base_seq": 1,
+        "deletes": [
+          "aac8f847a73d525bd"
+        ],
+        "seq": 2,
+        "upserts": [
+          {
+            "class": "data",
+            "concepts": [
+              101
+            ],
+            "id": "a4253dd0371e10dae",
+            "kind": "dataset",
+            "scope": "both",
+            "text": "Annotated 420k-particle cryo-EM benchmark stack for membrane transporters",
+            "types": [
+              "data_material_share",
+              "replication"
+            ],
+            "year": 2026
+          },
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "a5196018a8e2670d7",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "Mitigated cryo-EM preferred orientation with graphene oxide and tilt collection",
+            "types": [
+              "method_help",
+              "research_fit"
+            ],
+            "year": 2026
+          }
+        ]
+      },
+      "block": {
+        "hide": [],
+        "people": []
+      },
+      "charter": {
+        "disclosure": "d0",
+        "protocols": [
+          "method_help",
+          "research_fit"
+        ],
+        "rules": {
+          "method_help": "any",
+          "research_fit": "any"
+        },
+        "weekly_cap": 3
+      },
+      "consent": {
+        "approved_at": "2026-11-15T12:00:00Z",
+        "descriptor_set": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861",
+        "statement": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1"
+      },
+      "created": "2026-11-25T11:50:00Z",
+      "credential": {
+        "format": "biscuit-v3",
+        "log": {
+          "entry_signature": "b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f",
+          "hashes": [
+            "c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650"
+          ],
+          "index": 4,
+          "join": {
+            "index": 4,
+            "salt": "82ab620caf4103034e1c55c7eeccee35"
+          },
+          "tree_size": 5
+        },
+        "token": "EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m"
+      },
+      "deny": {
+        "domains": [],
+        "nodes": [],
+        "rors": []
+      },
+      "expires": "2026-12-25T11:50:00Z",
+      "facts": [],
+      "kind": "person",
+      "lines": {
+        "offers": [
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "o01",
+            "scope": "both",
+            "text": "Single-particle cryo-EM data collection and map refinement",
+            "types": [
+              "method_help"
+            ]
+          }
+        ],
+        "wants": [
+          {
+            "class": "skill",
+            "concepts": [
+              313
+            ],
+            "id": "w01",
+            "scope": "outside",
+            "text": "Molecular dynamics simulations of membrane transporters",
+            "types": [
+              "method_help"
+            ]
+          }
+        ]
+      },
+      "readings": [],
+      "reply_key": "8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077",
+      "schema": "anagram.pack.v2",
+      "signature": "0d7c8de7aa2f52d5088fe8de9bcf5cce0103c7a4da723a856edcab21c6440c1ae590fa89a7c3a14f3bea1661d6690aeeeb27acd97e2bd85305a1dc0bc869f40c",
+      "subject": "742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030",
+      "teasers": [],
+      "topics": [
+        101,
+        313,
+        2044
+      ],
+      "version": 12,
+      "vocab": "anagram-vocab-2026-11"
+    },
+    "size": 3079
+  },
+  "person_initial_delta": {
+    "canonical_sha256": "8c4ae2794e777b1954f9294a65a42621bd74267aaae48f1442697115fbb44a0b",
+    "doc": {
+      "archive_delta": {
+        "archive_root": "1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d",
+        "base_seq": 0,
+        "deletes": [],
+        "seq": 1,
+        "upserts": [
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "a5196018a8e2670d7",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "Mitigated cryo-EM preferred orientation with graphene oxide support grids",
+            "types": [
+              "method_help",
+              "research_fit"
+            ],
+            "year": 2024
+          },
+          {
+            "class": "skill",
+            "concepts": [
+              313
+            ],
+            "id": "aac8f847a73d525bd",
+            "kind": "tacit_skill",
+            "scope": "outside",
+            "text": "Bayesian polishing of thin membrane transporter micrographs",
+            "types": [
+              "method_help"
+            ],
+            "year": 2025
+          },
+          {
+            "class": "problem",
+            "concepts": [
+              313,
+              2044
+            ],
+            "id": "abb7fac540626ae9f",
+            "kind": "negative_result",
+            "scope": "both",
+            "text": "Detergent exchange to LMNG destabilized transporter dimer above pH 7.8",
+            "types": [
+              "replication",
+              "research_fit"
+            ],
+            "year": 2025
+          }
+        ]
+      },
+      "block": {
+        "hide": [],
+        "people": []
+      },
+      "charter": {
+        "disclosure": "d0",
+        "protocols": [
+          "method_help",
+          "research_fit"
+        ],
+        "rules": {
+          "method_help": "any",
+          "research_fit": "any"
+        },
+        "weekly_cap": 3
+      },
+      "consent": {
+        "approved_at": "2026-11-15T12:00:00Z",
+        "descriptor_set": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861",
+        "statement": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1"
+      },
+      "created": "2026-11-25T11:50:00Z",
+      "credential": {
+        "format": "biscuit-v3",
+        "log": {
+          "entry_signature": "b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f",
+          "hashes": [
+            "c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650"
+          ],
+          "index": 4,
+          "join": {
+            "index": 4,
+            "salt": "82ab620caf4103034e1c55c7eeccee35"
+          },
+          "tree_size": 5
+        },
+        "token": "EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m"
+      },
+      "deny": {
+        "domains": [],
+        "nodes": [],
+        "rors": []
+      },
+      "expires": "2026-12-25T11:50:00Z",
+      "facts": [],
+      "kind": "person",
+      "lines": {
+        "offers": [
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "o01",
+            "scope": "both",
+            "text": "Single-particle cryo-EM data collection and map refinement",
+            "types": [
+              "method_help"
+            ]
+          }
+        ],
+        "wants": [
+          {
+            "class": "skill",
+            "concepts": [
+              313
+            ],
+            "id": "w01",
+            "scope": "outside",
+            "text": "Molecular dynamics simulations of membrane transporters",
+            "types": [
+              "method_help"
+            ]
+          }
+        ]
+      },
+      "readings": [],
+      "reply_key": "8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077",
+      "schema": "anagram.pack.v2",
+      "signature": "b6b7f1fa23973ec2ef74029d6785d3e04ab321e0fa213b8a6ebde05a9cf437d634abc6ec0af04bbd5a18020302e4a1dba70450818c74379bde5873481864780f",
+      "subject": "742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030",
+      "teasers": [],
+      "topics": [
+        101,
+        313,
+        2044
+      ],
+      "version": 11,
+      "vocab": "anagram-vocab-2026-11"
+    },
+    "size": 3264
+  },
+  "person_null_delta": {
+    "canonical_sha256": "d7efabf826b94e19fc45a25f889db29e5051767c60934a7ce4f98a773de6c8ed",
+    "doc": {
+      "archive_delta": null,
+      "block": {
+        "hide": [],
+        "people": []
+      },
+      "charter": {
+        "disclosure": "d0",
+        "protocols": [
+          "method_help",
+          "research_fit"
+        ],
+        "rules": {
+          "method_help": "any",
+          "research_fit": "any"
+        },
+        "weekly_cap": 3
+      },
+      "consent": {
+        "approved_at": "2026-11-15T12:00:00Z",
+        "descriptor_set": "29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861",
+        "statement": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1"
+      },
+      "created": "2026-11-25T11:50:00Z",
+      "credential": {
+        "format": "biscuit-v3",
+        "log": {
+          "entry_signature": "b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f",
+          "hashes": [
+            "c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650"
+          ],
+          "index": 4,
+          "join": {
+            "index": 4,
+            "salt": "82ab620caf4103034e1c55c7eeccee35"
+          },
+          "tree_size": 5
+        },
+        "token": "EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m"
+      },
+      "deny": {
+        "domains": [],
+        "nodes": [],
+        "rors": []
+      },
+      "expires": "2026-12-25T11:50:00Z",
+      "facts": [],
+      "kind": "person",
+      "lines": {
+        "offers": [
+          {
+            "class": "method",
+            "concepts": [
+              101,
+              2044
+            ],
+            "id": "o01",
+            "scope": "both",
+            "text": "Single-particle cryo-EM data collection and map refinement",
+            "types": [
+              "method_help"
+            ]
+          }
+        ],
+        "wants": [
+          {
+            "class": "skill",
+            "concepts": [
+              313
+            ],
+            "id": "w01",
+            "scope": "outside",
+            "text": "Molecular dynamics simulations of membrane transporters",
+            "types": [
+              "method_help"
+            ]
+          }
+        ]
+      },
+      "readings": [],
+      "reply_key": "8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077",
+      "schema": "anagram.pack.v2",
+      "signature": "faf63122d97db5ed68b588dbc31bf06b93333cc663e0a7c447fc3781c86102a4e8562959ab1dc82e6f7d869578be66d48e26f77548ce11b994ec0e105905ed09",
+      "subject": "742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030",
+      "teasers": [],
+      "topics": [
+        101,
+        313,
+        2044
+      ],
+      "version": 10,
+      "vocab": "anagram-vocab-2026-11"
+    },
+    "size": 2458
+  },
+  "random": {
+    "pack-v2 alice credential": "EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m",
+    "pack-v2 group credential": "Eq8DCsQCCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoMY29udHJvbF9oZWFkCgZpc3N1ZWQKB2V4cGlyZXMKAXQYAyIOCgwIgAgSAxiBCBICEAEiCgoICIIIEgMYgwgiCQoHCBgSAxiECCIpCicIhQgSIiogv7dBLqrXycAJ7nUBQQq995fTr0zvEWy6EQSOB11hST0iCQoHCIYIEgIYDyIJCgcIhwgSAhACIg0KCwiICBIGILD_mtgGIg0KCwiJCBIGILCioNgGMigKJgoCCBsSBwgFEgMIiggaFwoFCgMIiggKCAoGILCioNgGCgQaAggAEiQIABIg3ov_Gij5xd6Uv7IpoMPCFWNgU9_RmvJmDTc7prKAr1EaQAOhR6ui6vT0pF-EcMAX-pTBKu_3AluBUw30dXaoZ-5cvEODqCEU6yZLFbHOUnJYORZtPtYm44ICoFzAT0M-OgsiIgogxHHgQsrw4JQNzNWuYM7B5Ok_IdlvxWwaRRDhrz3JCnA"
+  },
+  "refusals": [
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"6d91edff73cfc78e95c07046665272bea56dcbbc88427e8221163bc6e1c01bc2\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a00b7130dd0da796e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0202 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a00f3104e0e8afd21\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0138 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a01236e4ad962c835\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0157 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a01549b591e22717a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0161 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a019ff0ec1b948223\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0109 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a01c3adea6d5b55da\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0208 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a01c90a83f26bf7cf\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0137 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a02234f1769b125c3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0187 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a03250e21a334455e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0112 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a060d6824e4ef34a4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0253 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a07558fd9d0eeda45\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0105 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a078244f1cf1ab2de\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0084 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a08924ef46da1f057\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0134 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a091a01222f4d8a7d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0279 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a097f34a4486a9cc0\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0043 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a09a69b0b6fdb886a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0197 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0adb1946cae4d352\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0227 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0c4ede7b0117a028\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0035 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0d7c29321d20db1b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0165 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0e585e6755685b98\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0204 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0f153c7ab064a077\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0265 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0f2cab2f8e14840f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0070 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a0f53f4b7c43f1c23\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0158 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a11c75f5952c4a748\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0087 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a126819ee57e0a81f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0230 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a12afbbc8f3d76e9e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0110 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1309d8524f790331\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0050 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1492b41ddc8e77b2\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0152 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1522f753341b8b45\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0057 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1630a65c7dde9285\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0022 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1631a389e56f386d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0232 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1723fd284a0b846c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0030 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a178ce74c6e43eb86\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0029 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a199419702d4e2944\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0130 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a19fa2390b95f83f4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0195 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1a6dc69ef270a3dc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0129 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1abb9483f90b6a2f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0042 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1b8942952c3f8c45\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0263 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1bfd236d29b7e6ae\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0117 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1c12bd32eb222cd5\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0094 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1cd4b3b8f48a8f24\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0026 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a1fb0522ddb9160dd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0261 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a227be5c744ca8524\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0250 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a22ce026b9d6bfb33\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0260 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a23f7f3590cb2537f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0215 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a26658b3ff9a1313d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0054 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2a274abc7e1a4557\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0089 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2a2a5f734d98ba2d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0066 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2a9618cf12994e8e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0174 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2ac9c13987cfc874\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0201 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2cf36a336ea1524f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0147 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2da05b10d9fa4c5a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0016 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a2ea08bf269284e80\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0154 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a310365ba9fd54029\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0207 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a319037174559552e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0151 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a31c3cd914fdc046c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0206 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3305c00efef49141\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0003 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a35198a6db200a607\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0097 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a35ef2af5c3131528\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0149 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a36f6deaf9bbe63b6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0063 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a381ebacf4a1605fb\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0164 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a391ac7feeebb53e9\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0180 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3a1e6e40af330d9a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0119 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3cb934c556b83c86\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0069 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3e1a5e07f3f3f608\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0095 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3ec9a1832f7c0773\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0013 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a3f387e6b3934e56b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0217 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a41278160e019c3d1\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0014 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a41646ffd624e5695\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0000 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a442099a3e40b9168\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0189 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a44a4ef85bcd5b9ad\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0002 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a44aa91627b9ca411\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0046 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4547c39279b8aa3b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0040 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a459f51d6c08ee236\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0178 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a472418288dbef337\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0155 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a47831b9c32f147f9\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0032 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4ac60e023d124f1f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0273 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4aface6c9c4d24e8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0133 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4b4c7deb132b0d25\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0271 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4c824bff2e148163\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0228 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4c96e6ec737a51c6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0192 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4d1e29f1ad497fdc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0145 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4d6c4cb51d8b5490\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0086 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4dbb160d97dce1f3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0254 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4eeeccc9f6cb351e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0269 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a4f30acb13be0ef9d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0235 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a502485c99bf203ef\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0162 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a50666cdd673141b4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0080 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a527907597ba04798\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0209 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5389c81039430b75\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0039 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a56395a420e470ab5\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0211 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a56504fa9e3c6024a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0258 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a589ec6519c0458dc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0093 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a58b23452a52befcd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0047 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5afe0fdb8a9d7eca\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0114 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5c238a80e145c2bf\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0251 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5c36800bd5f03e0c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0092 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5eae7b89888f000c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0007 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5efbb3a9e84360e1\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0079 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a6016a583638e6432\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0056 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a61e0792655e86f28\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0001 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a6278e137ade4d207\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0098 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a63091d685db6c119\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0257 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a630c4993b88cda60\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0172 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a63ad014de36f4acd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0150 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a67c4bff38a2b55c4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0027 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a68a72883731795fb\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0220 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a68f90fd9773071eb\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0031 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a6902c5044d22b826\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0241 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a69d8d692e5f5ebf9\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0081 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a6c86ee541d500b66\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0234 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a6f9f6979c71029be\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0214 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a707acdccf378f725\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0122 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a71356b6493993ccc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0219 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a71e3671bb8713116\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0184 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a72e21a25053f9303\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0124 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a72e36e5be314492d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0239 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a73226e6089d00f3f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0139 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a735d34ec06e04962\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0268 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7365e5937df26dfe\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0193 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a758459ee438816de\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0071 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a763b1603110cc5ab\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0216 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a76962552ba6de324\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0255 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a76c4cd03319d80cd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0020 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7701179c8fd9dc8f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0262 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a772445a220a6bc4c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0185 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7791d550de23845b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0272 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a78a5ba21017695df\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0055 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a79383d090e2bad5d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0125 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7aa5c32d687ad0d3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0028 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7bedc109454e8bdd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0182 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7ccfd754dc431da5\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0024 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7cda900f5591641b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0033 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7df8bf1e26c49edf\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0106 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7e8a298c0e26d395\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0034 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a7f1500fd1b6a96ee\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0175 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a80713c2157fdb5b3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0005 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a813e408c5c9a0a9a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0090 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a816336f6f8029134\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0132 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a81b78112d2d63ec8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0141 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a82ff096db7932627\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0226 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8338fbc0ba8ad5c8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0018 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a835bd2248a8203e8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0278 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a835e7f8b0fc126a6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0102 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a83eb2bceb734b705\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0074 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a83ef2c251ab3dea3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0236 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a84d43a700ddb6b7f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0072 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8638c9f728f1d01b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0249 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a877f7e958f4c1b4b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0188 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a88774360241ced1d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0153 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a88d967bde3709abe\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0274 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8ad05a150ec3da9e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0200 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8bdb3678c203b337\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0245 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8c789493bc9bf52c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0127 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a8f2560baa284e257\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0148 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a90311787a5b74d5d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0037 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9096d16744a56929\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0059 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a92ae4b19ace89ce3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0170 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a93c3ef1858d71fa7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0210 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a942e31c7fa55f443\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0136 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a943cde0975839ade\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0167 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a94d8b36bacc810d8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0067 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a951140c25c222a3f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0082 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9571506e47c8e59b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0077 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a97026bcd28b9b82e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0223 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a97de751e7fb80e73\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0259 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a98b237d9edafd632\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0128 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a98cd2b05289cc40f\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0252 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9953042bcd0111fc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0126 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a999369991fc4808c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0159 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9a882e0197c3d81b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0140 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9ae454123f8b3fcd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0017 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9d05ca5ab1060f9e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0203 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9d346f6ee7612121\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0078 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9e0a26f2ad2e081e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0247 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9f0d16567a78d473\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0096 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9f39ab68a0310ff2\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0101 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a9feca119dec0fb35\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0166 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa02e8657cfab467a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0053 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa057e5491c7ad046\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0173 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa1d20d8cdf9200a2\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0085 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa21045165d1f295e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0156 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa34d85ec6a0e3534\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0264 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa38afce19b1cd865\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0221 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa47de05a03eda5b4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0076 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa493c4b4a56eb8b8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0248 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa545c0e2d7661370\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0181 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa554f9583f92f1c7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0036 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa5bda936a02a63a6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0073 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa78ca3a544f0a343\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0169 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa7de717afb84b218\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0108 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aa8be8d70a0db6438\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0010 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aac02d653c87dd075\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0045 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aacf9bfcae4c7041a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0021 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aad0daf6273a7c641\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0123 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aad7460e3c008bb55\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0186 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aadda3f2d2b5f6bc8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0267 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aae1361cecc80a423\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0004 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aaeb8df69445134e4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0068 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aaebf2732b058b941\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0276 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab0046f870684f02a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0107 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab04e03a79474dd86\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0256 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab3ddef7a40490fdf\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0177 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab508a6db915a1318\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0144 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab5bd72073c7dbbea\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0270 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab61bed78532b611e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0224 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab6a6d81a7ab4a44a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0025 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab6a9a16328a1c859\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0008 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab732042b53a240f5\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0212 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab86220681b0ec07b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0191 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ab9e765e240284fc4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0052 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aba718eeffbc11f47\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0237 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"abbca7f08aaf1598e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0266 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"abc03406543304cbc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0196 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"abd252bb131133347\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0060 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"abe67d226f465d9cc\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0009 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"abf96a7b33d82e40e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0091 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac0acc5bdb20586cd\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0006 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac339347c92bec34e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0051 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac33beb8e79769a5c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0019 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac418d3251a0f11da\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0183 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac48e5f0f77e05641\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0065 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac49f968a8e867610\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0231 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac4a4f8926694251b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0062 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac59394b74f2177af\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0131 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac6340037e86a64b0\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0199 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac91c361fbd761eae\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0103 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac942d9e1364a758c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0205 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ac9d6cf14b563bb61\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0275 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acac78a431cefa0ba\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0176 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acc9908f3130cbf1d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0064 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acca3c059eb066ac4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0113 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acd8daf7ce3382327\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0242 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ace3129104a8bec59\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0246 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ace59b5a510374a84\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0111 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ace910ac54ba3c074\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0023 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ace990628028fd5d6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0244 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acea54290e1114a13\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0088 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"acf52c9063de08182\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0120 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ad200c3babecf932b\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0083 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ad41a64baf517544c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0213 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ad781b2adcef6d6ad\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0121 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"adb449c416b2f6de3\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0038 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"adc29d6030636f6b7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0099 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"adc892b61aea886a0\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0015 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"adee0975fad4ceeaf\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0160 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae087ea7c90de4035\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0222 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae1d610b6c99313c4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0190 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae255b2424c677213\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0233 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae43680fda1c1a895\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0163 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae47a3e1bb45f7b17\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0104 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae48b0301630fb4a7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0146 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae9a610db9b239e78\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0240 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"ae9d9f7182c4066d6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0277 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aea4dcd3769b0105c\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0048 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aeb1fd62cc5936d53\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0012 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aeba360af9581d537\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0225 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aebb23c0d94660fca\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0061 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aebba7265af96a9cb\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0194 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aec82f47222694760\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0171 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aed1da48c7755c480\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0229 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aee668a4c8eeec2c7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0243 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aee876ccba926fb85\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0218 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aeebb49a2428c0c7a\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0143 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af02044d024320247\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0058 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af20d6d7b53fb442e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0115 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af302f6c8aeaa7327\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0049 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af347a56ac1103c07\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0075 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af39ef69ce6985083\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0238 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af7dd4145c12a1bd6\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0198 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af86861eb6384f3c1\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0011 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af906531b34e86dd4\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0135 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af91422e5e2a788d0\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0142 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af93f363a011fedc2\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0100 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"af97604d4a0b5d461\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0179 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"afa8605e34f5fda74\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0041 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"afa8c3ad82f8b47a8\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0118 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"afbd36e47bf13aa0d\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0044 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"afec5719d5bcd4ebe\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0116 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"aff26228b319a140e\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Overflow archive card 0168 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"a002216639defcc0d5bc780aaeece58b5289627264c8f601ff76e540e270d57e7ae05bfc554e9c99bf08988171c578491516d4df8e03db9061bc08c627f88206\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "too_large",
+      "label": "over_size"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"b6b7f1fa23973ec2ef74029d6785d3e04ab321e0fa213b8a6ebde05a9cf437d634abc6ec0af04bbd5a18020302e4a1dba70450818c74379bde5873481864780f\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "unsupported_schema",
+      "label": "v1_only_release_refuses_v2",
+      "schemas": [
+        "anagram.pack.v1"
+      ]
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[],\"wants\":[]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"ee0ad78342babb30cefc55dc7cd03530fa7fd2a0d8a00e416fb789c8418fb2eb716cd472a79f39f930dd989816b69c71ea7a6af998ec5b6fe8c6f5ed58b9f304\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "zero_tier1_lines"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"extra\":1,\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"a8fb85eba7abad03798b3285eeb186d61656675c8c846b3b4530c9c3a4068fa858821c3be8026ae8a82665ffa381670ec117543b14af2866a06c5007e49fd103\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "extra_field"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_signature",
+      "label": "bad_signature"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"161e38d1c71a21cebb83aabd74d38dce10f54c1bdaf177d01e30f5420e309260f5c4bbc0d06cb9ba95c66c8ec165295b6326bdce58ba84f99df6516057044a0a\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "bad_card_id"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"unknown_kind\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"b9b4bf87a3081b56a5ff535be13206b372c7c626da969236fe1eb4f4ed4a6b29947f22683866e5cf7f121810e473d4dbd7727196dec14c1bb2960c29dbeed706\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "bad_card_kind"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":1899},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"939f2ec1a9d117a6d6e0841a2901c34004e3c2df7282a0cab85832665674d6127aeeb4c68aded4b7d92d2cbeebeb25c336b88a366695ddfaf26e29257e62fc03\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "bad_card_year"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[1,2,3,4,5],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"7bcea5f816ca822474c61d22b0a9a1094bf9fffb14705c090c8effef266022a706019623bee625005b2ae4f29932f1176af6eafbc023d7e72d9e88bd6056e80a\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "too_many_concepts"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"7fa466291ab83d3712a1c95696ed7b833087e1de583037201507ccf470f99886af5c562815f5ae716c5fce6104a09357f1d12385b0ddd69fe19b7950b025c10e\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "unsorted_upserts"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[\"a4f69deada0eac553\"],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"d33024ec9ed8988f49162305d6b8d4a7921201049bfaca77a33adceb1c21204ae132ce171ad50749a2f1ef55f7dae76dfd6a30e8092cf8b4dc7769be46294c08\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "deletes_on_base_seq_zero"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":1,\"deletes\":[\"a5196018a8e2670d7\"],\"seq\":2,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"ecfb534b50b81a1322f9af7116f2050edb32aef071826d73075abb861ebbdf76a0c4797a8ca06df774bbe7324c11ab6ea1ce83c340dee98646e34b3128759a0d\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "overlap_delete_and_upsert"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":1,\"deletes\":[],\"seq\":3,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"c3567ef5424131e04c1c014f870de78a93680acca807c34627d36bf6055230da21fbd6be76c579e2dab3e4b47724efd1f45fce68283053b4163456fe8548b603\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "bad_seq_jump"
+    },
+    {
+      "body": "{\"archive_delta\":{\"archive_root\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"497f44b16e73e48039490301239a0640fae36b0f9389d7bb9954475f2daff928804f01eb2c60d3592f9ffcf91efeeb2540e88779edbb6b0eb0ca354fa11d6d01\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "archive_root_mismatch_base_zero"
+    },
+    {
+      "body": " {\"archive_delta\":{\"archive_root\":\"1e98a88de78afc337890b9e5ae3d2f41b10600a4926f25174dda669f2201a13d\",\"base_seq\":0,\"deletes\":[],\"seq\":1,\"upserts\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"a5196018a8e2670d7\",\"kind\":\"solved_problem\",\"scope\":\"both\",\"text\":\"Mitigated cryo-EM preferred orientation with graphene oxide support grids\",\"types\":[\"method_help\",\"research_fit\"],\"year\":2024},{\"class\":\"skill\",\"concepts\":[313],\"id\":\"aac8f847a73d525bd\",\"kind\":\"tacit_skill\",\"scope\":\"outside\",\"text\":\"Bayesian polishing of thin membrane transporter micrographs\",\"types\":[\"method_help\"],\"year\":2025},{\"class\":\"problem\",\"concepts\":[313,2044],\"id\":\"abb7fac540626ae9f\",\"kind\":\"negative_result\",\"scope\":\"both\",\"text\":\"Detergent exchange to LMNG destabilized transporter dimer above pH 7.8\",\"types\":[\"replication\",\"research_fit\"],\"year\":2025}]},\"block\":{\"hide\":[],\"people\":[]},\"charter\":{\"disclosure\":\"d0\",\"protocols\":[\"method_help\",\"research_fit\"],\"rules\":{\"method_help\":\"any\",\"research_fit\":\"any\"},\"weekly_cap\":3},\"consent\":{\"approved_at\":\"2026-11-15T12:00:00Z\",\"descriptor_set\":\"29906dc2546bc2513d5e5e47575476d609421d51bb52552769444a59e4293861\",\"statement\":\"f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1\"},\"created\":\"2026-11-25T11:50:00Z\",\"credential\":{\"format\":\"biscuit-v3\",\"log\":{\"entry_signature\":\"b5401d796038c441693cd131e4e44870355b795188235b1e2331e2264c75aaaf53cba1a94513b254bc339bdeda27b49fa2e41569e7154daf54f73cb3ee75140f\",\"hashes\":[\"c4578f71047754eb5a2126f1886a1d5ca9cc7ad38f2837b0bd9971b1a2dbe650\"],\"index\":4,\"join\":{\"index\":4,\"salt\":\"82ab620caf4103034e1c55c7eeccee35\"},\"tree_size\":5},\"token\":\"EqUECroDCgdhbmFncmFtChFtZW1iZXJfY3JlZGVudGlhbAoHbmV0d29yawoTbmV0LmFuYWdyYW0uZXhhbXBsZQolbm9kZS0wOTAyMjEyMDYxYjI1NTM0OTYzOGUzMTRhMTczMWRiYQoHc3ViamVjdAoEa2luZAoGcGVyc29uCgNwaWQKJHBpZDoyYmQ4MDZjOTdmMGUwMGFmMWExZmMzMzI4ZmE3NjNhOQoJZW1haWxfdGFnCgxjb250cm9sX2hlYWQKBmlzc3VlZAoHZXhwaXJlcwoBdBgDIg4KDAiACBIDGIEIEgIQASIKCggIgggSAxiDCCIJCgcIGBIDGIQIIikKJwiFCBIiKiB0L4dK482xfODrTHbbiOZ37nHHYPoIRJiNon8SYqVQMCIKCggIhggSAxiHCCIKCggIiAgSAxiJCCIpCicIiggSIiogNxwqsEvbRJG97MNiPNxyGUJdwvhhFi2Xq_5zrr7XmwgiCQoHCIsIEgIQAiINCgsIjAgSBiCw_5rYBiINCgsIjQgSBiCwoqDYBjIoCiYKAggbEgcIBRIDCI4IGhcKBQoDCI4ICggKBiCwoqDYBgoEGgIIABIkCAASIBqbYVWuAXNYoX9uZagMIbR3FWMszQqYbiPDDiv2YU55GkBnV4sHdB5-AJDLtLRv-_9xONDVy_SGvPh2zT90ZW-scwcxLP5MIVFJ3xmJo9Bc1TpGKwqJRGKmHtqSmb6xT0sBIiIKIK_aDjl2qqHAUOWd7n1GXAMIaNaaDdNoS57tzGe4Y78m\"},\"deny\":{\"domains\":[],\"nodes\":[],\"rors\":[]},\"expires\":\"2026-12-25T11:50:00Z\",\"facts\":[],\"kind\":\"person\",\"lines\":{\"offers\":[{\"class\":\"method\",\"concepts\":[101,2044],\"id\":\"o01\",\"scope\":\"both\",\"text\":\"Single-particle cryo-EM data collection and map refinement\",\"types\":[\"method_help\"]}],\"wants\":[{\"class\":\"skill\",\"concepts\":[313],\"id\":\"w01\",\"scope\":\"outside\",\"text\":\"Molecular dynamics simulations of membrane transporters\",\"types\":[\"method_help\"]}]},\"readings\":[],\"reply_key\":\"8e26b59b653ff89321644e409c4239a2b396f1172d0502c2f60ee17cec14d077\",\"schema\":\"anagram.pack.v2\",\"signature\":\"b6b7f1fa23973ec2ef74029d6785d3e04ab321e0fa213b8a6ebde05a9cf437d634abc6ec0af04bbd5a18020302e4a1dba70450818c74379bde5873481864780f\",\"subject\":\"742f874ae3cdb17ce0eb4c76db88e677ee71c760fa0844988da27f1262a55030\",\"teasers\":[],\"topics\":[101,313,2044],\"version\":11,\"vocab\":\"anagram-vocab-2026-11\"}",
+      "code": "bad_message",
+      "label": "not_canonical"
+    }
+  ],
+  "seed_labels": {
+    "keys": {
+      "alice": "alice",
+      "group_a": "group A",
+      "node_a": "node A",
+      "reply_alice": "reply alice",
+      "reply_group_a": "reply group A"
+    },
+    "rule": "seed = SHA-256(UTF-8(\"anagram net vector seed: \" || label))"
+  },
+  "statement": "Anagram matches you inside a sealed service that runs our published code; other people see your name only after you both say yes.",
+  "statement_sha256": "f978c70759b9e3c43bc9d558a1e5e0558e286f70f0c30f028e75f13fb26748e1",
+  "tags": [
+    "anagram/v1/pack/sign",
+    "anagram/v1/enclave/archive-root",
+    "anagram/v1/enclave/archive-card-id",
+    "anagram/v1/enclave/archive"
+  ],
+  "times": {
+    "T0": "2026-11-25T12:00:00Z",
+    "day_seconds": 86400,
+    "max_life_days": 30
+  }
+}

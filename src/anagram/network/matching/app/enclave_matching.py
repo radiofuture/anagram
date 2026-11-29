@@ -38,7 +38,7 @@ import re
 import secrets
 import ssl
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
@@ -52,13 +52,21 @@ from anagram.core.errors import ClientError
 from anagram.core.keyvalue import JsonKeys, KeyValue
 from anagram.network.formats import enclave as m
 from anagram.network.formats import pack as packs
+from anagram.network.formats import pack_v2
 from anagram.network.formats.roster import credential_request
 from anagram.network.formats.strict import DAY, DOMAIN, MAX_U32, NODE_ID, ROR, Refused, fmt_time
+from anagram.network.matching.app.archive_sync import (
+    MAX_DELTA_BYTES,
+    ArchiveSyncManager,
+    ArchiveSyncState,
+)
 from anagram.network.matching.app.enclave_client import (
     RESEAL,
     EnclaveClient,
     Pending,
     pack_doc,
+    pack_v2_doc,
+    target_supports_pack_v2,
 )
 from anagram.network.matching.hosting.clients import HttpLog
 from anagram.network.matching.trust import descriptor as dsc
@@ -518,7 +526,8 @@ def _merge_block(
 
 def _prune(st: JsonObject, today: int) -> None:
     """Keep `KEEP_DAYS` of items, receipts and packs (the lines of a card).
-    A pack version is a time in milliseconds (pack.md 8)."""
+    A pack version is a time in milliseconds (pack.md 8).
+    Evergreen `archive_cards` and `archive_sync` are intentionally NOT pruned."""
     since = today - KEEP_DAYS
     st["items"] = [i for i in st["items"] if i["day"] > since]
     st["receipts"] = {d: r for d, r in st["receipts"].items() if r["day"] > since}
@@ -526,6 +535,47 @@ def _prune(st: JsonObject, today: int) -> None:
     st["pack_basis"] = {
         v: b for v, b in (st.get("pack_basis") or {}).items() if int(v) // 1000 // DAY > since
     }
+
+
+def _sync_manager(st: JsonObject) -> ArchiveSyncManager:
+    return ArchiveSyncManager(ArchiveSyncState.from_json(st.get("archive_sync")))
+
+
+def _save_sync(st: JsonObject, mgr: ArchiveSyncManager) -> None:
+    st["archive_sync"] = mgr.state.to_json()
+
+
+def _local_archive_map(st: JsonObject) -> dict[str, JsonObject]:
+    raw = st.get("archive_cards")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, JsonObject] = {}
+    for cid, entry in raw.items():
+        if not isinstance(cid, str) or not isinstance(entry, dict):
+            continue
+        inner = entry.get("card")
+        out[cid] = inner if isinstance(inner, dict) else entry
+    return out
+
+
+def _archive_lookups(st: JsonObject) -> tuple[dict[str, str], dict[str, list[str]]]:
+    raw = st.get("archive_cards")
+    if not isinstance(raw, dict):
+        return {}, {}
+    texts: dict[str, str] = {}
+    basis: dict[str, list[str]] = {}
+    for cid, entry in raw.items():
+        if not isinstance(cid, str) or not isinstance(entry, dict):
+            continue
+        inner = entry.get("card")
+        card_obj: JsonObject = inner if isinstance(inner, dict) else entry
+        card_text = card_obj.get("text")
+        if isinstance(card_text, str):
+            texts[cid] = card_text
+        raw_basis = entry.get("basis_ids")
+        if isinstance(raw_basis, list):
+            basis[cid] = [str(b) for b in raw_basis]
+    return texts, basis
 
 
 def default_connect(base_url: str, token: str | None) -> httpx.Client:
@@ -600,6 +650,8 @@ class EnclaveMatching:
         st.setdefault("draft_facts", [])
         st.setdefault("draft_line_basis", {})
         st.setdefault("draft_reading_basis", {})
+        st.setdefault("archive_cards", {})
+        st.setdefault("archive_sync", {})
         return st
 
     def _save(self, st: JsonObject) -> None:
@@ -1055,6 +1107,55 @@ class EnclaveMatching:
                 c.refresh()
                 c.withdraw(st["version"])
                 st["on"], st["approved"] = False, None
+                mgr = _sync_manager(st)
+                mgr.reset()
+                _save_sync(st, mgr)
+        return self.status()
+
+    # ---- evergreen archive cards (pack.v2) -----------------------------------
+
+    def set_archive_cards(
+        self,
+        cards: Iterable[JsonObject],
+        *,
+        card_basis: Mapping[str, Iterable[str]] | None = None,
+    ) -> dict[str, JsonObject]:
+        """Persist the person's evergreen Tier-2 archive cards (and optional local
+        provenance `basis_ids`) without pruning at 30 days. Validated against
+        `pack.v2` `ArchiveCard` rules."""
+        clean: dict[str, JsonObject] = {}
+        for card in cards:
+            try:
+                cid = pack_v2.check_archive_card(card)
+            except Refused as exc:
+                raise ClientError(f"invalid archive card: {exc.detail}") from exc
+            clean[cid] = card
+        cap = pack_v2.ARCHIVE_MAX_CARDS["person"]
+        if len(clean) > cap:
+            raise ClientError(f"archive has {len(clean)} cards, exceeding limit of {cap}")
+        st = self._load()
+        stored: dict[str, JsonObject] = {}
+        for cid in sorted(clean):
+            raw_b = (card_basis or {}).get(cid, ())
+            stored[cid] = {
+                "basis_ids": sorted({str(b) for b in raw_b}),
+                "card": clean[cid],
+            }
+        st["archive_cards"] = stored
+        self._save(st)
+        return clean
+
+    def archive_cards(self) -> dict[str, JsonObject]:
+        """Return the locally stored evergreen archive cards keyed by card ID."""
+        return _local_archive_map(self._load())
+
+    def reset_archive_sync(self) -> JsonObject:
+        """Reset client archive sync state (`acked_seq = 0`), e.g. after `total_loss`."""
+        st = self._load()
+        mgr = _sync_manager(st)
+        mgr.on_total_loss()
+        _save_sync(st, mgr)
+        self._save(st)
         return self.status()
 
     def _version(self, st: JsonObject) -> int:
@@ -1131,6 +1232,48 @@ class EnclaveMatching:
         )
         topics = normalize_pack_topics(approved.get("topics") or ())
         facts = normalize_pack_facts(approved.get("facts") or ())
+        approved_lb = approved.get("line_basis") or {}
+        pack_basis: dict[str, list[str]] = {}
+        if isinstance(approved_lb, dict):
+            for side in ("offers", "wants"):
+                for ln in approved["lines"].get(side) or ():
+                    lid = ln.get("id")
+                    text_key = " ".join(str(ln.get("text", "")).split())
+                    basis = approved_lb.get(text_key)
+                    if isinstance(lid, str) and isinstance(basis, list) and basis:
+                        pack_basis[lid] = [str(b) for b in basis if isinstance(b, str)]
+        st["packs"][str(st["version"])] = approved["lines"]
+        st.setdefault("pack_basis", {})[str(st["version"])] = pack_basis
+        local_cards = _local_archive_map(st)
+        mgr = _sync_manager(st)
+        if target_supports_pack_v2(target) and (local_cards or mgr.state.acked_seq > 0):
+            base_v2 = pack_v2_doc(
+                c.subject,
+                c.reply_key,
+                cred,
+                target,
+                approved["lines"],
+                pack_charter,
+                st["version"],
+                self.now(),
+                approved["at"],
+                deny=deny,
+                block=block,
+                readings=scrubbed_readings,
+                topics=topics,
+                facts=facts,
+                archive_delta=None,
+            )
+            base_len = len(canonical_json(pack_v2.sign_pack_v2(base_v2, c.subject)))
+            avail = pack_v2.PACK_MAX_V2 - base_len + len(b"null")
+            delta, _ = mgr.plan_delta(
+                local_cards, kind="person", max_bytes=min(MAX_DELTA_BYTES, avail)
+            )
+            doc = {**base_v2, "archive_delta": delta}
+            digest = c.upload_pack_v2(doc)
+            mgr.record_upload(digest, st["version"], delta)
+            _save_sync(st, mgr)
+            return
         doc = pack_doc(
             c.subject,
             c.reply_key,
@@ -1147,25 +1290,43 @@ class EnclaveMatching:
             topics=topics,
             facts=facts,
         )
-        approved_lb = approved.get("line_basis") or {}
-        pack_basis: dict[str, list[str]] = {}
-        if isinstance(approved_lb, dict):
-            for side in ("offers", "wants"):
-                for ln in approved["lines"].get(side) or ():
-                    lid = ln.get("id")
-                    text_key = " ".join(str(ln.get("text", "")).split())
-                    basis = approved_lb.get(text_key)
-                    if isinstance(lid, str) and isinstance(basis, list) and basis:
-                        pack_basis[lid] = [str(b) for b in basis if isinstance(b, str)]
-        st["packs"][str(st["version"])] = approved["lines"]
-        st["pack_basis"][str(st["version"])] = pack_basis
         c.upload_pack(doc)
+
+    def _poll_receipts(
+        self,
+        st: JsonObject,
+        c: EnclaveClient,
+        today: int,
+        digests: Iterable[str] | None = None,
+    ) -> None:
+        mgr = _sync_manager(st)
+        targets = sorted(c.unconfirmed if digests is None else set(c.unconfirmed) & set(digests))
+        for digest in targets:
+            receipt = c.receipt(digest)
+            if receipt is None:
+                continue
+            if receipt.get("reason") in RESEAL:
+                new_digest = c.reseal(digest)
+                mgr.on_reseal(digest, new_digest)
+            else:
+                st["receipts"][digest] = {
+                    "day": today,
+                    "reason": receipt.get("reason"),
+                    "status": receipt["status"],
+                }
+                mgr.on_receipt(digest, str(receipt["status"]), receipt.get("reason"))
+        _save_sync(st, mgr)
 
     def run(self) -> JsonObject:
         """The work of the day: the upload (once a UTC day), today's slot,
         the answers that are due, and the receipts of open requests."""
         today = self.now() // DAY
         with self._remote() as (st, c):
+            # When an archive delta upload is in flight, check its receipt before
+            # planning today's next `base_seq` delta (or `old_version` resync).
+            inflight_archive = set(_sync_manager(st).state.inflight) & set(c.unconfirmed)
+            if inflight_archive:
+                self._poll_receipts(st, c, today, inflight_archive)
             if st["enrolled"] and st.get("uploaded_day") != today:
                 self._upload(st, c)
                 st["uploaded_day"] = today
@@ -1177,16 +1338,7 @@ class EnclaveMatching:
             # A request with no receipt since an earlier day was lost in a
             # restart of the writer: the same bytes again (4.4).
             c.resend(d for d, day in st["sent"].items() if day < today)
-            for digest in sorted(c.unconfirmed):
-                receipt = c.receipt(digest)
-                if receipt is not None and receipt.get("reason") in RESEAL:
-                    c.reseal(digest)
-                elif receipt is not None:
-                    st["receipts"][digest] = {
-                        "day": today,
-                        "reason": receipt.get("reason"),
-                        "status": receipt["status"],
-                    }
+            self._poll_receipts(st, c, today)
             _prune(st, today)
         return self.status()
 
@@ -1215,6 +1367,7 @@ class EnclaveMatching:
 
     def cards(self, st: JsonObject) -> list[JsonObject]:
         out = []
+        archive_text, archive_basis = _archive_lookups(st)
         for entry in st["items"]:
             item = entry["item"]
             card: JsonObject = {"day": entry["day"], "kind": item["kind"]}
@@ -1241,10 +1394,18 @@ class EnclaveMatching:
                         reason_items.append(
                             {"basis_ids": basis_ids, "side": side_label, "text": line_text}
                         )
+                    elif r in archive_text:
+                        card_text = archive_text[r]
+                        card_basis = archive_basis.get(r) or basis_ids
+                        reasons.append(card_text)
+                        reason_items.append(
+                            {"basis_ids": list(card_basis), "side": "other", "text": card_text}
+                        )
                     else:
                         reasons.append(r)
                         reason_items.append({"basis_ids": basis_ids, "side": "other", "text": r})
                 pending = st["pending"].get(item["id"])
+                basis = {r: archive_basis[r] for r in item["reasons"] if archive_basis.get(r)}
                 card.update(
                     expires=item["expires"],
                     id=item["id"],
@@ -1255,6 +1416,8 @@ class EnclaveMatching:
                     answer_by=item["checkpoints"][-1],
                     next_checkpoint=_next_checkpoint(pending),
                 )
+                if basis:
+                    card["reason_basis"] = basis
             elif item["kind"] == "reveal":
                 card.update(
                     card_of_peer=item["card"],

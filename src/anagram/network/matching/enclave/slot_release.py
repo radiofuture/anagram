@@ -23,6 +23,7 @@ from __future__ import annotations
 from anagram.core.canonical import JsonObject
 from anagram.network.formats.enclave import check_item as check_form
 from anagram.network.formats.strict import DAY, Refused, fmt_time
+from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.ledger import Ledger
 
 
@@ -38,21 +39,31 @@ def _deny(cond: bool, why: str) -> None:
         raise ReleaseDenied(why)
 
 
-def check_item(ledger: Ledger, recipient: str, item: JsonObject) -> JsonObject:
+def check_item(
+    ledger: Ledger,
+    recipient: str,
+    item: JsonObject,
+    archive: ArchiveStore | None = None,
+) -> JsonObject:
     """Check one item for one recipient. Return it, or raise ReleaseDenied."""
     try:
         check_form(item)
     except Refused as exc:
         raise ReleaseDenied(f"item form: {exc}") from exc
     if item["kind"] == "proposal":
-        _check_proposal(ledger, recipient, item)
+        _check_proposal(ledger, recipient, item, archive=archive)
     elif item["kind"] == "ended":
         c = ledger.proposals.get(item["proposal"])
         _deny(c is None or c.subject == recipient, "an ended item names another's copy")
     return item
 
 
-def _check_proposal(ledger: Ledger, recipient: str, item: JsonObject) -> None:
+def _check_proposal(
+    ledger: Ledger,
+    recipient: str,
+    item: JsonObject,
+    archive: ArchiveStore | None = None,
+) -> None:
     c = ledger.proposals.get(item["id"])
     if c is None or c.subject != recipient:
         raise ReleaseDenied("not the recipient's copy")
@@ -62,10 +73,24 @@ def _check_proposal(ledger: Ledger, recipient: str, item: JsonObject) -> None:
     _deny(item["checkpoints"] == plan, "checkpoints are not the pair's")
     _deny(item["type"] == c.type and item["pack_version"] == c.pack_version, "type or version")
     _deny(item["reasons"] == c.reasons, "reasons are not the decision's")
-    pack = ledger.subjects[recipient].pack
+    subj = ledger.subjects[recipient]
+    pack = subj.pack
     if pack is not None and pack["version"] == c.pack_version:
         own = {line["id"] for side in ("offers", "wants") for line in pack["lines"][side]}
-        _deny(set(c.reasons) <= own, "a reason is not a line of the recipient's pack")
+        archive_reasons = {r for r in c.reasons if r.startswith("a")}
+        tier1_reasons = set(c.reasons) - archive_reasons
+        _deny(tier1_reasons <= own, "a reason is not a line of the recipient's pack")
+        if archive_reasons:
+            if archive is None:
+                raise ReleaseDenied("archive store unavailable for archive reason")
+            try:
+                cards = archive.load(subj)
+            except Refused as exc:
+                raise ReleaseDenied(f"archive verification failed: {exc}") from exc
+            _deny(
+                archive_reasons <= set(cards),
+                "a reason is not a card of the recipient's archive",
+            )
 
 
 def check_reveal(

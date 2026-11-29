@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass, field
 
 import httpx
@@ -77,9 +78,22 @@ def key(label: str) -> SigningKey:
     return SigningKey.from_seed(seed(label))
 
 
-def descriptors(answer_day: int, min_people: int, min_nodes: int) -> list[dict]:
+def descriptors(
+    answer_day: int,
+    min_people: int,
+    min_nodes: int,
+    accepted_schemas: Sequence[str] | None = None,
+) -> list[dict]:
     roster = key("roster").public_bytes().hex()
-    return simulated_descriptors(NETWORK, roster, answer_day, min_people, min_nodes, STATEMENT)
+    return simulated_descriptors(
+        NETWORK,
+        roster,
+        answer_day,
+        min_people,
+        min_nodes,
+        STATEMENT,
+        accepted_schemas=accepted_schemas,
+    )
 
 
 class Feed:
@@ -198,13 +212,23 @@ class LogService:
 
 
 class World:
-    def __init__(self, answer_day: int = 2, min_people: int = 2, min_nodes: int = 1) -> None:
+    def __init__(
+        self,
+        answer_day: int = 2,
+        min_people: int = 2,
+        min_nodes: int = 1,
+        *,
+        accepted_schemas: Sequence[str] | None = None,
+        blobs: MutableMapping[str, bytes] | None = None,
+    ) -> None:
         self.t = START
         self.trust = DevTrust(clock=self.now, key=key)
         self.log = self.trust.log
         self.feed = Feed()
         self.roster_key = key("roster")
-        self.descriptors = descriptors(answer_day, min_people, min_nodes)
+        self.descriptors = descriptors(
+            answer_day, min_people, min_nodes, accepted_schemas=accepted_schemas
+        )
         hashes = sorted(dsc.descriptor_hash(d).hex() for d in self.descriptors)
         weights = model_weights(self.descriptors)
         not_before = START + NOTICE + HOUR
@@ -231,7 +255,12 @@ class World:
         self.publish()
         self.t = not_before + HOUR
         self.publish()
-        self.host = Host(self.log, self.feed, self.now)
+        self.host = Host(
+            self.log,
+            self.feed,
+            self.now,
+            blobs=blobs if blobs is not None else {},
+        )
         self.ids = (f"{n:032x}" for n in itertools.count(1))
         self.instances: list[EnclaveInstance] = []
         first = self.instance("one", self.rel)

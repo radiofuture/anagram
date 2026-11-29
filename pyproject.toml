@@ -39,6 +39,7 @@ dependencies = [
     "httpx>=0.28.1",
     "keyring>=25.6.0",
     "markitdown[docx,pdf,pptx,xlsx]>=0.1.9",
+    "numpy>=2.0.0",
     "opentimestamps>=0.4.5",
     "pycryptodome>=3.20",
     "pyyaml>=6.0",

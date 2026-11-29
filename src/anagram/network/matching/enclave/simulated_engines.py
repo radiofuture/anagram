@@ -15,7 +15,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from anagram.core.canonical import JsonObject, canonical_json
-from anagram.network.matching.enclave.funnel import Embedder, Engines, JointJudge, Side, Vectors
+from anagram.network.matching.enclave.funnel import (
+    Embedder,
+    Engines,
+    JointJudge,
+    Side,
+    Vectors,
+    cosine,
+)
 from anagram.network.matching.trust import descriptor as dsc
 
 FAKE_EMBED_NAME = "anagram-fake-embed-v1"
@@ -64,13 +71,29 @@ class FakeJointJudge(JointJudge):
         self.digest = "sha256:" + hashlib.sha256(rule).hexdigest()
 
     def _fits(self, me: Side, peer: Side, kind: str) -> bool:
-        return any(
+        if any(
             self.vectors.score(w, o) >= self.threshold
             for w in me.wants
             if kind in w["types"]
             for o in peer.offers
             if kind in o["types"]
-        )
+        ):
+            return True
+        if not peer.archive_cards:
+            return False
+        embedder = self.vectors.embedder
+        # Embed matched archive cards directly without inserting them into `Vectors._cache`.
+        for card in peer.archive_cards:
+            if kind not in card["types"]:
+                continue
+            card_vec = embedder.embed_line(card)
+            for w in me.wants:
+                if (
+                    kind in w["types"]
+                    and cosine(self.vectors.of_line(w), card_vec) >= self.threshold
+                ):
+                    return True
+        return False
 
     def decide(self, first: Side, second: Side, kinds: list[str]) -> JsonObject:
         verdicts = []

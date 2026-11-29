@@ -34,6 +34,7 @@ from anagram.core.crypto import hpke
 from anagram.core.crypto.signing import SigningKey
 from anagram.network.formats import enclave as m
 from anagram.network.formats import pack as packs
+from anagram.network.formats import pack_v2
 from anagram.network.formats.strict import DAY, Refused, fmt_time, parse_time
 from anagram.network.matching.trust import descriptor as dsc
 from anagram.network.matching.trust.binding import descriptor_set_hash
@@ -175,9 +176,19 @@ class EnclaveClient:
         return self._send(route, cls, body)
 
     def upload_pack(self, doc: JsonObject) -> str:
+        if doc.get("schema") == pack_v2.SCHEMA_V2:
+            return self.upload_pack_v2(doc)
         return self._send(
             "uploads", m.CLASS_UPLOAD, canonical_json(packs.sign_pack(doc, self.subject))
         )
+
+    def upload_pack_v2(self, doc: JsonObject) -> str:
+        body = canonical_json(pack_v2.sign_pack_v2(doc, self.subject))
+        if len(body) > pack_v2.PACK_MAX_V2:
+            raise Refused(
+                "too_large", f"pack.v2 of {len(body)} bytes exceeds {pack_v2.PACK_MAX_V2}"
+            )
+        return self._send("uploads", m.CLASS_UPLOAD, body)
 
     def upload_known(self, version: int, tags: list[bytes]) -> str:
         body = packs.encode_known(
@@ -290,3 +301,47 @@ def pack_doc(
         "version": version,
         "vocab": target.descriptors["vocabulary"][0]["body"]["id"],
     }
+
+
+def target_supports_pack_v2(target: Target) -> bool:
+    """Return True when the attested release accepts `anagram.pack.v2`."""
+    schemas = target.matching.get("accepted_schemas") or ()
+    return pack_v2.SCHEMA_V2 in schemas
+
+
+def pack_v2_doc(
+    subject: SigningKey,
+    reply_key: bytes,
+    credential: JsonObject,
+    target: Target,
+    lines: dict[str, list[JsonObject]],
+    charter: JsonObject,
+    version: int,
+    created: int,
+    approved_at: int,
+    deny: JsonObject | None = None,
+    block: JsonObject | None = None,
+    readings: list[JsonObject] | None = None,
+    topics: list[int] | None = None,
+    facts: list[JsonObject] | None = None,
+    archive_delta: JsonObject | None = None,
+) -> JsonObject:
+    """An `anagram.pack.v2` person pack (spec/pack-v2.md 3) for the target's release.
+    The caller signs it (`EnclaveClient.upload_pack_v2`)."""
+    base = pack_doc(
+        subject,
+        reply_key,
+        credential,
+        target,
+        lines,
+        charter,
+        version,
+        created,
+        approved_at,
+        deny=deny,
+        block=block,
+        readings=readings,
+        topics=topics,
+        facts=facts,
+    )
+    return {**base, "archive_delta": archive_delta, "schema": pack_v2.SCHEMA_V2}

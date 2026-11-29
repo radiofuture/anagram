@@ -50,13 +50,14 @@ from __future__ import annotations
 import hashlib
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
 from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto.hashing import tagged_hash
 from anagram.network.matching.enclave.decisions import Decisions, Row
 from anagram.network.matching.enclave.ledger import Ledger, pair_key
+from anagram.network.matching.enclave.vector_index import VectorIndex
 
 PROTOCOL_ID = "anagram_pack_match.v1"
 # The domain tag of the evidence hash of a decision row (spec/matching.md
@@ -65,6 +66,7 @@ TAG_EVIDENCE = "anagram/v1/room/evidence"
 INPUT_KEY = "pack"
 STAGE1_K = 50  # stage-1 default; the harness can override it
 MAX_REASONS = 4  # spec/enclave-messages.md 6.4
+MAX_JUDGE_ARCHIVE_CARDS = 5  # constant-size Stage-2 prompt bound for Tier-2 archive cards
 # Positive cosine floors for complementarity Stage 1 tracks (Tracks B and C).
 TRACK_B_MIN_PROBLEM = 0.35
 TRACK_B_MAX_METHOD_SIM = 0.85
@@ -153,6 +155,22 @@ def _has_hidden_line_for(me: Party, peer: Party) -> bool:
     return any(h["from"] in refs for h in me.pack["block"]["hide"])
 
 
+def archive_card_visible(me: Party, peer: Party, card: JsonObject, kind: str) -> bool:
+    """Whether `me`'s archive `card` may be used for `(me, peer)` under `kind`.
+
+    Fail-closed: suppresses all of `me`'s archive cards for `peer` whenever
+    `block.hide` hides any line of `me` from `peer`, and enforces `card.types`
+    and `card.scope` (`both` / `inside` / `outside`).
+    """
+    if _has_hidden_line_for(me, peer):
+        return False
+    if kind not in card["types"]:
+        return False
+    same = me.node_id == peer.node_id
+    scope = card["scope"]
+    return bool(scope == "both" or (scope == "inside") == same)
+
+
 def visible_readings(me: Party, peer: Party, kinds: Iterable[str]) -> tuple[JsonObject, ...]:
     """Fail-closed readings visibility for `(me, peer)` across `kinds`.
 
@@ -185,6 +203,10 @@ class Embedder(ABC):
         """Embed one pack line. Subclasses may incorporate `line['class']` context."""
         text: str = line["text"]
         return self.embed(text)
+
+    def embed_lines(self, lines: Sequence[JsonObject]) -> list[list[int]]:
+        """Embed a batch of pack lines or archive cards."""
+        return [self.embed_line(line) for line in lines]
 
 
 def cosine(u: list[int], v: list[int]) -> float:
@@ -223,11 +245,13 @@ class Vectors:
 
 @dataclass(frozen=True)
 class Side:
-    """One side of a judge call: the visible lines and readings of one person."""
+    """One side of a judge call: the visible lines, readings, and top matched
+    evergreen archive cards of one person."""
 
     wants: tuple[JsonObject, ...]
     offers: tuple[JsonObject, ...]
     readings: tuple[JsonObject, ...] = ()
+    archive_cards: tuple[JsonObject, ...] = ()
 
 
 class JointJudge(ABC):
@@ -336,11 +360,13 @@ class PackMatch:
         rules: Rules,
         k: int = STAGE1_K,
         min_score: float | None = None,
+        vector_index: VectorIndex | None = None,
     ) -> None:
         self.engines = engines
         self.rules = rules
         self.k = k
         self.min_score = engines.min_score if min_score is None else min_score
+        self.vector_index = vector_index
 
     # Stage 1.
 
@@ -348,10 +374,14 @@ class PackMatch:
         """Candidate (a, b, type) with a < b, each with its hits
         (score, owner of the line, line ID), best first.
 
-        Combines three Stage 1 retrieval tracks:
+        Combines Tier-1 and asymmetric Tier-2 archive Stage 1 retrieval tracks:
         - Track A: capability / resource bridge (wants <-> offers)
         - Track B: complementary subproblems (shared problem/trajectory + divergent approach)
         - Track C: negative-result bridge (negative_result reading <-> peer problem/want/stuck_on)
+        - Track D (asymmetric Active <-> All):
+          * changed active wants/blockers -> eligible peers' evergreen archive cards
+          * changed evergreen archive cards -> eligible peers' active wants/blockers
+          (never cross-matches dormant evergreen x evergreen pairs)
         """
         hits: Candidates = {}
         for x in sorted(changed & set(parties)):
@@ -361,6 +391,8 @@ class PackMatch:
                     self._nearest(me, parties, side, other, kind, hits)
                 self._track_b_subproblems(me, parties, kind, hits)
                 self._track_c_negative_results(me, parties, kind, hits)
+                self._track_archive_from_active(me, parties, kind, hits)
+                self._track_archive_to_active(me, parties, kind, hits)
         out: Candidates = {}
         for key, vals in hits.items():
             a, b, _ = key
@@ -558,6 +590,225 @@ class PackMatch:
                 bucket.append((score, me.subject, line["id"]))
                 bucket.append((score, peer, peer_line))
 
+    def _archive_floor(self) -> float:
+        return self.min_score if self.min_score > 0.0 else 1e-6
+
+    def _active_query_items(self, me: Party, peer: Party, kind: str) -> list[tuple[list[int], str]]:
+        """Visible Tier-1 active wants/blockers of `me` toward `peer` for `kind`."""
+        vis_wants = visible(me, peer, "wants", kind)
+        vis_offers = visible(me, peer, "offers", kind)
+        out: list[tuple[list[int], str]] = [
+            (self.engines.vectors.of_line(ln), str(ln["id"])) for ln in vis_wants
+        ]
+        out += [
+            (self.engines.vectors.of_line(ln), str(ln["id"]))
+            for ln in vis_offers
+            if ln.get("class") == "problem"
+        ]
+        me_vis = vis_wants + vis_offers
+        if me_vis:
+            for r in visible_readings(me, peer, [kind]):
+                if r.get("kind") == "stuck_on":
+                    r_text = str(r["text"])
+                    out.append(
+                        (self.engines.vectors.of(r_text), self._anchor_line_id(r_text, me_vis))
+                    )
+        return out
+
+    def _query_archive_for_line(
+        self,
+        me: Party,
+        line: JsonObject,
+        side: str,
+        kind: str,
+        archive_peers: dict[str, Party],
+        same_node_peers: set[str],
+        hits: Candidates,
+    ) -> None:
+        if self.vector_index is None or kind not in line["types"]:
+            return
+        allowed = {s for s, p in archive_peers.items() if line in visible(me, p, side, kind)}
+        if not allowed:
+            return
+        q = self.engines.vectors.of_line(line)
+        found = self.vector_index.query(
+            q,
+            top_k=self.k,
+            min_score=self._archive_floor(),
+            kind=kind,
+            allowed_subjects=allowed,
+            same_node_subjects=same_node_peers & allowed,
+        )
+        for score, peer_subj, card_id in found:
+            a, b = sorted((me.subject, peer_subj))
+            bucket = hits.setdefault((a, b, kind), [])
+            bucket.append((score, me.subject, str(line["id"])))
+            bucket.append((score, peer_subj, card_id))
+
+    def _track_archive_from_active(
+        self,
+        me: Party,
+        parties: dict[str, Party],
+        kind: str,
+        hits: Candidates,
+    ) -> None:
+        """Asymmetric sweep (active -> archive): changed `me`'s active wants and
+        blockers query `VectorIndex` across eligible peers' evergreen archive cards."""
+        if self.vector_index is None or self.vector_index.card_count() == 0:
+            return
+        archive_peers = {
+            p.subject: p
+            for p in parties.values()
+            if eligible(me, p)
+            and both_allow(me, p, kind)
+            and self.vector_index.has_subject(p.subject)
+            and not _has_hidden_line_for(p, me)
+        }
+        if not archive_peers:
+            return
+        same_node_peers = {s for s, p in archive_peers.items() if p.node_id == me.node_id}
+        for line in me.pack["lines"]["wants"]:
+            self._query_archive_for_line(
+                me, line, "wants", kind, archive_peers, same_node_peers, hits
+            )
+        for line in me.pack["lines"]["offers"]:
+            if line.get("class") == "problem":
+                self._query_archive_for_line(
+                    me, line, "offers", kind, archive_peers, same_node_peers, hits
+                )
+        self._query_archive_for_blockers(me, kind, archive_peers, same_node_peers, hits)
+
+    def _query_archive_for_blockers(
+        self,
+        me: Party,
+        kind: str,
+        archive_peers: dict[str, Party],
+        same_node_peers: set[str],
+        hits: Candidates,
+    ) -> None:
+        if self.vector_index is None:
+            return
+        blockers = [
+            r
+            for r in (me.pack.get("readings") or ())
+            if isinstance(r, dict)
+            and r.get("kind") == "stuck_on"
+            and isinstance(r.get("text"), str)
+        ]
+        if not blockers:
+            return
+        allowed = {
+            s
+            for s, p in archive_peers.items()
+            if not _has_hidden_line_for(me, p)
+            and (visible(me, p, "wants", kind) or visible(me, p, "offers", kind))
+        }
+        if not allowed:
+            return
+        floor = self._archive_floor()
+        for reading in blockers:
+            r_text = str(reading["text"])
+            found = self.vector_index.query(
+                self.engines.vectors.of(r_text),
+                top_k=self.k,
+                min_score=floor,
+                kind=kind,
+                allowed_subjects=allowed,
+                same_node_subjects=same_node_peers & allowed,
+            )
+            for score, peer_subj, card_id in found:
+                peer_p = archive_peers[peer_subj]
+                me_vis = visible(me, peer_p, "wants", kind) + visible(me, peer_p, "offers", kind)
+                me_lid = self._anchor_line_id(r_text, me_vis)
+                a, b = sorted((me.subject, peer_subj))
+                bucket = hits.setdefault((a, b, kind), [])
+                bucket.append((score, me.subject, me_lid))
+                bucket.append((score, peer_subj, card_id))
+
+    def _track_archive_to_active(
+        self,
+        me: Party,
+        parties: dict[str, Party],
+        kind: str,
+        hits: Candidates,
+    ) -> None:
+        """Asymmetric sweep (archive -> active): changed `me`'s archive cards
+        query eligible peers' Tier-1 active wants/blockers. Never cross-matches
+        dormant `(evergreen x evergreen)` pairs."""
+        if self.vector_index is None or not self.vector_index.has_subject(me.subject):
+            return
+        peers = [
+            p
+            for p in parties.values()
+            if eligible(me, p) and both_allow(me, p, kind) and not _has_hidden_line_for(me, p)
+        ]
+        if not peers:
+            return
+        floor = self._archive_floor()
+        found: list[tuple[float, str, str, str]] = []
+        for p in peers:
+            active = self._active_query_items(p, me, kind)
+            if not active:
+                continue
+            q_vecs = [qv for qv, _ in active]
+            scored = self.vector_index.score_subject(
+                me.subject,
+                q_vecs,
+                kinds=[kind],
+                same_node=(me.node_id == p.node_id),
+            )
+            per_peer = 0
+            for score, q_idx, card_id, _card in scored:
+                if score < floor:
+                    break
+                found.append((score, p.subject, card_id, active[q_idx][1]))
+                per_peer += 1
+                if per_peer >= MAX_JUDGE_ARCHIVE_CARDS:
+                    break
+        found.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+        for score, peer_subj, card_id, peer_lid in found[: self.k]:
+            a, b = sorted((me.subject, peer_subj))
+            bucket = hits.setdefault((a, b, kind), [])
+            bucket.append((score, me.subject, card_id))
+            bucket.append((score, peer_subj, peer_lid))
+
+    def _select_archive_cards(
+        self, me: Party, peer: Party, kinds: Sequence[str]
+    ) -> tuple[JsonObject, ...]:
+        """Deterministically select up to `MAX_JUDGE_ARCHIVE_CARDS` (`<= 5`) of
+        `me`'s visible archive cards matching `peer`'s active wants/blockers.
+
+        Depends solely on `(me, peer, sorted(kinds))`, so the selected cards are
+        identical regardless of `(a, b)` vs `(b, a)` judge swap order."""
+        if (
+            self.vector_index is None
+            or not self.vector_index.has_subject(me.subject)
+            or _has_hidden_line_for(me, peer)
+        ):
+            return ()
+        ordered_kinds = sorted(kinds)
+        q_vecs: list[list[int]] = []
+        for k in ordered_kinds:
+            q_vecs.extend(qv for qv, _ in self._active_query_items(peer, me, k))
+        if not q_vecs:
+            return ()
+        floor = self._archive_floor()
+        scored = self.vector_index.score_subject(
+            me.subject,
+            q_vecs,
+            kinds=ordered_kinds,
+            same_node=(me.node_id == peer.node_id),
+        )
+        picked: list[JsonObject] = []
+        for score, _, _, card in scored:
+            if score < floor:
+                break
+            if any(archive_card_visible(me, peer, card, k) for k in ordered_kinds):
+                picked.append(card)
+                if len(picked) >= MAX_JUDGE_ARCHIVE_CARDS:
+                    break
+        return tuple(picked)
+
     # Judge and rules.
 
     def judge(self, a: Party, b: Party, kinds: list[str]) -> JsonObject | None:
@@ -567,7 +818,8 @@ class PackMatch:
             wants = tuple(w for k in kinds for w in visible(me, peer, "wants", k))
             offers = tuple(o for k in kinds for o in visible(me, peer, "offers", k))
             readings = visible_readings(me, peer, kinds)
-            return Side(_unique(wants), _unique(offers), readings)
+            archive_cards = self._select_archive_cards(me, peer, kinds)
+            return Side(_unique(wants), _unique(offers), readings, archive_cards)
 
         sa, sb = side(a, b), side(b, a)
         first = self.engines.judge.decide(sa, sb, kinds)

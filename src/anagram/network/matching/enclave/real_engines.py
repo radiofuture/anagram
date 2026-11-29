@@ -72,7 +72,9 @@ JUDGE_SYSTEM_PROMPT = (
     "Rules:\n"
     "- Each person lists what they OFFER and what they WANT, tagged with line class"
     " and allowed match types, and may include inferred READINGS (negative results,"
-    " bottlenecks, trajectories, stages, or tacit skills).\n"
+    " bottlenecks, trajectories, stages, or tacit skills) and top matched evergreen"
+    " ARCHIVE cards (past solved problems, tacit skills, negative results, datasets,"
+    " instruments, or resources).\n"
     "- Recognize three concrete complementarity mechanisms:\n"
     "  1. Capability / resource bridge: one person's offer or tacit skill directly"
     " unblocks the other's concrete need, bottleneck, method, dataset, material,"
@@ -300,6 +302,27 @@ class OnnxEmbedder(Embedder):
     def embed_line(self, line: JsonObject) -> list[int]:
         return self.embed(format_line_for_embedding(line))
 
+    def embed_lines(self, lines: Sequence[JsonObject]) -> list[list[int]]:
+        if not lines:
+            return []
+        texts = [format_line_for_embedding(line) for line in lines]
+        vectors = self._raw_embed(texts)
+        return [quantize_int8(v) for v in vectors]
+
+
+def _format_archive_cards(cards: Sequence[JsonObject]) -> list[str]:
+    lines = ["  Archive:"]
+    for card in cards:
+        kind = card.get("kind")
+        cls = card.get("class")
+        year = card.get("year")
+        types = ", ".join(str(t) for t in (card.get("types") or ()))
+        tag_parts = [p for p in (kind, cls) if isinstance(p, str) and p]
+        tag = f"[{'/'.join(tag_parts)}] " if tag_parts else ""
+        yr = f" ({year})" if type(year) is int else ""
+        lines.append(f"  - {tag}{card['text']}{yr} (types: {types})")
+    return lines
+
 
 def _format_side(label: str, side: Side) -> str:
     lines = [f"{label}:"]
@@ -329,6 +352,8 @@ def _format_side(label: str, side: Side) -> str:
             tag = f"[{rkind}] " if isinstance(rkind, str) and rkind else ""
             suffix = f" (confidence: {conf})" if isinstance(conf, str) and conf else ""
             lines.append(f"  - {tag}{reading['text']}{suffix}")
+    if side.archive_cards:
+        lines.extend(_format_archive_cards(side.archive_cards))
     return "\n".join(lines)
 
 

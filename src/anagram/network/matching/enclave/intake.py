@@ -40,6 +40,7 @@ from anagram.network.formats.strict import (
 from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.funnel import line_digest
 from anagram.network.matching.enclave.ledger import Ledger
+from anagram.network.matching.enclave.vector_index import VectorIndex
 from anagram.network.matching.trust.issuance import Issuance, check_join
 from anagram.network.matching.trust.lines import shard
 
@@ -69,6 +70,7 @@ class Gate:
     issuance: Issuance  # join entries of each node and month, from the log
     issuance_limit: int  # `new_members_per_month` of the network policy
     archive: ArchiveStore | None = None  # Tier-2 sealed archive store (pack.v2)
+    vector_index: VectorIndex | None = None  # in-TEE quantized archive vector index
 
     @property
     def now(self) -> int:
@@ -154,15 +156,27 @@ def _take_pack(body: bytes, gate: Gate) -> None:
     archive_seq: int | None = None
     archive_root: str | None = None
     archive_subkey: str | None = None
+    archive_embed_digest: str | None = None
     new_root = old_root
 
     if doc["schema"] == pack_v2.SCHEMA_V2 and doc["archive_delta"] is not None:
         if gate.archive is None:
             raise Refused("unavailable", "archive store unavailable")
-        archive_id, archive_seq, archive_root, archive_subkey = gate.archive.apply_delta(
-            old, doc["archive_delta"], doc["kind"]
-        )
+        (
+            archive_id,
+            archive_seq,
+            archive_root,
+            archive_subkey,
+            next_cards,
+            next_vecs,
+        ) = gate.archive.apply_delta_with_vectors(old, doc["archive_delta"], doc["kind"])
+        archive_embed_digest = gate.archive.blob_embed_digest
         new_root = archive_root
+        if gate.vector_index is not None:
+            if next_cards and next_vecs.shape[0] == len(next_cards):
+                gate.vector_index.upsert_subject(subject, next_cards, next_vecs)
+            else:
+                gate.vector_index.purge_subject(subject)
 
     stored_pack = {**doc, "archive_delta": None} if doc["schema"] == pack_v2.SCHEMA_V2 else doc
     changed = (
@@ -181,6 +195,7 @@ def _take_pack(body: bytes, gate: Gate) -> None:
         archive_seq=archive_seq,
         archive_root=archive_root,
         archive_subkey=archive_subkey,
+        archive_embed_digest=archive_embed_digest,
     )
 
 
@@ -205,6 +220,8 @@ def _take_withdrawal(body: bytes, gate: Gate) -> None:
     erased_archive = gate.ledger.withdraw(subject, doc["version"], node, doc["reply_key"], gate.now)
     if erased_archive is not None and gate.archive is not None:
         gate.archive.delete_archive(erased_archive)
+    if gate.vector_index is not None:
+        gate.vector_index.purge_subject(subject)
 
 
 def take_known(body: bytes, gate: Gate) -> None:

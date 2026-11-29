@@ -24,6 +24,7 @@ from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.funnel import PackMatch, Party, eligible
 from anagram.network.matching.enclave.ledger import Ledger
 from anagram.network.matching.enclave.slot_release import ReleaseDenied, check_item, check_reveal
+from anagram.network.matching.enclave.vector_index import VectorIndex
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Matching:
     count: Callable[[str], None]  # counts an event of the instance (`release_denied`)
     removals_at: int = -1  # control events applied at the last removal pass (7.1)
     archive: ArchiveStore | None = None
+    vector_index: VectorIndex | None = None
 
     # ---- live packs ---------------------------------------------------------
 
@@ -89,6 +91,8 @@ class Matching:
                 erased_archive = ledger.erase(subject, s.version, now, "removed")
                 if erased_archive is not None and self.archive is not None:
                     self.archive.delete_archive(erased_archive)
+                if self.vector_index is not None:
+                    self.vector_index.purge_subject(subject)
         self.removals_at = applied
 
     # ---- the sweep and the reveal --------------------------------------------

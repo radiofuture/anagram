@@ -323,17 +323,19 @@ function lead(data) {
   return { state: FAULTS.includes(s.state) ? 'error' : 'outdated', text: s.message };
 }
 
-/** The next step moves the focus to the first choice: the select of the
- *  model that reads, or the place where a new model runs. */
-function NoModel({ s, chosen }) {
+function NoModel({ s, chosen, onChoose }) {
   const choose = () => {
-    const to = document.querySelector(chosen ? '#model-reads' : 'input[name="model-where"]:checked');
-    if (to) to.focus();
+    if (chosen) {
+      const to = document.querySelector('#model-reads');
+      if (to) to.focus();
+      return;
+    }
+    onChoose();
   };
   return html`
     <div class="ag-model-none">
       <p>${s.message}</p>
-      <${Button} kind="quiet" onClick=${choose}>${s.next}<//>
+      ${(chosen || onChoose) && html`<${Button} kind="secondary" onClick=${choose}>${s.next}<//>`}
     </div>`;
 }
 
@@ -341,14 +343,25 @@ function Models() {
   const res = useResource(PATH, { topics: [['models', 'state'].join('.'), 'source.added', 'source.removed'] });
   const data = optional(res);
   const [n, setN] = useState(0); // a new form after each add
+  const [adding, setAdding] = useState(false);
   if (!data) return null;
   const paid = data.profiles.some((p) => p.paid);
   const l = lead(data);
   const reads = data.profiles.find((p) => p.id === data.use.understand);
+  const openAdd = () => {
+    setAdding(true);
+    requestAnimationFrame(() => {
+      const to = document.querySelector('input[name="model-where"]:checked');
+      if (to) to.focus();
+    });
+  };
   return html`
     <${Section} id="models-title" title=${t('models.title')}>
       ${l && html`<${StatusLine} ...${l} />`}
-      ${data.state.state === 'no_model' && html`<${NoModel} s=${data.state} chosen=${data.profiles.length > 0} />`}
+      ${
+        data.state.state === 'no_model' &&
+        html`<${NoModel} s=${data.state} chosen=${data.profiles.length > 0} onChoose=${adding ? null : openAdd} />`
+      }
       ${data.profiles.length > 0 && html`<${Uses} data=${data} />`}
       ${reads && !reads.external && html`<p class="ag-model-leaves">${reads.sentence}</p>`}
       ${
@@ -359,9 +372,13 @@ function Models() {
       }
       ${paid && html`<${Spend} key=${data.budget ? `${data.budget.budget_usd}-${data.budget.expires}` : 'none'} budget=${data.budget} />`}
       ${
-        data.profiles.length
+        data.profiles.length > 0
           ? html`<${Disclosure} key=${n} kind="add" summary=${t('models.add')}><${Add} key=${n} data=${data} onAdded=${() => setN(n + 1)} /><//>`
-          : html`<${Add} key=${n} data=${data} onAdded=${() => setN(n + 1)} />`
+          : adding &&
+            html`<${Add} key=${n} data=${data} onAdded=${() => {
+              setAdding(false);
+              setN(n + 1);
+            }} />`
       }
     <//>`;
 }

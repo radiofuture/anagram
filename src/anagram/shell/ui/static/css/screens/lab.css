@@ -99,6 +99,19 @@
   margin-top: 32px;
 }
 
+/* Compact 2-column grid for lab allowed source kinds. */
+.ag-lab-sources .ag-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 8px;
+}
+.ag-lab-sources .ag-checks > legend {
+  grid-column: 1 / -1;
+}
+.ag-lab-sources .rf-ui-actions {
+  margin-top: 16px;
+}
+
 /* The choices of the invite: a space between the groups. */
 .ag-disclosure-body .ag-choices + .ag-choices {
   margin-top: 24px;

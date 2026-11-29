@@ -28,6 +28,28 @@
 .ag-sources-foot .ag-action {
   margin-left: auto;
 }
+.ag-sources-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-left: auto;
+}
+.ag-sources-foot-actions .ag-action {
+  margin-left: 0;
+}
+.ag-source-preset {
+  max-width: 24rem;
+  margin: 0 0 16px;
+}
+.ag-source-preset .rf-ui-input {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.ag-source-preset-block {
+  margin-top: 24px;
+}
 
 /* The kinds: square tiles on the rule grid. The chosen tile has the lime
    edge (selection); a kind that is not set up for this lab is quiet. */

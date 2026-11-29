@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from anagram.core.errors import ClientError
 from anagram.core.timefmt import iso_seconds
 from anagram.local.api import (
+    BUCKET_PRESETS,
     KIND_SCOPES,
     PRIVATE,
     PROVIDERS,
@@ -85,6 +86,7 @@ CHECKPOINT_INTERVAL = 3600  # at most one checkpoint per source per hour
 
 LABEL_MAX = 120
 SKIPPED_IN_LIST = 50
+REINDEX_STAGES = ("enrich", "all")
 _SID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -186,6 +188,7 @@ class SourcesUI:
         row = {
             "account": source_state.account_view(idx.store, state.account_id),
             "assistant": bool(prefs.get("assistant", True)),
+            "bucket_preset": prefs.get("bucket_preset") or "auto",
             "checkpoints": src["seq"],
             "converting": progress["converting"],
             "error": fault["message"] if fault else None,
@@ -461,11 +464,29 @@ class SourcesUI:
             except SourceFault as exc:
                 raise self._source_error(exc, info) from None
 
+    def _check_bucket_preset(self, kind: str, value: object) -> str:
+        """Validate `bucket_preset`. Gmail stays protected so a preset cannot
+        force received correspondence out of confidential."""
+        if not isinstance(value, str) or value not in BUCKET_PRESETS:
+            raise error(400, "bad_bucket_preset", "Choose a valid bucket preset.")
+        if kind == "gmail" and value not in ("auto", "confidential"):
+            raise error(
+                400,
+                "bucket_preset_refused",
+                "Mail stays protected and cannot use that folder role.",
+            )
+        return value
+
     def add(self, body: dict, *, refresh: bool = True) -> dict:
-        """Add a source from `{"kind", "path"?, "space"?, "label"?}`. A source
-        that exists is not added again."""
+        """Add a source from `{"kind", "path"?, "space"?, "label"?, "bucket_preset"?}`.
+        A source that exists is not added again."""
         info = kind_info(body.get("kind"))
         label = self._label(body["label"]) if body.get("label") is not None else None
+        bucket_preset = (
+            self._check_bucket_preset(info.kind, body["bucket_preset"])
+            if body.get("bucket_preset") is not None
+            else None
+        )
         added: list[str] = []
         with self.ui.session(index=True) as (c, idx):
             space = self._check_space(c, info, body.get("space", PRIVATE))
@@ -479,6 +500,8 @@ class SourcesUI:
                 if _identity(s.config) in have:
                     continue
                 sid = idx.add_source(connector_from_config(s.config), label=default_label(s))
+                if bucket_preset is not None:
+                    idx.set_source_prefs(sid, bucket_preset=bucket_preset)
                 source_state.ensure(
                     idx.store, sid, self._now(), space=space, account_id=s.config.get("account")
                 )
@@ -529,6 +552,31 @@ class SourcesUI:
         }
         return self.last_refresh
 
+    def reindex(self, body: dict | None = None) -> dict:
+        """Manually re-queue local pipeline jobs (`enrich` or `all`), optionally
+        scoped to one source, without altering evidence, checkpoints, or overrides."""
+        data = body if isinstance(body, dict) else {}
+        stage = data.get("stage")
+        if stage in (None, ""):
+            stage = "enrich"
+        if not isinstance(stage, str) or stage not in REINDEX_STAGES:
+            raise error(400, "bad_stage", "Choose enrich or all.")
+        source_id = data.get("source_id")
+        if source_id == "":
+            source_id = None
+        if source_id is not None and not isinstance(source_id, str):
+            raise error(400, "not_found", "This source is not there.")
+        with self.ui.session(index=True) as (_, idx):
+            if source_id is not None:
+                self._source(idx, source_id)
+            result = idx.reindex(stage=stage, source_id=source_id)
+            status = idx.reindex_status()
+        return {
+            "queued": result["total"],
+            "stage": result["stage"],
+            "status": status,
+        }
+
     # --------------------------------------------------------------- change
 
     def _label(self, value: object) -> str:
@@ -559,7 +607,7 @@ class SourcesUI:
         return connector_from_config({**cfg, "exclude": clean}).config()
 
     def patch(self, sid: str, body: dict) -> dict:
-        """Change `label`, `include`, `space`, `assistant`.
+        """Change `label`, `include`, `space`, `assistant`, `bucket_preset`.
         All values are checked before the first change is stored."""
         again = False
         with self.ui.session(index=True) as (c, idx):
@@ -568,6 +616,11 @@ class SourcesUI:
             info = KINDS.get(cfg["kind"]) or KindInfo(cfg["kind"])
             label = self._label(body["label"]) if "label" in body else None
             assistant = self._flag(body, "assistant")
+            bucket_preset = (
+                self._check_bucket_preset(cfg["kind"], body["bucket_preset"])
+                if "bucket_preset" in body
+                else None
+            )
             space = self._check_space(c, info, body["space"]) if "space" in body else None
             cloud = info.auth != "none"
             if cloud and ("include" in body or "filter" in body):
@@ -578,10 +631,13 @@ class SourcesUI:
                 if body.get("filter") is not None:
                     raise error(400, "no_filter", "This source has no filter.")
                 new_cfg = self._include(cfg, body["include"]) if "include" in body else None
+            prev_preset = src["prefs"].get("bucket_preset") or "auto"
             if label is not None:
                 idx.set_source_label(sid, label)
-            if assistant is not None:
-                idx.set_source_prefs(sid, assistant=assistant)
+            if assistant is not None or bucket_preset is not None:
+                idx.set_source_prefs(sid, assistant=assistant, bucket_preset=bucket_preset)
+            if bucket_preset is not None and bucket_preset != prev_preset:
+                idx.reindex(stage="enrich", source_id=sid)
             if new_cfg is not None and new_cfg != cfg:
                 idx.set_source_config(sid, new_cfg)
                 if cloud:
@@ -590,26 +646,29 @@ class SourcesUI:
                     source_state.set_cursor(idx.store, sid, {"reset": True}, now=self._now())
                 again = True
             if space is not None:
-                try:
-                    # The lab space hook publishes into or withdraws from the lab
-                    # space now; it needs this client and index.
-                    source_state.set_space(
-                        idx.store,
-                        sid,
-                        space,
-                        now=self._now(),
-                        publish=self._publish(idx),
-                        hooks=(lab_space_hook(c.lab_context, idx),),
-                    )
-                except source_state.SpaceHookError:
-                    raise error(
-                        502,
-                        "space_pending",
-                        "The space is changed. Anagram could not update the lab space now.",
-                    ) from None
+                self._set_space(c, idx, sid, space)
         if again:  # a narrower choice removes its items now
             self.refresh([sid])
         return self.get(sid)
+
+    def _set_space(self, client, idx: LocalIndex, sid: str, space: str) -> None:
+        try:
+            # The lab space hook publishes into or withdraws from the lab
+            # space now; it needs this client and index.
+            source_state.set_space(
+                idx.store,
+                sid,
+                space,
+                now=self._now(),
+                publish=self._publish(idx),
+                hooks=(lab_space_hook(client.lab_context, idx),),
+            )
+        except source_state.SpaceHookError:
+            raise error(
+                502,
+                "space_pending",
+                "The space is changed. Anagram could not update the lab space now.",
+            ) from None
 
     def pause(self, sid: str) -> dict:
         with self.ui.session(index=True) as (_, idx):

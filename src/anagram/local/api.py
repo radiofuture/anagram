@@ -64,7 +64,8 @@ from anagram.local.sources.zotero import ZoteroFileConnector
 from anagram.local.sources.zotero import check_key as check_zotero_key
 from anagram.local.sources.zotero import urllib_transport as zotero_transport
 from anagram.local.trust.policy import DISCOVERABLE as TRUST_DISCOVERABLE
-from anagram.local.trust.policy import TrustPolicy
+from anagram.local.trust.policy import PRIVATE as TRUST_PRIVATE
+from anagram.local.trust.policy import TrustPolicy, make_policy
 from anagram.local.trust.policy import at_least as tier_at_least
 from anagram.local.trust.store import TrustStore
 from anagram.local.understanding import digest, proposals
@@ -74,6 +75,13 @@ from anagram.local.understanding.ask import clear_history as clear_ask_history
 from anagram.local.understanding.ask import history as ask_history
 from anagram.local.understanding.ask import prepare as prepare_question
 from anagram.local.understanding.ask import record as record_answer
+from anagram.local.understanding.buckets import (
+    BUCKET_IDS,
+    BUCKET_PRESETS,
+    BUCKETS,
+    buckets_of,
+    set_bucket_override,
+)
 from anagram.local.understanding.drafter import Drafter, ProviderDrafter
 from anagram.local.understanding.drafts import FindingDraft, approve_finding, draft_findings
 from anagram.local.understanding.kinds import (
@@ -158,6 +166,9 @@ __all__ = [
     "space_of",
     "wire_blocks_v1",
     # Understanding
+    "BUCKETS",
+    "BUCKET_IDS",
+    "BUCKET_PRESETS",
     "BUILDS_ON",
     "Drafter",
     "FACT_KINDS_FROM_LAB",
@@ -174,6 +185,7 @@ __all__ = [
     "lens_items",
     "approve_finding",
     "ask_history",
+    "buckets_of",
     "check_question",
     "clear_ask_history",
     "default_vocabulary",
@@ -187,11 +199,14 @@ __all__ = [
     "prepare_question",
     "proposals",
     "record_answer",
+    "set_bucket_override",
     "set_kind_override",
     # Trust policy
     "TRUST_DISCOVERABLE",
+    "TRUST_PRIVATE",
     "TrustPolicy",
     "TrustStore",
+    "make_policy",
     "tier_at_least",
     # Vault and findings
     "Findings",

@@ -75,7 +75,13 @@
   box-sizing: border-box;
 }
 
+.ag-item-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
 .ag-item-kind {
+  flex: 1 1 14rem;
   max-width: 20rem;
   margin: 0 0 8px;
 }

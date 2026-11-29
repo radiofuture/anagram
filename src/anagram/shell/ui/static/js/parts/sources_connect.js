@@ -31,8 +31,10 @@ import {
   TextInput,
 } from '../components/index.js';
 
-const CHANGED = ['/api/sources', '/api/drafts', '/api/suggestions'];
+const CHANGED = ['/api/sources', '/api/buckets', '/api/drafts', '/api/suggestions'];
 const PICK = new Set(['folder', 'obsidian', 'git']);
+const PRESET_KINDS = new Set(['folder', 'obsidian', 'git', 'gdrive', 'notion']);
+const BUCKET_PRESETS = ['auto', 'own_work', 'reading', 'confidential'];
 export const PROVIDERS = { google: 'Google', notion: 'Notion', zotero: 'Zotero' };
 export const providerName = (k) => PROVIDERS[k.provider] || k.label;
 
@@ -53,13 +55,24 @@ export function patchSource(id, body) {
   });
 }
 
-// The space of the source in the setup open now (R3 S12: `default_space`,
-// `labs`). `add(body)` adds it there.
-const SpaceContext = createContext('private');
+// The space and folder role preset of the setup open now. `add(body)` includes them.
+const SetupContext = createContext({ space: 'private', bucket_preset: null });
 
 function useAdd() {
-  const space = useContext(SpaceContext);
-  return (body) => addSource({ space, ...body });
+  const { space, bucket_preset } = useContext(SetupContext);
+  return (body) => addSource(bucket_preset ? { space, bucket_preset, ...body } : { space, ...body });
+}
+
+/** Default bucket role for items from this source. */
+export function BucketPresetChoice({ value, onChange, id = 'source-preset' }) {
+  return html`
+    <div class="ag-source-preset">
+      <${Field} id=${id} label=${t('sources.preset_title')} help=${t('sources.preset_help')}>
+        <select class="rf-ui-input" id=${id} value=${value || 'auto'} onChange=${(e) => onChange(e.currentTarget.value)}>
+          ${BUCKET_PRESETS.map((p) => html`<option key=${p} value=${p}>${t(`sources.preset_${p}`)}</option>`)}
+        </select>
+      <//>
+    </div>`;
 }
 
 /** Where the source goes: only you, or a lab that permits the kind. */
@@ -562,6 +575,7 @@ function PickFolder({ kind, onDone, onCancel }) {
 /** The setup of one kind, below the grid. `onDone(result)` gets the answer of `POST /api/sources`. */
 export function Setup({ kind, onDone, onCancel }) {
   const [space, setSpace] = useState(kind.default_space || 'private');
+  const [preset, setPreset] = useState('auto');
   const titleRef = useRef(null);
   useEffect(() => {
     const el = titleRef.current;
@@ -570,6 +584,7 @@ export function Setup({ kind, onDone, onCancel }) {
       el.focus({ preventScroll: true });
     }
   }, [kind.kind]);
+  const showPreset = kind.available && PRESET_KINDS.has(kind.kind);
   let body;
   if (missingClient(kind)) {
     body = html`<${NotSetUp} kind=${kind} />`;
@@ -584,10 +599,12 @@ export function Setup({ kind, onDone, onCancel }) {
   } else {
     body = html`<${SimpleAdd} kind=${kind} text=${about(kind.kind)} body=${{ kind: kind.kind }} onDone=${onDone} />`;
   }
+  const ctx = { space, bucket_preset: showPreset && preset !== 'auto' ? preset : null };
   return html`
     <section class="ag-setup" aria-labelledby="setup-title">
       <h2 class="ag-setup-title" id="setup-title" tabindex="-1" ref=${titleRef}>${kind.label}</h2>
       ${kind.available && html`<${SpaceChoice} kind=${kind} value=${space} onChange=${setSpace} />`}
-      <${SpaceContext.Provider} value=${space}>${body}<//>
+      ${showPreset && html`<${BucketPresetChoice} value=${preset} onChange=${setPreset} />`}
+      <${SetupContext.Provider} value=${ctx}>${body}<//>
     </section>`;
 }

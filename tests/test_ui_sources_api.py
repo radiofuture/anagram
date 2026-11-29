@@ -64,6 +64,7 @@ def test_new_routes_need_the_cookie(tmp_path):
     sid = "0" * 32
     for method, path in (
         ("GET", "/api/source-kinds"),
+        ("POST", "/api/sources/reindex"),
         ("GET", f"/api/sources/{sid}"),
         ("PATCH", f"/api/sources/{sid}"),
         ("POST", f"/api/sources/{sid}/pause"),

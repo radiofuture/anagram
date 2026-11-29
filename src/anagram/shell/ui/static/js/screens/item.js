@@ -12,6 +12,7 @@ import { extraText, polarityWord } from './library.js';
 import { Empty, ErrorLine, Facts, Field, Row, RowList, Screen, Section, Slot } from '../components/index.js';
 
 const SLOT = ['item', 'actions'].join('.');
+const BUCKETS = ['own_work', 'reading', 'confidential', 'clutter'];
 
 /** The kind of the item, and the correction: one choice in a native select. */
 function Kind({ item, kinds }) {
@@ -42,15 +43,53 @@ function Kind({ item, kinds }) {
     </div>`;
 }
 
+/** The bucket of the item, and the user override: one choice in a native select. */
+function Bucket({ item }) {
+  const [shown, setShown] = useState(null);
+  const [error, setError] = useState('');
+  if (!item.bucket) return null;
+  const value = shown || item.bucket;
+  const change = async (bucket) => {
+    setShown(bucket);
+    setError('');
+    try {
+      const path = `/api/items/${encodeURIComponent(item.ref)}`;
+      await mutate('PUT', `${path}/bucket`, { bucket }, { invalidate: [path, '/api/buckets'] });
+      announce(t('item.bucket_saved', { bucket: t(`library.bucket_${bucket}`) }));
+    } catch (err) {
+      setError(err.message);
+    }
+    setShown(null);
+  };
+  return html`
+    <div class="ag-item-kind">
+      <${Field} id="item-bucket" label=${t('item.bucket')}>
+        <select class="rf-ui-input" id="item-bucket" value=${value} onChange=${(e) => change(e.currentTarget.value)}>
+          ${BUCKETS.map((id) => html`<option key=${id} value=${id}>${t(`library.bucket_${id}`)}</option>`)}
+        </select>
+      <//>
+      <${ErrorLine} text=${error} />
+    </div>`;
+}
+
 function Body({ item, kinds }) {
   const claims = (item.claims || []).filter((c) => cleanText(c.text));
   const people = (item.people || []).map((p) => p.name).filter(Boolean);
   const names = (item.entities || []).map((e) => e.text).filter(Boolean);
+  const reason = item.bucket_by === 'person' ? t('item.bucket_by_person') : item.bucket_reason || null;
   return html`
     ${extraText(item.title, item.summary) && html`<p class="ag-lead">${extraText(item.title, item.summary)}</p>`}
-    <${Kind} item=${item} kinds=${kinds} />
+    <div class="ag-item-controls">
+      <${Kind} item=${item} kinds=${kinds} />
+      <${Bucket} item=${item} />
+    </div>
     ${polarityWord(item) && html`<p class="rf-ui-help" data-testid="polarity">${polarityWord(item)}</p>`}
     <${Facts} rows=${[
+      [t('item.bucket_reason'), reason],
+      [
+        t('item.date_proof'),
+        item.checkpointed_at ? t('item.date_proof_at', { date: fmtDate(item.checkpointed_at) }) : null,
+      ],
       [t('item.source'), baseName(item.source_label)],
       [t('item.date'), item.time ? fmtDate(item.time) : null],
       [t('item.people'), people.join(', ')],

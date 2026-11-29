@@ -240,10 +240,14 @@ def two(tmp_path, sim_community, monkeypatch):
 def test_screens_happy_path(two):
     net, (chen_svc, chen), (_, oka) = two
 
-    # Sources: counts and automatic checkpoints.
+    # Sources: counts and automatic checkpoints (`own_work` sources only;
+    # Zotero references stay in the `reading` bucket and are not checkpointed).
     src = chen.get("/api/sources").json()["sources"]
     assert {s["kind_label"] for s in src} >= {"Folder", "Git repository", "Zotero library"}
-    assert all(s["last_checkpoint_at"] and s["checkpoints"] == 1 for s in src)
+    own_src = [s for s in src if s["kind_label"] != "Zotero library"]
+    zotero_src = [s for s in src if s["kind_label"] == "Zotero library"]
+    assert own_src and all(s["last_checkpoint_at"] and s["checkpoints"] == 1 for s in own_src)
+    assert zotero_src and all(s["checkpoints"] == 0 for s in zotero_src)
     assert all(s["waiting"] == 0 and s["items"] > 0 for s in src)
     assert all(s["indexed"] == s["items"] and s["converting"] == 0 for s in src)
     assert all(isinstance(s["skipped"], list) for s in src)

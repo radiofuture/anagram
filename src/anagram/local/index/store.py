@@ -269,6 +269,28 @@ CREATE TABLE IF NOT EXISTS source_event (
 );
 """
 
+CORE_TABLES = frozenset(
+    {
+        "meta",
+        "source",
+        "item",
+        "version",
+        "checkpoint",
+        "document",
+        "chunk",
+        "fact",
+        "relation",
+        "finding_ref",
+        "job",
+        "disclosure",
+        "status",
+        "account",
+        "source_state",
+        "context_chunk",
+        "source_event",
+    }
+)
+
 # Columns added after schema version 2. `IndexStore` adds a
 # missing column when it opens a store, so `SCHEMA_VERSION` stays 2 and an
 # old store needs no copy. Old rows get the default.
@@ -371,13 +393,18 @@ class IndexStore:
                 self._db.execute("PRAGMA journal_mode = WAL")
 
     def _ensure_schema(self) -> None:
-        # Fast read-only path: already-initialized stores take zero DDL and
-        # zero `BEGIN IMMEDIATE` write locks on open.
+        # Fast read-only path: already-initialized stores with all core tables
+        # take zero DDL and zero `BEGIN IMMEDIATE` write locks on open.
         if int(self._db.execute("PRAGMA user_version").fetchone()[0]) == USER_VERSION:
-            got = self.get_meta("schema")
-            if got != SCHEMA_VERSION:
-                raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
-            return
+            tables = {
+                r[0]
+                for r in self._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if CORE_TABLES <= tables:
+                got = self.get_meta("schema")
+                if got != SCHEMA_VERSION:
+                    raise IndexStoreError(f"index store schema {got} is not {SCHEMA_VERSION}")
+                return
         self._db.executescript(SCHEMA)
         with self.transaction():
             if int(self._db.execute("PRAGMA user_version").fetchone()[0]) != USER_VERSION:

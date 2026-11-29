@@ -180,6 +180,7 @@ class LocalIndex:
         source_labels.migrate(self.store)  # no source label is a path
         self.vocab = vocab or default_vocabulary()
         self._base_owner_emails = frozenset(e.lower() for e in owner_emails)
+        self._bound_account_emails: frozenset[str] = frozenset()
         self.owner_emails = self._base_owner_emails
         self.secret = secret
         self.transport = transport
@@ -235,7 +236,12 @@ class LocalIndex:
         # The address of each connected Google account is the member's own:
         # a received message from another sender is third-party text, and a
         # Drive file of another owner is marked.
-        mine = {a.label.lower() for a in credentials.accounts() if "@" in a.label}
+        # Preserve any addresses set directly on `owner_emails` (e.g. by tests
+        # or callers) while refreshing connected-account addresses dynamically.
+        extra_explicit = self.owner_emails - self._bound_account_emails
+        self._base_owner_emails = self._base_owner_emails | extra_explicit
+        mine = frozenset(a.label.lower() for a in credentials.accounts() if "@" in a.label)
+        self._bound_account_emails = mine
         self.owner_emails = self._base_owner_emails | mine
 
     @classmethod

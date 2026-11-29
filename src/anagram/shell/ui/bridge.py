@@ -80,12 +80,12 @@ class JoinBridge(_Poller):
 
     def __init__(self, join: JoinUI, bus: EventBus, interval: float = 0.25) -> None:
         super().__init__("join-bridge", interval)
-        self.join = join
+        self._join_ui = join
         self.bus = bus
         self._last: dict | None = None
 
     def tick(self) -> None:
-        view = self.join.status() if self.join.task is not None else None
+        view = self._join_ui.status() if self._join_ui.task is not None else None
         if view == self._last:
             return
         before, self._last = self._last, view

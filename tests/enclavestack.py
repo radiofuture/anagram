@@ -22,7 +22,7 @@ from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
 from anagram.network.matching.hosting.enclave import EnclaveHost, enclave_app
 from anagram.network.matching.hosting.log import HttpCosigner, LogService, log_app
 from anagram.network.matching.hosting.roster import RosterService, RosterStore, roster_app
-from anagram.network.matching.hosting.tools.devnet import init_devnet, witness_name
+from anagram.network.matching.hosting.tools.network import init_network, witness_name
 from anagram.network.matching.hosting.tools.operator import Operator
 from anagram.network.matching.hosting.witness import witness_app
 from anagram.network.matching.trust.release import NOTICE
@@ -59,8 +59,8 @@ def _refused(request: httpx.Request) -> httpx.Response:
 class Stack:
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.devnet = init_devnet(root / "devnet", NETWORK, ORIGIN)
-        self.pins = self.devnet.pins()
+        self.network = init_network(root / "network", NETWORK, ORIGIN, profile="simulated")
+        self.pins = self.network.pins()
         self.clients: dict[str, object] = {}
         self.hosts: list[EnclaveHost | None] = [None, None]
         self.net = make_net(root, enclave_parts=self._node_parts)
@@ -106,7 +106,7 @@ class Stack:
         cosigners = []
         for n in (1, 2, 3):
             pin = next(w for w in self.pins.witnesses if w.name == witness_name(NETWORK, n))
-            cosign, entry = self.devnet.witness_keys(n)
+            cosign, entry = self.network.witness_keys(n)
             d = self._dir(f"witness-{n}")
             witness = EntryWitness(
                 pin.name,
@@ -124,7 +124,7 @@ class Stack:
             cosigners.append(HttpCosigner(pin.name, self.clients[url]))
         log = TransparencyLog(
             ORIGIN,
-            self.devnet.key("log"),
+            self.network.key("log"),
             self.pins.roots,
             self.now,
             cosigners,
@@ -134,7 +134,7 @@ class Stack:
         self.clients[LOG_URL] = TestClient(log_app(self.log_service), base_url=LOG_URL)
         self.roster = RosterService(
             NETWORK,
-            self.devnet.key("roster"),
+            self.network.key("roster"),
             RosterStore(self._dir("roster") / "roster.sqlite"),
             self.http_log(),
             self.now,
@@ -146,7 +146,7 @@ class Stack:
 
     def operator(self) -> Operator:
         independent = [self.clients["http://witness-2.test"], self.clients["http://witness-3.test"]]
-        return Operator(self.devnet, self.http_log(), independent, self.now)
+        return Operator(self.network, self.http_log(), independent, self.now)
 
     def open_enclave(self, n: int, first_line: bool = False) -> EnclaveHost:
         """Start the process of enclave `n` (0 or 1) from its state directory."""
@@ -158,7 +158,7 @@ class Stack:
             self.http_log(),
             feed,
             self.now,
-            self.devnet.key("dev-root"),
+            self.network.key("dev-root"),
             self._dir("snapshots"),
         )
         if n == 1:

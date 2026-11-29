@@ -1,29 +1,29 @@
-"""CLI of the matching enclave processes (`simulated` and `gcp-cs` profiles).
+"""CLI of the matching enclave processes (`gcp-cs` and `simulated` profiles).
 
-    anagram enclave devnet init --dir DIR --network NET --origin ORIGIN
-                                [--profile simulated|gcp-cs] [--keys DIR]
-    anagram enclave fingerprint --embed-path DIR --judge-path FILE [--json]
-    anagram enclave release     --devnet DIR --log-url URL --out release.json
-                                [--profile simulated|gcp-cs] ...
-    anagram enclave line        --devnet DIR --log-url URL --release FILE
-                                --witness URL --witness URL
-    anagram enclave failover    --devnet DIR --log-url URL --release FILE
-                                --witness URL --witness URL --writer INSTANCE_ID
-    anagram enclave serve       --profile simulated|gcp-cs ...
-    anagram log serve           --devnet DIR --state DIR --witness URL (3 times)
-    anagram witness serve       --devnet DIR --number N --state DIR --log-url URL
-    anagram roster serve        --devnet DIR --state DIR --log-url URL
-    anagram roster admit        --devnet DIR --state DIR --log-url URL RECORD.json
+    anagram enclave network init --dir DIR --network NET --origin ORIGIN
+                                 [--profile gcp-cs|simulated] [--keys DIR]
+    anagram enclave fingerprint  --embed-path DIR --judge-path FILE [--json]
+    anagram enclave release      --network-dir DIR --log-url URL --out release.json
+                                 [--profile gcp-cs|simulated] ...
+    anagram enclave line         --network-dir DIR --log-url URL --release FILE
+                                 --witness URL --witness URL
+    anagram enclave failover     --network-dir DIR --log-url URL --release FILE
+                                 --witness URL --witness URL --writer INSTANCE_ID
+    anagram enclave serve        --profile gcp-cs|simulated ...
+    anagram log serve            --network-dir DIR --state DIR --witness URL (3 times)
+    anagram witness serve        --network-dir DIR --number N --state DIR --log-url URL
+    anagram roster serve         --network-dir DIR --state DIR --log-url URL
+    anagram roster admit         --network-dir DIR --state DIR --log-url URL RECORD.json
 
 Each command that uses a secret key takes `--key FILE`, the key file of its
-service (`devnet init` writes DIR/keys/SERVICE/key.json); then it reads no
-other key. Without `--key` it reads the key files under `--devnet`/keys.
+service (`network init` writes DIR/keys/SERVICE/key.json); then it reads no
+other key. Without `--key` it reads the key files under `--network-dir`/keys.
 
 On `gcp-cs`, `anagram enclave serve` ignores `ANAGRAM_DEV_CLOCK_FILE` (always
 uses real UTC time), uses `GcpConfidentialSpacePlatform` + `EphemeralSeal`,
 loads trust pins from `--pins FILE` (baked into the container image), and can
 load per-VM untrusted wiring from non-`tee-*` GCE instance metadata via
-`--config-from-gce-metadata`. See docs/enclave.md and docs/gcp-deploy.md.
+`--config-from-gce-metadata`. See docs/network-operator-gcp.md and docs/enclave.md.
 """
 
 from __future__ import annotations
@@ -45,13 +45,13 @@ _DEFAULT_GCP_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 _DEFAULT_GCP_JUDGE_MODEL = "Qwen2.5-3B-Instruct-Q4_K_M"
 
 
-def _devnet(args):
-    from anagram.network.api import DevNet
+def _network_dir(args):
+    from anagram.network.api import NetworkDir
 
     key = getattr(args, "key", None)
-    net = DevNet(Path(args.devnet), key_file=Path(key) if key else None)
+    net = NetworkDir(Path(args.network_dir), key_file=Path(key) if key else None)
     if not net.pins_path.exists():
-        raise ClientError(f"no development network in {net.dir}; run `anagram enclave devnet init`")
+        raise ClientError(f"no network pins in {net.dir}; run `anagram enclave network init`")
     return net
 
 
@@ -86,20 +86,22 @@ def _operator(args):
     from anagram.core.devclock import clock_from_env
     from anagram.network.api import Operator
 
-    net = _devnet(args)
+    net = _network_dir(args)
     witnesses = [_client(u) for u in args.witness or []]
     return Operator(net, _log(net, args.log_url), witnesses, clock_from_env())
 
 
-def cmd_devnet_init(args) -> int:
-    from anagram.network.api import init_devnet
+def cmd_network_init(args) -> int:
+    from anagram.network.api import init_network
 
     try:
-        net = init_devnet(args.dir, args.network, args.origin, args.keys, profile=args.profile)
+        net = init_network(args.dir, args.network, args.origin, args.keys, profile=args.profile)
     except (ValueError, FileExistsError) as exc:
         raise ClientError(str(exc)) from exc
+    pins = net.pins()
     print(f"Network {args.network} ({args.profile} profile) in {net.dir}")
     print(f"Pins (for nodes and apps): {net.pins_path}")
+    print(f"Trust-root fingerprint: {pins.short_fingerprint()}")
     print(f"Key files (one for each service): {net.keys_dir}")
     if args.profile == "simulated":
         print("SIMULATED PROFILE: development only; it protects nothing.")
@@ -241,17 +243,17 @@ def _require_flags(args, pairs: tuple[tuple[str, object], ...], context: str) ->
 def _load_gcp_pins(args):
     from anagram.network.api import Pins
 
-    if args.pins and args.devnet:
-        raise ClientError("specify either --pins or --devnet on gcp-cs, not both")
+    if args.pins and args.network_dir:
+        raise ClientError("specify either --pins or --network-dir on gcp-cs, not both")
     if args.pins:
         try:
             pins = Pins.read(args.pins)
         except (OSError, ValueError) as exc:
             raise ClientError(f"--pins: {exc}") from exc
-    elif args.devnet:
-        pins = _devnet(args).pins()
+    elif args.network_dir:
+        pins = _network_dir(args).pins()
     else:
-        raise ClientError("gcp-cs serve requires --pins FILE (baked in image) or --devnet DIR")
+        raise ClientError("gcp-cs serve requires --pins FILE (baked in image) or --network-dir DIR")
     if pins.profile != "gcp-cs":
         raise ClientError(f"pins profile is {pins.profile!r}, expected 'gcp-cs'")
     if pins.roots.dev_root is not None:
@@ -363,7 +365,7 @@ def _open_simulated_host(args, *, engines=None):
     _require_flags(
         args,
         (
-            ("--devnet", args.devnet),
+            ("--network-dir", args.network_dir),
             ("--release", args.release),
             ("--state", args.state),
             ("--snapshots", args.snapshots),
@@ -372,7 +374,7 @@ def _open_simulated_host(args, *, engines=None):
         ),
         "simulated serve",
     )
-    net = _devnet(args)
+    net = _network_dir(args)
     clock = clock_from_env()
     feed = HttpFeed(_client(args.roster_url), _rewrites(args.feed_rewrite))
     host = EnclaveHost.open(
@@ -424,7 +426,7 @@ def cmd_log_serve(args) -> int:  # pragma: no cover - runs a server
     if len(args.witness or []) != 3:
         raise ClientError("give the three witnesses in order (--witness URL three times)")
     setup_service_logging("log")
-    net = _devnet(args)
+    net = _network_dir(args)
     pins = net.pins()
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
@@ -451,11 +453,11 @@ def cmd_witness_serve(args) -> int:  # pragma: no cover - runs a server
     )
 
     setup_service_logging(f"witness-{args.number}")
-    net = _devnet(args)
+    net = _network_dir(args)
     pins = net.pins()
     pin = next((w for w in pins.witnesses if w.name.startswith(f"witness-{args.number}.")), None)
     if pin is None:
-        raise ClientError(f"no witness {args.number} in the development network")
+        raise ClientError(f"no witness {args.number} in the network pins")
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
     cosign, entry = net.witness_keys(args.number)
@@ -478,7 +480,7 @@ def _roster(args):
     from anagram.core.devclock import clock_from_env
     from anagram.network.api import RosterService, RosterStore
 
-    net = _devnet(args)
+    net = _network_dir(args)
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
     return RosterService(
@@ -559,7 +561,7 @@ def _register_release_args(s) -> None:
 
 def _register_serve_args(s) -> None:
     s.add_argument("--profile", required=True, choices=["simulated", "gcp-cs"])
-    s.add_argument("--devnet", help="network directory containing devnet.json")
+    s.add_argument("--network-dir", help="network directory containing pins.json")
     s.add_argument("--pins", help="baked network pins JSON file (gcp-cs)")
     _key_arg(s)
     s.add_argument("--release", help="release.json file")
@@ -590,17 +592,17 @@ def register(sub) -> None:
 
 
 def _register_enclave(sub) -> None:
-    p = sub.add_parser("enclave", help="matching enclave processes (simulated and gcp-cs)")
+    p = sub.add_parser("enclave", help="matching enclave processes (gcp-cs and simulated)")
     esub = p.add_subparsers(dest="enclave_command", required=True)
-    s = esub.add_parser("devnet", help="the keys and pins of an enclave network")
-    dsub = s.add_subparsers(dest="devnet_command", required=True)
-    d = dsub.add_parser("init", help="make the keys and devnet.json")
+    s = esub.add_parser("network", help="the keys and pins of an enclave network")
+    nsub = s.add_subparsers(dest="network_command", required=True)
+    d = nsub.add_parser("init", help="make the service keys and pins.json")
     d.add_argument("--dir", required=True)
-    d.add_argument("--network", required=True, help="network ID, e.g. net.anagram.localhost")
-    d.add_argument("--origin", required=True, help="log origin, e.g. log.anagram.localhost/enclave")
-    d.add_argument("--profile", choices=["simulated", "gcp-cs"], default="simulated")
+    d.add_argument("--network", required=True, help="network ID, e.g. net.example.org")
+    d.add_argument("--origin", required=True, help="log origin, e.g. log.example.org/enclave")
+    d.add_argument("--profile", choices=["gcp-cs", "simulated"], default="gcp-cs")
     d.add_argument("--keys", help="directory of the key files (default: DIR/keys)")
-    d.set_defaults(func=cmd_devnet_init)
+    d.set_defaults(func=cmd_network_init)
 
     fp = esub.add_parser("fingerprint", help="print exact sha256 digests of baked model weights")
     fp.add_argument("--embed-path", required=True, help="ONNX embedder model directory")
@@ -614,7 +616,9 @@ def _register_enclave(sub) -> None:
         ("failover", cmd_failover, "name a standby the writer of the line"),
     ):
         s = esub.add_parser(name, help=text)
-        s.add_argument("--devnet", required=True)
+        s.add_argument(
+            "--network-dir", required=True, help="network directory containing pins.json"
+        )
         _key_arg(s)
         s.add_argument("--log-url", required=True)
         s.add_argument("--witness", action="append", help="URL of an independent witness")
@@ -635,7 +639,7 @@ def _register_services(sub) -> None:
     p = sub.add_parser("log", help="the enclave transparency log")
     lsub = p.add_subparsers(dest="log_command", required=True)
     s = lsub.add_parser("serve")
-    s.add_argument("--devnet", required=True)
+    s.add_argument("--network-dir", required=True, help="network directory containing pins.json")
     _key_arg(s)
     s.add_argument("--state", required=True)
     s.add_argument("--witness", action="append", help="witness URL, in order 1 to 3")
@@ -645,7 +649,7 @@ def _register_services(sub) -> None:
     p = sub.add_parser("witness", help="one witness of the enclave log")
     wsub = p.add_subparsers(dest="witness_command", required=True)
     s = wsub.add_parser("serve")
-    s.add_argument("--devnet", required=True)
+    s.add_argument("--network-dir", required=True, help="network directory containing pins.json")
     _key_arg(s)
     s.add_argument("--number", type=int, required=True, choices=[1, 2, 3])
     s.add_argument("--state", required=True)
@@ -657,7 +661,9 @@ def _register_services(sub) -> None:
     rsub = p.add_subparsers(dest="roster_command", required=True)
     for name in ("serve", "admit", "remove"):
         s = rsub.add_parser(name)
-        s.add_argument("--devnet", required=True)
+        s.add_argument(
+            "--network-dir", required=True, help="network directory containing pins.json"
+        )
         _key_arg(s)
         s.add_argument("--state", required=True)
         s.add_argument("--log-url", required=True)

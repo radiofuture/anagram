@@ -125,10 +125,15 @@ def create_app(
 def _mount_enclave(app: FastAPI, identity, subject_of, relay, parts: NodeEnclave | None) -> None:
     """The relay behind member sign-in; with `parts`, also the member
     credential routes and the public control chain."""
+    network_info = None
     if parts is not None:
         relay = parts.relay
+        network_info = parts.network_info
         app.include_router(credential_router(parts.issuer, member_session(identity)))
         app.include_router(control_router(parts.chain))
     if relay is not None:
         member = Depends(member_check(identity, subject_of))
-        app.include_router(enclave_router(relay), dependencies=[member])
+        app.include_router(
+            enclave_router(relay, network_info=network_info),
+            dependencies=[member],
+        )

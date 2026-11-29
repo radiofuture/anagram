@@ -69,7 +69,7 @@ Edit `anagram.env`.
 | `ANAGRAM_ORGANIZER_ORCIDS` | Comma list of ORCID iDs that become organizers when they join |
 | `ANAGRAM_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | Mail server for email sign-in. Port 587 with STARTTLS. Without SMTP, codes go to the node log only |
 | `ANAGRAM_DOWNLOAD_URL` | `https://` page where a person gets the Anagram app. The join page (`/join`) shows "Get Anagram" with this link |
-| `ANAGRAM_ENCLAVE_*` | Matching through the matching enclave of the network. See [enclave.md](enclave.md), "Connect a node". The node does no matching itself: it only relays sealed messages |
+| `ANAGRAM_ENCLAVE_*` | Matching through the matching enclave of the network (including `ANAGRAM_ENCLAVE_PUBLIC_LOG_URL` for one-click app discovery). See [consortium.md](consortium.md), [network-operator-gcp.md](network-operator-gcp.md), and [enclave.md](enclave.md). The node does no matching itself: it only relays sealed messages |
 | `ANAGRAM_LAB_QUOTA_MB` | Ciphertext storage quota per lab in MB (default `2048`) |
 | `ANAGRAM_LAB_CREATE` | Who can create labs: `organizer_invite` (default: organizers or members invited by a node invite) or `member` (any node member) |
 | `ANAGRAM_TSA_URLS`, `ANAGRAM_OTS`, `ANAGRAM_OTS_CALENDARS`, `ANAGRAM_ANCHORS`, `ANAGRAM_ANCHOR_BATCH_SECONDS` | Time anchors (section 6). `ANAGRAM_ANCHORS` overrides the TSA/OTS variables. The defaults are good |
@@ -226,9 +226,11 @@ You **can** see:
   and the fixed-size sealed messages that the node relays to the matching
   enclave of the network. You do not see the lines, the proposals, the
   answers, the cards, or who matched whom: matching runs only in the
-  enclave, and the app seals each request to the enclave key. (In this
-  build the enclave runs in the `simulated` profile: its operator can read
-  everything. See [enclave.md](enclave.md).)
+  enclave, and the app seals each request to the enclave key. On a production
+  `gcp-cs` network ([network-operator-gcp.md](network-operator-gcp.md)), the
+  enclave runs inside hardware-attested Intel TDX Confidential Space VMs; only
+  local development and demo setups use the `simulated` test profile
+  ([enclave.md](enclave.md)), where the operator can read plaintext.
 - Email addresses of people who sign in with email.
 
 You **cannot**:

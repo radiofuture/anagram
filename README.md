@@ -11,11 +11,13 @@ communities. Nobody learns a name unless both people say yes. Anagram also
 creates **priority proofs**: signed, timestamped proofs that you had a result by
 a date, revealing only what you choose.
 
-> **Early development: do not use for real unpublished plans yet.** Today,
-> matching runs in a local/simulated test mode without hardware privacy, so
-> whoever hosts it can read summaries and answers. See
-> [Privacy: design vs. today](#privacy-design-vs-today) and
-> [docs/enclave.md](docs/enclave.md).
+> **Hardware-attested matching is live on GCP Confidential Space (`gcp-cs`).**
+> Real matching runs inside Intel TDX confidential VMs with hardware attestation
+> verified to Google's pinned Confidential Space Root CA—see
+> [docs/network-operator-gcp.md](docs/network-operator-gcp.md) and
+> [docs/consortium.md](docs/consortium.md). The 2-minute local demo below uses
+> the `simulated` test profile (no hardware privacy). See
+> [Privacy: how it works and current caveats](#privacy-how-it-works-and-current-caveats).
 
 ## Try the demo (~2 minutes)
 
@@ -65,33 +67,59 @@ seconds, and the introduction follows after you say yes. Stop anytime with
 Anagram is free and open source, using a local model via
 [Ollama](https://ollama.com) by default or your own API key behind a spend cap.
 
-## Privacy: design vs. today
+## Three ways to run it (no vendor lock-in)
 
-Designed to guarantee:
+Nothing in Anagram is tied to Radiofuture—you control where your files, community,
+and matching network live:
+
+- **Join as a researcher:** run the local app (`uv run anagram`) and join an
+  invite-only community node.
+- **Host a community node:** a lab, department, or organizer runs one small
+  container ([docs/deploy.md](docs/deploy.md)) and requests admission to an
+  existing matching network.
+- **Run your own consortium network:** a university alliance, institute, or
+  research consortium can operate a completely independent matching network
+  (its own transparency log, partner-hosted witnesses, roster, and Intel TDX
+  Confidential Space enclave via [docs/consortium.md](docs/consortium.md) and
+  [docs/network-operator-gcp.md](docs/network-operator-gcp.md)) so member nodes
+  match strictly within that consortium.
+
+## Privacy: how it works and current caveats
+
+Verified today on GCP Confidential Space (`gcp-cs`):
 
 - **Files stay local.** Only summaries you approve leave your computer, and the
   app lists every outbound flow.
 - **Community servers stay blind.** Nodes store encrypted backups and relay
   fixed-size sealed messages.
+- **Hardware-attested matching.** Approved summaries are HPKE-sealed to an Intel
+  TDX Confidential Space VM whose Google-signed PKI attestation (image digest,
+  launch policy, TDX TCB, and GCP project/zone) is verified by clients and nodes
+  before uploading. Snapshots and archive blobs in GCS are AEAD-sealed inside
+  the enclave.
 - **Auditable, mutual-only reveals.** The enclave logs every state change to a
-  witness-signed public log, and names reveal on both sides or neither.
+  witness-cosigned transparency log, and names reveal on both sides or neither.
 
-Not true today:
+Current caveats to know:
 
-- **No hardware privacy yet.** Matching runs only in a `simulated` test profile
-  with dev keys, not a confidential VM, so the host operator can read summaries
-  and answers (and holds all witness keys in dev networks).
-- **Simulated demo matching.** Demo matchers illustrate the flow, not real match
-  quality.
+- **Local demo is `simulated`.** `anagram demo up` runs in the `simulated` test
+  profile with dev keys and deterministic demo matchers (no hardware privacy).
+  Never use a `simulated` network for unpublished research plans.
+- **Witness independence is an operator choice.** If a single operator hosts all
+  three witnesses on one VM, hardware encryption still hides packs and matches
+  in RAM, but you trust that operator not to rewrite log history. For full
+  multi-party auditability, have two partner institutions run Witnesses 2 and 3.
+- **Cloud hardware trust base.** On `gcp-cs`, Google's Confidential Space
+  firmware, launcher, and Intel TDX hardware are in the trusted base.
 
-Details: [docs/enclave.md](docs/enclave.md) and [SECURITY.md](SECURITY.md).
+Details: [docs/network-operator-gcp.md](docs/network-operator-gcp.md), [docs/consortium.md](docs/consortium.md), [docs/enclave.md](docs/enclave.md), and [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
 | Audience | Guides |
 | --- | --- |
 | **Researchers** | [Install & setup](docs/install.md) · [Demo guide](docs/demo.md) · [Indexing & buckets](docs/indexing.md) · [Matching rules](docs/matching.md) · [CLI priority proofs](docs/priority-proofs.md) · [Google Drive & Gmail](docs/google-client.md) |
-| **Server operators** | [System architecture](docs/architecture.md) · [Run a node](docs/deploy.md) · [Local Docker test](docs/local-test.md) · [Enclave guide](docs/enclave.md) |
+| **Server & network operators** | [System architecture](docs/architecture.md) · [Run a community node](docs/deploy.md) · [Run a consortium network](docs/consortium.md) · [GCP Confidential Space operator guide](docs/network-operator-gcp.md) · [Local enclave guide](docs/enclave.md) · [Local Docker test](docs/local-test.md) |
 | **Contributors** | [Contributing & layout](CONTRIBUTING.md) · [Indexer & plug-ins](docs/indexing.md) · [Design notes](docs/design/README.md) · [Protocol specs](spec/README.md) |
 
 ## Contributing, Security & License

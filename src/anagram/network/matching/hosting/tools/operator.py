@@ -1,4 +1,4 @@
-"""The operator's release-key steps for a development network.
+"""The operator's release-key steps for an enclave matching network.
 
     anagram enclave release   log a release, its two rebuild records, and write release.json
     anagram enclave line      authorise the first line of the release (5.6)
@@ -38,7 +38,7 @@ from anagram.network.matching.enclave.real_engines import (
 )
 from anagram.network.matching.enclave.simulated_engines import model_descriptors
 from anagram.network.matching.hosting.clients import HttpLog
-from anagram.network.matching.hosting.tools.devnet import DevNet
+from anagram.network.matching.hosting.tools.network import NetworkDir
 from anagram.network.matching.trust import descriptor as dsc
 from anagram.network.matching.trust.attestation import NEVER_PASSES
 from anagram.network.matching.trust.devtrust import (
@@ -56,7 +56,7 @@ HOUR = 3_600
 REFERENCE = {"gpu": False, "image_digest": "sha256:" + "1" * 64}
 TCB_FLOOR = {"svn": 3}
 STATEMENT = "Anagram matches you inside a sealed service; names go out only after two yes answers."
-RELEASE_SCHEMA = "anagram.enclave.devnet_release.v1"
+RELEASE_SCHEMA = "anagram.enclave.release_file.v1"
 
 DEFAULT_GCP_HWMODEL = "GCP_INTEL_TDX"
 DEFAULT_GCP_SWNAME = "CONFIDENTIAL_SPACE"
@@ -333,7 +333,7 @@ class ReleaseFile:
 
 @dataclass
 class Operator:
-    net: DevNet
+    net: NetworkDir
     log: HttpLog
     witnesses: list[httpx.Client]  # the two independent witnesses
     clock: Callable[[], int]
@@ -393,12 +393,26 @@ class Operator:
             raise ValueError(f"network pins profile is {pins.profile!r}, expected {GCP_PROFILE!r}")
         if not _COMMIT_RE.match(commit):
             raise ValueError("commit must be a 40-character lowercase hex git SHA")
-        cleaned_projects = [p.strip() for p in project_numbers if isinstance(p, str) and p.strip()]
-        if not cleaned_projects or any(not _PROJECT_NUMBER_RE.match(p) for p in cleaned_projects):
+        if not project_numbers or any(
+            not isinstance(p, str) or not p.strip() for p in project_numbers
+        ):
             raise ValueError(
                 "project_numbers must be 1 to 16 numeric GCP project numbers (digits only, "
                 "not project IDs)"
             )
+        cleaned_projects = sorted({p.strip() for p in project_numbers})
+        if not (1 <= len(cleaned_projects) <= 16) or any(
+            not _PROJECT_NUMBER_RE.match(p) for p in cleaned_projects
+        ):
+            raise ValueError(
+                "project_numbers must be 1 to 16 numeric GCP project numbers (digits only, "
+                "not project IDs)"
+            )
+        if not zones or any(not isinstance(z, str) or not z.strip() for z in zones):
+            raise ValueError("zones must be 1 to 16 non-empty GCP zone names")
+        cleaned_zones = sorted({z.strip() for z in zones})
+        if not (1 <= len(cleaned_zones) <= 16):
+            raise ValueError("zones must be 1 to 16 non-empty GCP zone names")
         reference = _build_gcp_reference(
             image_digest=image_digest,
             container_args=container_args,
@@ -430,8 +444,8 @@ class Operator:
         hashes = sorted(dsc.descriptor_hash(d).hex() for d in descriptors)
         nb = not_before if not_before is not None else self.clock() + NOTICE + HOUR
         cloud: JsonObject = {
-            "project_numbers": list(project_numbers),
-            "zones": list(zones),
+            "project_numbers": cleaned_projects,
+            "zones": cleaned_zones,
         }
         plan = ReleasePlan(
             descriptor_hashes=hashes,

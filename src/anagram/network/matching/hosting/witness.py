@@ -62,7 +62,7 @@ def witness_app(witness: EntryWitness, reader: HttpLog) -> FastAPI:
         yield
         event(log, "stopped", witness=witness.name)
 
-    app = FastAPI(title="Anagram enclave log witness (simulated profile)", lifespan=lifespan)
+    app = FastAPI(title="Anagram enclave log witness", lifespan=lifespan)
 
     @app.post("/witness/cosign", response_model=None)
     def cosign(body: JsonObject = Body(...)) -> JsonObject | JSONResponse:

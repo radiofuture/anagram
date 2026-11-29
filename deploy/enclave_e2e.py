@@ -45,7 +45,7 @@ LINES = {
     "Dan": ("B", "Bayesian phylogenetics of beetle radiations",
             "Field surveys of alpine plant pollinators"),
 }  # fmt: skip
-OPERATOR = "--devnet /devnet --key /keys/operator/key.json --log-url http://log:8780"
+OPERATOR = "--network-dir /network --key /keys/operator/key.json --log-url http://log:8780"
 INDEPENDENT = "--witness http://witness-2:8781 --witness http://witness-3:8781"
 
 
@@ -89,7 +89,9 @@ class Network:
         time.sleep(SETTLE)
 
     def operator(self, command: str) -> str:
-        return self.compose("run", "--rm", "-T", "devnet", f"anagram enclave {command} {OPERATOR}")
+        return self.compose(
+            "run", "--rm", "-T", "network-init", f"anagram enclave {command} {OPERATOR}"
+        )
 
     def health(self, service: str, port: int) -> dict:
         code = f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{port}/healthz').read().decode())"
@@ -113,17 +115,17 @@ def start_line(net: Network) -> None:
     for label, (service, _) in NODES.items():
         record = net.compose("exec", "-T", service, "anagram", "node", "enclave", "record")
         record = record[record.index("{") :]
-        out = net.compose("exec", "-T", "roster", "anagram", "roster", "admit", "--devnet", "/devnet",
+        out = net.compose("exec", "-T", "roster", "anagram", "roster", "admit", "--network-dir", "/network",
                           "--key", "/key/key.json", "--state", "/data/roster", "--log-url", "http://log:8780", "-", input=record)  # fmt: skip
         net.check("Admitted" in out, out)
         net.say(f"roster: node {label} admitted")
     out = net.operator(
-        "release --out /devnet/release.json --answer-day 2 --min-people 2 --min-nodes 1"
+        "release --out /network/release.json --answer-day 2 --min-people 2 --min-nodes 1"
     )
     net.check("Release logged" in out, out)
     net.say("operator: release logged; moving the clock past the 14-day notice")
     net.move_to(net.now() + NOTICE + 2 * HOUR)
-    out = net.operator(f"line --release /devnet/release.json {INDEPENDENT}")
+    out = net.operator(f"line --release /network/release.json {INDEPENDENT}")
     net.check("authorised" in out, out)
     net.compose("up", "-d", "--wait", "--wait-timeout", "120", "enclave-a")
     net.wait_role("enclave-a", "writer")
@@ -189,7 +191,7 @@ def scan_logs(net: Network, people: People) -> None:
 
 def enclave_scenario(net: Network, join: Callable[[str, str, str], object]) -> dict:
     start_line(net)
-    pins = json.loads(net.compose("exec", "-T", "node", "cat", "/devnet/devnet.json"))
+    pins = json.loads(net.compose("exec", "-T", "node", "cat", "/network/pins.json"))
     people = People(net, join, pins, "https://log.localhost:8443")
     for name in LINES:
         people.add(name)
@@ -235,7 +237,7 @@ def enclave_scenario(net: Network, join: Callable[[str, str, str], object]) -> d
     net.compose("stop", "enclave-a")
     net.move_to(net.now() + 25 * HOUR)  # every lease of the old writer ends
     out = net.operator(
-        f"failover --release /devnet/release.json {INDEPENDENT} --writer {standby['instance_id']}"
+        f"failover --release /network/release.json {INDEPENDENT} --writer {standby['instance_id']}"
     )
     net.check("Failover logged" in out, out)
     net.wait_role("enclave-b", "writer")

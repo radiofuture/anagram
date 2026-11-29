@@ -1,11 +1,11 @@
-"""Deployable processes of the matching enclave, `simulated` profile.
+"""Deployable processes of the matching enclave (`gcp-cs` and `simulated`).
 
 The enclave code (`enclave`, `trust`) is pure: it takes its log, its
 control feed, its disk and its clock as ports. This package gives those
 ports over HTTP and on disk, so each party runs as its own process:
 
-- `tools.devnet`: the keys of a development network and the public pins
-  (`devnet.json`) that nodes and apps read;
+- `tools.network`: the keys of an enclave network and the public pins
+  (`pins.json`) that nodes and apps read;
 - `clients`: the HTTP clients of the log (read and write API) and of the
   control feed (roster and node chains);
 - `log` (`anagram log serve`): the transparency log, with the read and

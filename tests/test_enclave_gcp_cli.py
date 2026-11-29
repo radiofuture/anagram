@@ -50,7 +50,7 @@ from anagram.network.matching.hosting.gce_config import (
 )
 from anagram.network.matching.hosting.gcs import GcsBlobs, GcsSnapshots
 from anagram.network.matching.hosting.log import LogService, log_app
-from anagram.network.matching.hosting.tools.devnet import DevNet, init_devnet
+from anagram.network.matching.hosting.tools.network import NetworkDir, init_network
 from anagram.network.matching.hosting.tools.operator import (
     DEFAULT_GCP_CONTAINER_ARGS,
     DEFAULT_GCP_GPU_DRIVER,
@@ -104,8 +104,8 @@ def _make_gcp_log_and_operator(
     clock_box: list[int],
     *,
     google: gcpkit.FakeGoogle | None = None,
-) -> tuple[DevNet, SimulatedLog, Operator, Roots]:
-    net = init_devnet(
+) -> tuple[NetworkDir, SimulatedLog, Operator, Roots]:
+    net = init_network(
         tmp_path / "net",
         "net.example.org",
         "log.example.org/enclave",
@@ -151,7 +151,7 @@ def _make_signed_gcp_release(
     container_env: dict[str, str] | None = None,
     embed_digest: str = EMBED_DIGEST,
     judge_digest: str = JUDGE_DIGEST,
-) -> tuple[DevNet, SimulatedLog, ReleaseFile, Roots]:
+) -> tuple[NetworkDir, SimulatedLog, ReleaseFile, Roots]:
     net, sim_log, op, roots = _make_gcp_log_and_operator(tmp_path, clock_box, google=google)
     rel_file = op.release_gcp(
         image_digest=IMAGE_DIGEST,
@@ -167,17 +167,18 @@ def _make_signed_gcp_release(
     return net, sim_log, rel_file, roots
 
 
-# --- 1. init_devnet profile="gcp-cs" -----------------------------------------
+# --- 1. init_network profile="gcp-cs" -----------------------------------------
 
 
-def test_init_devnet_gcp_cs_omits_dev_root_and_enclave_key(tmp_path: Path) -> None:
-    net = init_devnet(
+def test_init_network_gcp_cs_omits_dev_root_and_enclave_key(tmp_path: Path) -> None:
+    # Default profile is gcp-cs.
+    net = init_network(
         tmp_path / "gcpnet",
         "net.example.org",
         "log.example.org/enclave",
-        profile=GCP_PROFILE,
     )
     pins = Pins.read(net.pins_path)
+    assert net.pins_path.name == "pins.json"
     assert pins.profile == GCP_PROFILE
     assert pins.dev_root is None
     assert pins.roots.dev_root is None
@@ -185,25 +186,25 @@ def test_init_devnet_gcp_cs_omits_dev_root_and_enclave_key(tmp_path: Path) -> No
     for svc in ("log", "roster", "operator", "witness-1", "witness-2", "witness-3"):
         assert (net.keys_dir / svc / "key.json").exists()
 
-    # Simulated profile preserves legacy behavior.
-    sim = init_devnet(tmp_path / "simnet", "net.sim.test", "log.sim.test/enclave")
+    # Simulated profile requires explicit profile="simulated".
+    sim = init_network(
+        tmp_path / "simnet", "net.sim.test", "log.sim.test/enclave", profile="simulated"
+    )
     assert sim.pins().profile == "simulated"
     assert sim.pins().dev_root is not None
     assert (sim.keys_dir / "enclave" / "key.json").exists()
 
     with pytest.raises(ValueError, match="unsupported profile"):
-        init_devnet(tmp_path / "bad", "net.x", "log.x/e", profile="raw-tdx")
+        init_network(tmp_path / "bad", "net.x", "log.x/e", profile="raw-tdx")
 
 
-def test_cli_devnet_init_gcp_cs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_network_init_gcp_cs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out_dir = tmp_path / "gcp-cli"
     rc = main(
         [
             "enclave",
-            "devnet",
+            "network",
             "init",
-            "--profile",
-            "gcp-cs",
             "--dir",
             str(out_dir),
             "--network",
@@ -215,9 +216,11 @@ def test_cli_devnet_init_gcp_cs(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert rc == 0
     out = capsys.readouterr().out
     assert "gcp-cs" in out
+    assert "Trust-root fingerprint:" in out
     assert "SIMULATED PROFILE" not in out
-    pins = Pins.read(out_dir / "devnet.json")
+    pins = Pins.read(out_dir / "pins.json")
     assert pins.profile == "gcp-cs" and pins.dev_root is None
+    assert pins.short_fingerprint() in out
 
 
 # --- 2. ReleasePlan, gcp_descriptors, Operator.release_gcp, parse_image_config
@@ -719,7 +722,7 @@ def test_gcp_serve_ignores_dev_clock_and_wires_gcp_platform_gcs_ephemeral(
     args = argparse.Namespace(
         profile="gcp-cs",
         pins=str(net.pins_path),
-        devnet=None,
+        network_dir=None,
         key=None,
         release=str(rel_path),
         state=None,
@@ -774,7 +777,7 @@ def test_gcp_serve_with_gce_metadata_flag_and_conflict_checks(
     args = argparse.Namespace(
         profile="gcp-cs",
         pins=str(net.pins_path),
-        devnet=None,
+        network_dir=None,
         key=None,
         release=None,
         state=None,
@@ -835,7 +838,7 @@ def test_cli_release_gcp_cs_with_image_config(
             "release",
             "--profile",
             "gcp-cs",
-            "--devnet",
+            "--network-dir",
             str(net.dir),
             "--log-url",
             "http://log.test",
@@ -909,7 +912,7 @@ def test_cli_fingerprint_prints_exact_digests(
 def test_node_setup_preserves_gcp_cs_profile_and_suppresses_dev_banner(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    gcp_net = init_devnet(
+    gcp_net = init_network(
         tmp_path / "gcpnet",
         "net.example.org",
         "log.example.org/enclave",
@@ -961,7 +964,7 @@ def test_node_setup_preserves_gcp_cs_profile_and_suppresses_dev_banner(
 
     # Missing profile in pins file is rejected cleanly.
     bad_pins = tmp_path / "bad_pins.json"
-    bad_pins.write_text('{"schema": "anagram.enclave.devnet.v1"}', encoding="utf-8")
+    bad_pins.write_text('{"schema": "anagram.enclave.network.v1"}', encoding="utf-8")
     with pytest.raises(SetupError, match="profile"):
         enclave_from_env({**env, "ANAGRAM_ENCLAVE_PINS": str(bad_pins)})
 
@@ -1008,14 +1011,14 @@ def test_dockerfile_enclave_security_invariants() -> None:
 
 
 def test_h2_pins_dev_root_invariant_and_node_prod_simulated_guard(tmp_path: Path) -> None:
-    gcp_net = init_devnet(
+    gcp_net = init_network(
         tmp_path / "gcp", "net.example.org", "log.example.org/enclave", profile=GCP_PROFILE
     )
     gcp_doc = gcp_net.pins().to_json()
     with pytest.raises(ValueError, match="dev_root"):
         Pins.from_json({**gcp_doc, "dev_root": "aa" * 32})
 
-    sim_net = init_devnet(
+    sim_net = init_network(
         tmp_path / "sim", "net.sim.test", "log.sim.test/enclave", profile="simulated"
     )
     sim_doc = sim_net.pins().to_json()
@@ -1173,7 +1176,7 @@ def test_h3_gcp_serve_hardens_http_clients(tmp_path: Path) -> None:
     args = argparse.Namespace(
         profile="gcp-cs",
         pins=str(net.pins_path),
-        devnet=None,
+        network_dir=None,
         key=None,
         release=str(rel_path),
         state=None,
@@ -1232,7 +1235,7 @@ def test_m3_cli_release_gcp_cs_requires_image_config(
             "release",
             "--profile",
             "gcp-cs",
-            "--devnet",
+            "--network-dir",
             str(net.dir),
             "--log-url",
             "http://log.test",
@@ -1270,11 +1273,27 @@ def test_l1_verify_release_file_checks_dev_root_and_roster_key(tmp_path: Path) -
 
 def test_l2_compose_caddyfile_and_dockerignore_hardening() -> None:
     compose = (REPO_ROOT / "deploy" / "compose.gcp-infra.yaml").read_text(encoding="utf-8")
-    assert "./network/release.json:/srv/network/release.json:ro" in compose
+    assert "./public:/srv/network:ro" in compose
     assert "./network:/srv/network:ro" not in compose
+    assert "./network/release.json:/srv/network/release.json:ro" not in compose
+    assert "ANAGRAM_ENCLAVE_PUBLIC_LOG_URL: https://${ANAGRAM_LOG_DOMAIN}" in compose
+    assert "ANAGRAM_ENCLAVE_PINS: /network/pins.json" in compose
+    assert "--network-dir" in compose
+    assert "--devnet" not in compose
     assert 'ANAGRAM_FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,127.0.0.1"' in compose
     assert '"127.0.0.1:8783:8781"' in compose
     assert '"127.0.0.1:8784:8781"' in compose
+
+    witness_compose = (REPO_ROOT / "deploy" / "compose.witness.yaml").read_text(encoding="utf-8")
+    assert '"${WITNESS_BIND_IP:-127.0.0.1}:8781:8781"' in witness_compose
+    assert "0.0.0.0:8781" not in witness_compose
+    assert "./pins.json:/network/pins.json:ro" in witness_compose
+    assert "./key.json:/key/key.json:ro" in witness_compose
+    assert "witness-data:/data" in witness_compose
+    assert "read_only: true" in witness_compose
+    assert "no-new-privileges:true" in witness_compose
+    assert "ALL" in witness_compose
+    assert "tmpfs:" in witness_compose
 
     caddyfile = (REPO_ROOT / "deploy" / "Caddyfile.gcp-infra").read_text(encoding="utf-8")
     assert caddyfile.count("method GET HEAD") == 3
@@ -1290,7 +1309,7 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
     clock_box = [gcpkit.T0]
     _, _, op, _ = _make_gcp_log_and_operator(tmp_path, clock_box)
 
-    # Project ID (non-numeric) rejected; only numeric GCP project numbers allowed.
+    # Project ID (non-numeric), empty element, or >16 project numbers/zones rejected.
     with pytest.raises(ValueError, match="numeric GCP project numbers"):
         op.release_gcp(
             image_digest=IMAGE_DIGEST,
@@ -1299,6 +1318,50 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
             embed_digest=EMBED_DIGEST,
             judge_digest=JUDGE_DIGEST,
         )
+    with pytest.raises(ValueError, match="numeric GCP project numbers"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456", ""],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="numeric GCP project numbers"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=[str(1000 + i) for i in range(17)],
+            zones=["us-central1-a"],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="zones"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456"],
+            zones=["us-central1-a", ""],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    with pytest.raises(ValueError, match="zones"):
+        op.release_gcp(
+            image_digest=IMAGE_DIGEST,
+            project_numbers=["123456"],
+            zones=[f"us-central1-{chr(ord('a') + i)}" for i in range(17)],
+            embed_digest=EMBED_DIGEST,
+            judge_digest=JUDGE_DIGEST,
+        )
+    # Whitespace-padded and duplicated project_numbers / zones are cleaned and deduplicated.
+    cleaned_rel = op.release_gcp(
+        image_digest=IMAGE_DIGEST,
+        project_numbers=[" 200 ", "100", "100"],
+        zones=[" us-east1-b ", "us-central1-a", "us-central1-a"],
+        embed_digest=EMBED_DIGEST,
+        judge_digest=JUDGE_DIGEST,
+    )
+    assert cleaned_rel.release["profiles"][GCP_PROFILE]["cloud"] == {
+        "project_numbers": ["100", "200"],
+        "zones": ["us-central1-a", "us-east1-b"],
+    }
 
     # Unknown TDX TCB status rejected.
     with pytest.raises(ValueError, match="unknown Intel TDX tcb_status"):
@@ -1312,7 +1375,7 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
         )
 
     # Duplicate-key release.json rejected on local CLI path via parse_strict_json.
-    gcp_net = init_devnet(
+    gcp_net = init_network(
         tmp_path / "dup-net", "net.example.org", "log.example.org/enclave", profile=GCP_PROFILE
     )
     dup_rel = tmp_path / "dup_release.json"
@@ -1320,7 +1383,7 @@ def test_l3_operator_project_numbers_tcb_status_and_node_home_real_clock(
     dup_args = argparse.Namespace(
         profile="gcp-cs",
         pins=str(gcp_net.pins_path),
-        devnet=None,
+        network_dir=None,
         key=None,
         release=str(dup_rel),
         state=None,

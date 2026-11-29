@@ -11,7 +11,7 @@ import pytest
 from anagram.core.devclock import OffsetClock, dev_clock_from_env
 from anagram.network.matching.app.enclave_matching import EnclaveMatching
 from anagram.network.matching.hosting.clients import HttpFeed
-from anagram.network.matching.hosting.tools.devnet import init_devnet
+from anagram.network.matching.hosting.tools.network import init_network
 
 
 class DictKV:
@@ -42,7 +42,9 @@ def test_the_app_reads_the_development_clock_only_for_development_pins(tmp_path)
     time only while the settings pin a development network (`dev_root`)."""
     em = matching(dev_clock=lambda: 9_000)
     assert em.now() == 1_000  # no network set up
-    net = init_devnet(tmp_path / "devnet", "net.anagram.test", "log.anagram.test/enclave")
+    net = init_network(
+        tmp_path / "network", "net.anagram.test", "log.anagram.test/enclave", profile="simulated"
+    )
     em.set_settings("http://log.example", net.pins().to_json())
     assert em.now() == 9_000
     assert matching().now() == 1_000  # no variable: the device clock

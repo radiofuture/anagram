@@ -255,9 +255,22 @@ class EnclaveUI:
             )
             return self._view(c, idx=idx, can_ambient=can_ambient)
 
+    def discover(self) -> dict:
+        with self.ui.session() as c:
+            if c.enclave.settings() is not None:
+                return {"available": False}
+            found = c.enclave.discover_network()
+            if found is None:
+                return {"available": False}
+            return {"available": True, **found}
+
     def setup(self, log_url: str, pins: dict) -> dict:
         with self.ui.session() as c:
-            c.enclave.set_settings(log_url, pins)
+            c.enclave.set_settings(
+                log_url,
+                pins,
+                allow_remote_simulated=self.ui.transport is not None,
+            )
             return {**c.enclave.status(), "simulated": _is_simulated(c.enclave)}
 
     def draft(self) -> dict:

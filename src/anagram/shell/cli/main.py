@@ -42,7 +42,7 @@
     anagram node [--node-dir DIR] serve [--host 127.0.0.1] [--port 8787]
     anagram node [--node-dir DIR] start [--host 0.0.0.0] [--port 8787]   (container: env setup)
     anagram node [--node-dir DIR] enclave setup|status|record|off   (matching enclave)
-    anagram enclave devnet|release|line|failover|serve    (simulated profile; development)
+    anagram enclave network|release|line|failover|serve   (gcp-cs and simulated profiles)
     anagram log serve | anagram witness serve | anagram roster serve|admit
 
 The commands are in modules by area: proofs.py, account.py, grants.py,
@@ -173,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     grants.register(sub)  # ring, upload, grant, revoke, publish, inbox, open, sync
     account.register_guardians(sub)  # findable, guardians
     node.register(sub)  # node init|invite|serve|start|enclave
-    enclave.register(sub)  # enclave, log, witness, roster (simulated profile)
+    enclave.register(sub)  # enclave, log, witness, roster
     return parser
 
 

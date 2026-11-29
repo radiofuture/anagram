@@ -281,10 +281,20 @@ def _drop(table: MutableMapping[str, Any], old: Callable[[Any], bool]) -> None:
         del table[k]
 
 
-def enclave_router(relay: EnclaveRelay) -> APIRouter:
+def enclave_router(
+    relay: EnclaveRelay,
+    network_info: Callable[[], JsonObject | None] | JsonObject | None = None,
+) -> APIRouter:
     """The app-facing routes. The node shell mounts them behind member
     sign-in (9.1: `401` without a session, `403` for a non-member)."""
     router = APIRouter(prefix="/enclave")
+
+    @router.get("/network")
+    def network() -> JsonObject:
+        info = network_info() if callable(network_info) else network_info
+        if info is None:
+            raise HTTPException(404, "network discovery not configured")
+        return info
 
     @router.get("/attestation")
     def attestation() -> JsonObject:

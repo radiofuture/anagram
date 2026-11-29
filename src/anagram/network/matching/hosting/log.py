@@ -126,7 +126,7 @@ def log_app(service: LogService, tick_every: float = TICK_SECONDS) -> FastAPI:
         ticker.stop()
         event(log, "stopped", size=len(service.log.entries))
 
-    app = FastAPI(title="Anagram enclave log (simulated profile)", lifespan=lifespan)
+    app = FastAPI(title="Anagram enclave transparency log", lifespan=lifespan)
 
     class Reads:
         """The read API waits for the first cosigned checkpoint."""

@@ -19,7 +19,7 @@ from anagram.network.matching.app.enclave_matching import charter, pack_lines
 from anagram.network.matching.hosting.enclave import DiskSnapshots, SealedFile
 from anagram.network.matching.hosting.roster import RosterService, RosterStore
 from anagram.network.matching.hosting.runtime import JsonFormatter, LogFieldRefused, event
-from anagram.network.matching.hosting.tools.devnet import init_devnet
+from anagram.network.matching.hosting.tools.network import init_network
 from anagram.network.matching.node.enclave_node import enclave_config
 from anagram.network.matching.node.enclave_relay import FailoverLink
 from anagram.shell.cli.main import main
@@ -31,7 +31,12 @@ from anagram.vectors.net.fixtures import T0
 @pytest.fixture
 def pins(tmp_path) -> dict:
     return (
-        init_devnet(tmp_path / "devnet", "net.anagram.test", "log.anagram.test/enclave")
+        init_network(
+            tmp_path / "network",
+            "net.anagram.test",
+            "log.anagram.test/enclave",
+            profile="simulated",
+        )
         .pins()
         .to_json()
     )
@@ -100,12 +105,12 @@ def test_the_node_record_needs_an_https_public_url(tmp_path, pins) -> None:
 
 def test_node_enclave_cli_setup_record_status_off(tmp_path, pins, capsys) -> None:
     net = make_net(tmp_path)
-    (tmp_path / "devnet.json").write_text(json.dumps(pins))
+    (tmp_path / "pins.json").write_text(json.dumps(pins))
     base = ["node", "--node-dir", str(net.home.dir), "enclave"]
     assert main([*base, "status"]) == 0
     assert "off" in capsys.readouterr().out
     setup = ["--url", "http://127.0.0.1:9", "--log-url", "http://127.0.0.1:9"]
-    setup += ["--pins", str(tmp_path / "devnet.json"), "--affiliation", "Lab", "--admin", "a@b.org"]
+    setup += ["--pins", str(tmp_path / "pins.json"), "--affiliation", "Lab", "--admin", "a@b.org"]
     assert main([*base, "setup", *setup]) == 0
     assert main([*base, "record"]) == 0
     assert json.loads(capsys.readouterr().out.split("\n", 2)[2])["affiliation"] == "Lab"
@@ -118,7 +123,7 @@ def test_node_enclave_cli_setup_record_status_off(tmp_path, pins, capsys) -> Non
 
 def test_container_set_up_reads_the_enclave_variables(tmp_path, pins) -> None:
     assert enclave_from_env({}) is None
-    path = tmp_path / "devnet.json"
+    path = tmp_path / "pins.json"
     path.write_text(json.dumps(pins))
     env = {
         "ANAGRAM_ENCLAVE_URLS": "http://a:1, http://b:1",

@@ -12,7 +12,8 @@ protocol is in [spec/enclave-trust.md](../spec/enclave-trust.md),
 
 For a real hardware-attested deployment on Google Cloud Confidential Space
 (Intel TDX, with an optional Confidential GPU path), follow
-[gcp-deploy.md](gcp-deploy.md).
+[network-operator-gcp.md](network-operator-gcp.md) and
+[consortium.md](consortium.md).
 
 The remainder of this guide covers the **`simulated` profile** for local
 development and tests. **The `simulated` profile does not protect anything.**
@@ -32,7 +33,7 @@ What the simulated profile **does not do**:
 
 - **No confidentiality from the operator.** The enclave is an ordinary
   process. Its "attestation" is a signature by a development root key in
-  `devnet.json`, and anyone with that key can make a valid attestation for
+  `pins.json`, and anyone with that key can make a valid attestation for
   any code. The sealed instance record is encrypted with a key in the same
   state directory. A person with access to the host can read every pack,
   every card and every answer.
@@ -45,9 +46,9 @@ What the simulated profile **does not do**:
   it. Never set it in a real deployment.
 
 Real privacy needs a hardware TEE profile (such as `gcp-cs` in
-[gcp-deploy.md](gcp-deploy.md), with attested hardware, independent witnesses,
-and separate key holders). Do not give a `simulated` network to real people
-with real research plans.
+[network-operator-gcp.md](network-operator-gcp.md), with attested hardware,
+independent witnesses, and separate key holders). Do not give a `simulated`
+network to real people with real research plans.
 
 ## The processes
 
@@ -85,27 +86,27 @@ Docker, use the service names (see `deploy/compose.enclave.yaml`).
 1. Make the keys and the pins (once):
 
    ```sh
-   uv run anagram enclave devnet init --dir devnet \
+   uv run anagram enclave network init --profile simulated --dir network \
      --network net.example.org --origin log.example.org/enclave
    ```
 
-   `devnet/devnet.json` holds the public pins (network ID, roster key, log
+   `network/pins.json` holds the public pins (network ID, roster key, log
    key, witness keys, release key, development root). Nodes and apps need
-   it. `devnet/keys/SERVICE/key.json` is the key file of each service (log,
+   it. `network/keys/SERVICE/key.json` is the key file of each service (log,
    roster, enclave, operator, witness-1 to witness-3; `--keys DIR` puts them
    in another directory). Give each service only its own file with
    `--key FILE`; then it reads no other key. Without `--key`, a command
-   reads the key files under `devnet/keys/`, as in the steps below.
+   reads the key files under `network/keys/`, as in the steps below.
 
 2. Start the witnesses, the log and the roster:
 
    ```sh
-   uv run anagram witness serve --devnet devnet --number 1 --state st/w1 --log-url http://127.0.0.1:8780 --port 8781
-   uv run anagram witness serve --devnet devnet --number 2 --state st/w2 --log-url http://127.0.0.1:8780 --port 8783
-   uv run anagram witness serve --devnet devnet --number 3 --state st/w3 --log-url http://127.0.0.1:8780 --port 8784
-   uv run anagram log serve --devnet devnet --state st/log \
+   uv run anagram witness serve --network-dir network --number 1 --state st/w1 --log-url http://127.0.0.1:8780 --port 8781
+   uv run anagram witness serve --network-dir network --number 2 --state st/w2 --log-url http://127.0.0.1:8780 --port 8783
+   uv run anagram witness serve --network-dir network --number 3 --state st/w3 --log-url http://127.0.0.1:8780 --port 8784
+   uv run anagram log serve --network-dir network --state st/log \
      --witness http://127.0.0.1:8781 --witness http://127.0.0.1:8783 --witness http://127.0.0.1:8784
-   uv run anagram roster serve --devnet devnet --state st/roster --log-url http://127.0.0.1:8780
+   uv run anagram roster serve --network-dir network --state st/roster --log-url http://127.0.0.1:8780
    ```
 
    Give the witnesses in order (1, 2, 3). Witnesses 2 and 3 are the
@@ -114,7 +115,7 @@ Docker, use the service names (see `deploy/compose.enclave.yaml`).
 3. Admit each node (step "Connect a node", below, gives the record):
 
    ```sh
-   uv run anagram roster admit --devnet devnet --state st/roster \
+   uv run anagram roster admit --network-dir network --state st/roster \
      --log-url http://127.0.0.1:8780 node-record.json
    ```
 
@@ -125,7 +126,7 @@ Docker, use the service names (see `deploy/compose.enclave.yaml`).
    period, so the release has `not_before` = now + 14 days + 1 hour:
 
    ```sh
-   uv run anagram enclave release --devnet devnet --log-url http://127.0.0.1:8780 \
+   uv run anagram enclave release --network-dir network --log-url http://127.0.0.1:8780 \
      --out release.json --answer-day 2 --min-people 2 --min-nodes 1
    ```
 
@@ -133,17 +134,17 @@ Docker, use the service names (see `deploy/compose.enclave.yaml`).
    witnesses:
 
    ```sh
-   uv run anagram enclave line --devnet devnet --log-url http://127.0.0.1:8780 \
+   uv run anagram enclave line --network-dir network --log-url http://127.0.0.1:8780 \
      --release release.json --witness http://127.0.0.1:8783 --witness http://127.0.0.1:8784
    ```
 
 6. Start the writer, then the standby:
 
    ```sh
-   uv run anagram enclave serve --profile simulated --devnet devnet --release release.json \
+   uv run anagram enclave serve --profile simulated --network-dir network --release release.json \
      --state st/enclave-a --snapshots st/snapshots --log-url http://127.0.0.1:8780 \
      --roster-url http://127.0.0.1:8782 --first-line --port 8790
-   uv run anagram enclave serve --profile simulated --devnet devnet --release release.json \
+   uv run anagram enclave serve --profile simulated --network-dir network --release release.json \
      --state st/enclave-b --snapshots st/snapshots --log-url http://127.0.0.1:8780 \
      --roster-url http://127.0.0.1:8782 --standby-of http://127.0.0.1:8790 --port 8791
    ```
@@ -159,7 +160,7 @@ last epoch). Then name the standby the writer. Each independent witness
 checks the rules again before it cosigns:
 
 ```sh
-uv run anagram enclave failover --devnet devnet --log-url http://127.0.0.1:8780 \
+uv run anagram enclave failover --network-dir network --log-url http://127.0.0.1:8780 \
   --release release.json --witness http://127.0.0.1:8783 --witness http://127.0.0.1:8784 \
   --writer INSTANCE_ID_OF_THE_STANDBY
 ```
@@ -208,7 +209,7 @@ member whose join is over the limit gets the receipt code
    (spec/enclave-trust.md 7.1):
 
    ```sh
-   uv run anagram roster remove --devnet devnet --state st/roster \
+   uv run anagram roster remove --network-dir network --state st/roster \
      --log-url http://127.0.0.1:8780 NODE_ID --reason abuse
    ```
 
@@ -226,16 +227,17 @@ config below does not change.
    ```sh
    uv run anagram node enclave setup \
      --url http://enclave-a:8790 --url http://enclave-b:8790 \
-     --log-url http://log:8780 --pins devnet/devnet.json \
+     --log-url http://log:8780 --public-log-url https://log.example.org \
+     --pins network/pins.json \
      --affiliation "Example Lab" --admin admin@example.org
    ```
 
    This writes node.json `"enclave"`. In Docker, set these variables
    instead (they are read at each start): `ANAGRAM_ENCLAVE_URLS`,
-   `ANAGRAM_ENCLAVE_LOG_URL`, `ANAGRAM_ENCLAVE_PINS`,
-   `ANAGRAM_ENCLAVE_AFFILIATION`, `ANAGRAM_ENCLAVE_ADMIN`, and optionally
-   `ANAGRAM_ENCLAVE_ROR`, `ANAGRAM_ENCLAVE_KIND`,
-   `ANAGRAM_ENCLAVE_TICK_SECONDS`.
+   `ANAGRAM_ENCLAVE_LOG_URL`, `ANAGRAM_ENCLAVE_PUBLIC_LOG_URL`,
+   `ANAGRAM_ENCLAVE_PINS`, `ANAGRAM_ENCLAVE_AFFILIATION`,
+   `ANAGRAM_ENCLAVE_ADMIN`, and optionally `ANAGRAM_ENCLAVE_ROR`,
+   `ANAGRAM_ENCLAVE_KIND`, `ANAGRAM_ENCLAVE_TICK_SECONDS`.
 
 2. Give the node record to the roster operator:
 
@@ -266,8 +268,10 @@ With matching on, the node serves `/enclave/*` (the relay, for members),
 
 ## The app
 
-The local UI has a **Network matching** screen. A person enters the log URL
-and the pins (`devnet.json`), writes or drafts their lines (the profile
+The local UI has a **Network matching** screen. A person either confirms the
+network advertised by their community node (checking its 128-bit trust-root
+fingerprint) or enters the log URL and the pins (`pins.json`) manually, writes
+or drafts their lines (the profile
 lens drafts them with a local model), reads and approves the consent
 statement, and turns matching on. The app then uploads each day (a pack
 when matching is on, a cover when it is off) and reads the day's slot.

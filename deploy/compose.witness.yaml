@@ -1,0 +1,61 @@
+# Standalone independent witness for a multi-institution Anagram consortium.
+# See docs/consortium.md for partner-local key custody and WireGuard/Tailscale/mTLS setup.
+#
+# Expected files alongside this Compose file on the partner institution's host:
+#   ./pins.json     public network pins (read-only, identical across all consortium members)
+#   ./key.json      THIS witness's key file ONLY (chmod 600, chown 10001:10001)
+#   ./witness.env   configuration:
+#                     ANAGRAM_NODE_IMAGE=us-docker.pkg.dev/PROJECT/anagram/node:v1
+#                     WITNESS_NUMBER=2                          # 2 or 3
+#                     ANAGRAM_LOG_URL=https://log.example.org   # public https:// log URL
+#                     WITNESS_BIND_IP=100.64.0.2                # WireGuard/Tailscale/mTLS IP (NEVER 0.0.0.0)
+#
+# SECURITY NOTES:
+#   - Never bind port 8781 to 0.0.0.0 on the public Internet. Default binds 127.0.0.1.
+#   - Never wipe or reset the `witness-data` volume (`witness.sqlite` records the last
+#     cosigned checkpoint size; deleting it breaks split-view protection).
+
+services:
+  witness:
+    image: ${ANAGRAM_NODE_IMAGE:-anagram-node:local}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    command:
+      - witness
+      - serve
+      - --network-dir
+      - /network
+      - --key
+      - /key/key.json
+      - --number
+      - "${WITNESS_NUMBER:?set WITNESS_NUMBER to 2 or 3}"
+      - --state
+      - /data/witness
+      - --log-url
+      - "${ANAGRAM_LOG_URL:?set ANAGRAM_LOG_URL to the https:// public log URL}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8781"
+    ports:
+      # Bind strictly to loopback or private overlay (WireGuard / Tailscale) IP — never 0.0.0.0.
+      - "${WITNESS_BIND_IP:-127.0.0.1}:8781:8781"
+    volumes:
+      - ./pins.json:/network/pins.json:ro
+      - ./key.json:/key/key.json:ro
+      - witness-data:/data
+    healthcheck:
+      interval: 10s
+      timeout: 4s
+      retries: 15
+      start_period: 10s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/healthz', timeout=2)"]
+
+volumes:
+  witness-data:

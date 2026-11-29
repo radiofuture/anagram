@@ -8,7 +8,8 @@
     anagram node [--node-dir DIR] serve [--host 127.0.0.1] [--port 8787]
     anagram node [--node-dir DIR] start [--host 0.0.0.0] [--port 8787]   (container: env setup)
     anagram node [--node-dir DIR] enclave setup --url URL [--url URL] --log-url URL
-                 --pins devnet.json --affiliation TEXT --admin ADDR [--ror ID] [--kind lab]
+                 [--public-log-url URL] --pins pins.json --affiliation TEXT --admin ADDR
+                 [--ror ID] [--kind lab]
     anagram node [--node-dir DIR] enclave status [--json]   the enclave and the log, checked
     anagram node [--node-dir DIR] enclave record            the node record for the roster
     anagram node [--node-dir DIR] enclave off
@@ -179,6 +180,7 @@ def cmd_node_enclave(args) -> int:
                 "log_url": args.log_url,
                 "pins": pins,
                 "profile": profile,
+                "public_log_url": args.public_log_url or "",
                 "record": {
                     "admin": args.admin,
                     "affiliation": args.affiliation,
@@ -243,7 +245,11 @@ def register(sub) -> None:
     s.add_argument("action", choices=["setup", "status", "record", "off"])
     s.add_argument("--url", action="append", help="URL of an enclave instance (setup)")
     s.add_argument("--log-url", help="URL of the enclave log (setup)")
-    s.add_argument("--pins", help="devnet.json of the network (setup)")
+    s.add_argument(
+        "--public-log-url",
+        help="public https:// URL of the enclave log advertised to member apps (setup)",
+    )
+    s.add_argument("--pins", help="pins.json of the network (setup)")
     s.add_argument("--affiliation", help="display affiliation of the node record (setup)")
     s.add_argument("--admin", help="contact address of the node admin (setup)")
     s.add_argument("--ror", help="ROR ID of the node (setup)")

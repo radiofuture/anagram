@@ -29,7 +29,7 @@ State is in the vault key-value table (`enclave/...`, encrypted on disk):
 settings, draft, approval, versions, open requests and their response
 keys, items. The person key (`person-ed25519`) and the reply key are in the
 keystore. The app reads the enclave log at the URL of the settings and
-pins the keys of `devnet.json` (`simulated` profile: development only).
+pins the keys of `pins.json`.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -68,11 +69,16 @@ from anagram.network.matching.app.enclave_client import (
     pack_v2_doc,
     target_supports_pack_v2,
 )
-from anagram.network.matching.hosting.clients import HttpLog
+from anagram.network.matching.hosting.clients import (
+    IDENTITY_HEADERS,
+    HttpLog,
+    read_bounded_response,
+)
+from anagram.network.matching.hosting.gce_config import parse_strict_json
 from anagram.network.matching.trust import descriptor as dsc
 from anagram.network.matching.trust.binding import descriptor_set_hash
 from anagram.network.matching.trust.bundle import StaleView
-from anagram.network.matching.trust.pins import Pins
+from anagram.network.matching.trust.pins import Pins, is_loopback_host, validate_public_log_url
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -110,6 +116,7 @@ _SCRUB_STOP = frozenset(
 )
 CHOICES = ("yes", "no", "not_now")
 TIMEOUT = 30.0
+MAX_DISCOVER_BYTES = 64 * 1024
 KEEP_DAYS = 30  # items and receipts on the screen (a proposal lives 22 days at most)
 NOT_SET_UP = "Matching through the network enclave is not set up in this app."
 
@@ -578,12 +585,52 @@ def _archive_lookups(st: JsonObject) -> tuple[dict[str, str], dict[str, list[str
     return texts, basis
 
 
+def _parse_discovered_network(raw: bytes, node_base_url: str) -> JsonObject | None:
+    try:
+        doc = parse_strict_json(raw, "network discovery")
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or set(doc) != {"log_url", "pins"}:
+        return None
+    raw_log_url = doc["log_url"]
+    raw_pins = doc["pins"]
+    if not isinstance(raw_log_url, str) or not isinstance(raw_pins, dict):
+        return None
+    try:
+        pins = Pins.from_json(raw_pins)
+        log_url = validate_public_log_url(
+            raw_log_url,
+            profile=pins.profile,
+            origin=pins.origin,
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    if pins.profile == "simulated" and not is_loopback_host(urlsplit(node_base_url).hostname):
+        return None
+    return {
+        "fingerprint": pins.short_fingerprint(),
+        "fingerprint_full": pins.fingerprint(),
+        "independent_witnesses": sum(1 for w in pins.witnesses if w.independent),
+        "log_url": log_url,
+        "network": pins.network,
+        "pins": pins.to_json(),
+        "profile": pins.profile,
+        "simulated": pins.profile == "simulated",
+        "witness_count": len(pins.witnesses),
+    }
+
+
 def default_connect(base_url: str, token: str | None) -> httpx.Client:
     """An HTTP client of the node with the member session. The system trust
-    store (and SSL_CERT_FILE) checks the node's certificate."""
+    store (and SSL_CERT_FILE) checks the node's certificate. Redirects are
+    disabled so responses cannot steer authenticated or trust-sensitive fetches."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return httpx.Client(
-        base_url=base_url, headers=headers, timeout=TIMEOUT, verify=ssl.create_default_context()
+        base_url=base_url,
+        headers=headers,
+        timeout=TIMEOUT,
+        verify=ssl.create_default_context(),
+        follow_redirects=False,
     )
 
 
@@ -685,17 +732,66 @@ class EnclaveMatching:
         doc: JsonObject | None = self._keys.load("settings")  # written by `set_settings`
         return doc
 
-    def set_settings(self, log_url: str, pins: JsonObject) -> JsonObject:
-        """The enclave log URL and the pins of the network (devnet.json)."""
-        if not str(log_url).startswith(("https://", "http://")):
-            raise ClientError("The enclave log URL must start with https:// or http://.")
+    def set_settings(
+        self,
+        log_url: str,
+        pins: JsonObject,
+        *,
+        allow_remote_simulated: bool = True,
+    ) -> JsonObject:
+        """The enclave log URL and the pins of the network (`pins.json`)."""
+        existing = self.settings()
+        st = self._load() if existing is not None else None
+        if st is not None and (st.get("enrolled") or st.get("on")):
+            raise ClientError(
+                "Matching network settings cannot be changed while enrolled or active."
+            )
         try:
-            Pins.from_json(pins)
+            parsed_pins = Pins.from_json(pins)
         except (KeyError, TypeError, ValueError) as exc:
             raise ClientError("These are not valid network pins.") from exc
-        doc = {"log_url": str(log_url).rstrip("/"), "pins": pins}
+        if (
+            parsed_pins.profile == "simulated"
+            and not allow_remote_simulated
+            and not is_loopback_host(urlsplit(self.device.http.base_url).hostname)
+        ):
+            raise ClientError(
+                "Simulated test networks are only allowed with a local community server."
+            )
+        try:
+            clean_url = validate_public_log_url(
+                str(log_url),
+                profile=parsed_pins.profile,
+                origin=parsed_pins.origin,
+            )
+        except ValueError as exc:
+            raise ClientError(f"Invalid enclave log URL: {exc}") from exc
+        doc = {"log_url": clean_url, "pins": parsed_pins.to_json()}
+        if st is not None and existing != doc:
+            st["approved"] = None
+            st["mode"] = "manual"
+            st["last_ambient_fp"] = None
+            self._save(st)
         self._keys.dump("settings", doc)
+        self.close()
         return doc
+
+    def discover_network(self) -> JsonObject | None:
+        """Fetch and validate network pins advertised by the community node at
+        `GET /enclave/network`. Never auto-saves; returns None when already
+        configured, unavailable, or invalid."""
+        if self.settings() is not None:
+            return None
+        try:
+            with self._node().stream("GET", "/enclave/network", headers=IDENTITY_HEADERS) as r:
+                if r.status_code != 200:
+                    return None
+                raw = read_bounded_response(
+                    r, max_bytes=MAX_DISCOVER_BYTES, label="network discovery"
+                )
+        except (httpx.HTTPError, ValueError):
+            return None
+        return _parse_discovered_network(raw, self.device.http.base_url)
 
     def _pins(self) -> tuple[Pins, str]:
         s = self.settings()

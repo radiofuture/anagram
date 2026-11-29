@@ -987,9 +987,10 @@ def test_dockerfile_enclave_security_invariants() -> None:
     assert "Pins.read('/app/pins.json')" in text
     assert "pins.profile == 'gcp-cs'" in text
     assert "pins.dev_root is None" in text
-    # M1: /app and /models owned by root:root and read-only.
+    # M1: /app and /models owned by root:root, readable by UID 10001, and read-only.
     assert "COPY --chown=root:root --chmod=0444" in text
-    assert "chmod -R a-w /app /models" in text
+    assert "chmod -R a+rX,a-w /app/.venv /models" in text
+    assert "chmod 0555 /app /models" in text
     assert "--chown=anagram:anagram" not in text
     assert "sha256sum -c -" in text
     assert "HF_HUB_OFFLINE=1" in text

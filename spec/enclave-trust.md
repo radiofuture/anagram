@@ -941,7 +941,8 @@ Claims and the other rules:
   `cloud`; a token without `submods.gce` names no place). The project
   number never changes and is never reused.
 - Rule 2: `swversion` (the one value of `swversion`, decimal digits);
-  from the one object of `tdx` (absent unless `hwmodel = GCP_INTEL_TDX`):
+  from `tdx` (a JSON object on live Confidential Space, or the legacy
+  1-element array form; absent unless `hwmodel = GCP_INTEL_TDX`):
   `tcb_evaluation_data_number` and `tcb_status`
   (`gcp_attester_tcb_status`). The floor must name all 3 (4.8), so a token
   without TDX claims never passes. With a GPU: the lowest
@@ -957,13 +958,16 @@ Claims and the other rules:
 - Reference object (rule 1): `{"args", "env", "gpu", "hwmodel",
   "image_digest", "restart_policy", "swname"}` from
   `submods.container.args`, `submods.container.env` (an empty object if
-  absent), whether the token has GPU claims, `hwmodel`,
-  `submods.container.image_digest`, `submods.container.restart_policy`
-  and `swname`. So the release's measurement fixes `hwmodel =
-  GCP_INTEL_TDX` (`GCP_AMD_SEV` and `GCP_AMD_SEV_ES` give no memory
-  integrity), `swname = CONFIDENTIAL_SPACE` and `restart_policy = Never`.
-  The image sets the launch policy labels that refuse command and
-  environment overrides **(to confirm: label names)**.
+  absent; excluding the per-VM containerd default `HOSTNAME` when it
+  equals `submods.gce.instance_name`), whether the token has GPU claims,
+  `hwmodel`, `submods.container.image_digest`,
+  `submods.container.restart_policy` and `swname`. So the release's
+  measurement fixes `hwmodel = GCP_INTEL_TDX` (`GCP_AMD_SEV` and
+  `GCP_AMD_SEV_ES` give no memory integrity), `swname = CONFIDENTIAL_SPACE`
+  and `restart_policy = Never`. The image sets the confirmed Confidential
+  Space launch policy labels (`tee.launch_policy.allow_cmd_override="false"`,
+  `tee.launch_policy.allow_env_override=""`, and
+  `tee.launch_policy.log_redirect="debugonly"`).
 
 ### 4.6 `azure-cvm-gpu` (Azure confidential VM with an H100)
 

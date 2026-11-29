@@ -87,6 +87,60 @@ def test_a_nonce_may_be_a_string(g: FakeGoogle) -> None:
     assert claims(g, g.token(changed(eat_nonce=REPORT_DATA))).cpu["report_data"] == REPORT_DATA
 
 
+def test_tdx_claim_may_be_a_json_object(g: FakeGoogle) -> None:
+    """Live Google Confidential Space emits `tdx` as a JSON object."""
+    p = changed(
+        tdx={
+            "gcp_attester_tcb_date": "2025-05-14T00:00:00Z",
+            "gcp_attester_tcb_status": "UpToDate",
+            "tcb_evaluation_data_number": 19,
+        }
+    )
+    cpu = claims(g, g.token(p)).cpu
+    assert cpu["tcb"] == {
+        "swversion": 251100,
+        "tcb_evaluation_data_number": 19,
+        "tcb_status": "UpToDate",
+    }
+    for bad in (
+        {},
+        [{}, {}],
+        "bad",
+        {"tcb_evaluation_data_number": True, "gcp_attester_tcb_status": "UpToDate"},
+    ):
+        with pytest.raises(Refused) as exc:
+            claims(g, g.token(changed(tdx=bad)))
+        assert exc.value.code == "bad_attestation"
+
+
+def test_gce_instance_name_hostname_is_excluded_from_reference_env(g: FakeGoogle) -> None:
+    """Containerd injects HOSTNAME=<gce.instance_name> per VM; exclude it so
+    writer and standby VMs share one Rule 1 measurement."""
+    p = changed(
+        submods__container__env={"ANAGRAM_ENCLAVE_ENGINE": "real", "HOSTNAME": "anagram-enclave-a"},
+        submods__gce__instance_name="anagram-enclave-a",
+    )
+    assert claims(g, g.token(p)).cpu["reference"]["env"] == {"ANAGRAM_ENCLAVE_ENGINE": "real"}
+    # A non-instance-name HOSTNAME baked in the image stays measured.
+    p_custom = changed(
+        submods__container__env={"ANAGRAM_ENCLAVE_ENGINE": "real", "HOSTNAME": "custom-host"},
+        submods__gce__instance_name="anagram-enclave-a",
+    )
+    assert claims(g, g.token(p_custom)).cpu["reference"]["env"] == {
+        "ANAGRAM_ENCLAVE_ENGINE": "real",
+        "HOSTNAME": "custom-host",
+    }
+    # Empty instance_name never strips an empty HOSTNAME.
+    p_empty = changed(
+        submods__container__env={"ANAGRAM_ENCLAVE_ENGINE": "real", "HOSTNAME": ""},
+        submods__gce__instance_name="",
+    )
+    assert claims(g, g.token(p_empty)).cpu["reference"]["env"] == {
+        "ANAGRAM_ENCLAVE_ENGINE": "real",
+        "HOSTNAME": "",
+    }
+
+
 def test_a_debug_image_claims_debug(g: FakeGoogle) -> None:
     assert claims(g, g.token(changed(dbgstat="enabled"))).cpu["debug"] is True
 

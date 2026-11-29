@@ -113,15 +113,19 @@ FastEmbedder(model='${EMBED_MODEL}', cache_dir=Path('/models/embed')).embed(['wa
     && find /models/embed -name '.locks' -type d -exec rm -rf {} + \
     && find /models/embed -type l -exec sh -c \
         'for l; do cp --remove-destination "$(readlink -f "$l")" "$l"; done' _ {} + \
-    && /app/.venv/bin/python -c "\
-import sys; \
-from pathlib import Path; \
-from anagram.network.matching.enclave.real_engines import fingerprint_model_path; \
-got = fingerprint_model_path(Path('/models/embed')); \
-want = '${EMBED_MODEL_SHA256}'.strip(); \
-print('embed_digest:', got); \
-if want and got != want: sys.exit(f'ERROR: embed_digest mismatch: got {got}, expected {want}'); \
-if not want: print('WARNING: EMBED_MODEL_SHA256 not set; pin it for reproducible builds', file=sys.stderr)"
+    && EMBED_MODEL_SHA256="${EMBED_MODEL_SHA256}" /app/.venv/bin/python - <<'PY'
+import os, sys
+from pathlib import Path
+from anagram.network.matching.enclave.real_engines import fingerprint_model_path
+
+got = fingerprint_model_path(Path("/models/embed"))
+want = os.environ.get("EMBED_MODEL_SHA256", "").strip()
+print("embed_digest:", got)
+if want and got != want:
+    sys.exit(f"ERROR: embed_digest mismatch: got {got}, expected {want}")
+if not want:
+    print("WARNING: EMBED_MODEL_SHA256 not set; pin it for reproducible builds", file=sys.stderr)
+PY
 
 # Download and SHA-256-verify GGUF judge weights into /models/judge/model.gguf.
 RUN test -n "${JUDGE_MODEL_SHA256}" \
@@ -131,7 +135,9 @@ RUN test -n "${JUDGE_MODEL_SHA256}" \
     && /app/.venv/bin/python -c "\
 from pathlib import Path; \
 from anagram.network.matching.enclave.real_engines import fingerprint_model_path; \
-print('judge_digest:', fingerprint_model_path(Path('/models/judge/model.gguf')))"
+print('judge_digest:', fingerprint_model_path(Path('/models/judge/model.gguf')))" \
+    && chmod -R a+rX,a-w /app/.venv /models \
+    && { [ ! -d /app/.python ] || chmod -R a+rX,a-w /app/.python; }
 
 # ---- CPU runtime (no compilers, no cmake) ----------------------------------
 FROM python:3.13-slim-bookworm AS runtime-cpu
@@ -165,15 +171,10 @@ COPY --from=builder --chown=root:root /models /models
 # Network trust roots baked into the measured image digest (never read from GCE metadata).
 COPY --chown=root:root --chmod=0444 "${PINS_FILE}" /app/pins.json
 
-# Verify baked pins at build time: must parse cleanly as profile="gcp-cs" with dev_root=None.
-RUN /app/.venv/bin/python -c "\
-import sys; \
-from anagram.network.matching.trust.pins import Pins; \
-pins = Pins.read('/app/pins.json'); \
-assert pins.profile == 'gcp-cs', f'expected gcp-cs profile, got {pins.profile!r}'; \
-assert pins.dev_root is None, 'gcp-cs pins must not include dev_root'; \
-print('verified baked pins:', pins.network, pins.profile)" \
-    && chmod -R a-w /app /models
+# Verify baked pins and read-only model access as UID 10001 at build time.
+RUN chmod 0555 /app /models \
+    && su -s /bin/sh anagram -c "/app/.venv/bin/python -c \"from anagram.network.matching.trust.pins import Pins; pins = Pins.read('/app/pins.json'); assert pins.profile == 'gcp-cs'; assert pins.dev_root is None; print('verified baked pins:', pins.network, pins.profile)\"" \
+    && su -s /bin/sh anagram -c "/app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --json"
 
 ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PYTHONUNBUFFERED=1 \

@@ -63,7 +63,7 @@ DEFAULT_EMBED_MODEL = FASTEMBED_MODEL
 DEFAULT_EMBED_DIM = FASTEMBED_DIM
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_TIMEOUT = 30.0
-JUDGE_PROMPT_VERSION = "coffeehouse.v1"
+JUDGE_PROMPT_VERSION = "coffeehouse.v2"
 
 JUDGE_SYSTEM_PROMPT = (
     "You are the sealed matching judge for a scientific research network.\n"
@@ -71,12 +71,21 @@ JUDGE_SYSTEM_PROMPT = (
     " reason to spend 20 minutes talking over coffee.\n"
     "Rules:\n"
     "- Each person lists what they OFFER and what they WANT, tagged with line class"
-    " and allowed match types.\n"
-    '- Set `fit_a` to "fit" ONLY if Person B\'s offers or wants directly address a'
-    " concrete need, bottleneck, method, dataset, material, instrument, replication,"
-    " or supervision request of Person A (or establish a concrete two-way bridge).\n"
-    '- Set `fit_b` to "fit" ONLY if Person A\'s offers or wants directly address a'
-    " concrete need of Person B.\n"
+    " and allowed match types, and may include inferred READINGS (negative results,"
+    " bottlenecks, trajectories, stages, or tacit skills).\n"
+    "- Recognize three concrete complementarity mechanisms:\n"
+    "  1. Capability / resource bridge: one person's offer or tacit skill directly"
+    " unblocks the other's concrete need, bottleneck, method, dataset, material,"
+    " instrument, replication, or supervision request.\n"
+    "  2. Complementary subproblems: both people work on the same concrete scientific"
+    " problem from different angles, methods, or subsystems where combining approaches"
+    " advances both.\n"
+    "  3. Negative-result bridge: one person's negative/null result reading directly"
+    " informs or prevents wasted effort on the other's active problem, want, or bottleneck.\n"
+    '- Set `fit_a` to "fit" ONLY if Person B\'s offers, wants, or readings provide a'
+    " concrete benefit to Person A via one of the three mechanisms above.\n"
+    '- Set `fit_b` to "fit" ONLY if Person A\'s offers, wants, or readings provide a'
+    " concrete benefit to Person B via one of the three mechanisms above.\n"
     '- REJECT vague topical overlap: return "pass" if both people merely work in'
     " the same broad area (for example, both study cancer, both use machine learning,"
     " or both work in genomics) without a concrete complementary bridge.\n"
@@ -312,6 +321,14 @@ def _format_side(label: str, side: Side) -> str:
             lines.append(f"  - {prefix}{ln['text']} (types: {types})")
     else:
         lines.append("  - (none)")
+    if side.readings:
+        lines.append("  Readings:")
+        for reading in side.readings:
+            rkind = reading.get("kind")
+            conf = reading.get("confidence")
+            tag = f"[{rkind}] " if isinstance(rkind, str) and rkind else ""
+            suffix = f" (confidence: {conf})" if isinstance(conf, str) and conf else ""
+            lines.append(f"  - {tag}{reading['text']}{suffix}")
     return "\n".join(lines)
 
 

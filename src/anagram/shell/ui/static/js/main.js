@@ -8,10 +8,22 @@ import { store } from './core/store.js';
 import { resource, setStreamCheck } from './core/resource.js';
 import { connect, ready } from './core/events.js';
 import { register, start } from './core/router.js';
+import { FourFrames } from './components/Brand.js';
 import { Shell } from './components/Shell.js';
 
+const PRODUCT = document.title || '';
 const overview = resource('/api/overview', { topics: ['overview.changed'], data: store.overview });
 overview.users = 1; // the shell always reads it
+
+// Immediate cold-boot stage while the manifest, stream, and overview settle.
+// One-shot finite stroke-draw (css/motion.css); unmounts once overview arrives.
+function BootStage() {
+  return html`
+    <div class="ag-boot" role="status" aria-label=${PRODUCT}>
+      <${FourFrames} class="ag-boot-mark" animated=${true} />
+      <span class="ag-boot-wordmark" aria-hidden="true">${PRODUCT}</span>
+    </div>`;
+}
 
 // The product cannot start. A locked keychain is a state the person can
 // correct (423 with `keychain`): it has its own words and no error colour.
@@ -19,15 +31,21 @@ function Fault() {
   const locked = Boolean(store.fault.value?.keychain);
   return html`
     <main id="main" class="ag-alone" tabindex="-1" data-screen=${locked ? 'locked' : 'fault'} data-state="error">
-      <h1 class="ag-title">${t(locked ? 'common.locked_title' : 'common.fault_title')}</h1>
-      ${
-        locked
-          ? html`<p class="ag-lead" role="alert">${t('common.locked_text')}</p>`
-          : html`<p class="rf-ui-error" role="alert">${store.fault.value}</p>`
-      }
-      <div class="rf-ui-actions">
-        <button type="button" class="rf-ui-button" onClick=${() => window.location.reload()}>${t('common.try_again')}</button>
+      <div class="ag-alone-brand">
+        <${FourFrames} class="ag-mark" />
+        <span class="ag-brand-name">${t('common.product')}</span>
       </div>
+      <section class="ag-proof" aria-labelledby="fault-title">
+        <h1 id="fault-title" class="ag-title">${t(locked ? 'common.locked_title' : 'common.fault_title')}</h1>
+        ${
+          locked
+            ? html`<p class="ag-lead" role="alert">${t('common.locked_text')}</p>`
+            : html`<p class="rf-ui-error" role="alert">${store.fault.value}</p>`
+        }
+        <div class="rf-ui-actions">
+          <button type="button" class="rf-ui-button" onClick=${() => window.location.reload()}>${t('common.try_again')}</button>
+        </div>
+      </section>
     </main>`;
 }
 
@@ -37,7 +55,7 @@ function Root() {
   if (store.launch.value && Launch)
     return html`<main id="main" class="ag-alone" tabindex="-1" data-screen="launch" data-state="ready"><${Launch} /></main>`;
   if (store.fault.value) return html`<${Fault} />`;
-  if (!store.overview.value) return null;
+  if (!store.overview.value) return html`<${BootStage} />`;
   return html`<${Shell} />`;
 }
 

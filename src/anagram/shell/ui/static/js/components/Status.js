@@ -13,13 +13,13 @@ export function ErrorLine({ text }) {
  * 'outdated', or a state of the screen. A new text replaces the old text
  * with an opacity change (motion recipe S1); the first text has no motion.
  */
-export function StatusLine({ state = 'saved', text, id }) {
+export function StatusLine({ state = 'saved', text, id, appear = false }) {
   const before = useRef(null);
   if (!text) {
     before.current = null;
     return null;
   }
-  const swap = before.current !== null && before.current !== text;
+  const swap = appear || (before.current !== null && before.current !== text);
   before.current = text;
   return html`
     <p class="rf-ui-status ag-status" role="status" id=${id} data-state=${state}>

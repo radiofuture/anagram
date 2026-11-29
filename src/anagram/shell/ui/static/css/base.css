@@ -108,7 +108,7 @@ body.rf-ui {
   text-decoration: none;
 }
 .ag-mark {
-  width: 88px;
+  width: 152px;
   height: auto;
   display: block;
 }
@@ -116,6 +116,54 @@ body.rf-ui {
   font-size: 1.75rem;
   line-height: 1;
   letter-spacing: -0.04em;
+}
+
+/* Cold-boot stage (index.html and main.js before overview arrives). */
+.ag-boot {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 20px;
+  padding: 24px;
+  box-sizing: border-box;
+  color: var(--ag-text);
+}
+.ag-boot-mark {
+  width: min(340px, 74vw);
+  height: auto;
+  display: block;
+}
+.ag-boot-frame {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.ag-boot-wordmark {
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+.ag-alone-brand {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-bottom: 24px;
+  color: var(--ag-text);
+}
+.ag-loading {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  margin: 16px 0;
+}
+.ag-loading-mark {
+  width: 96px;
+  height: auto;
+  display: block;
+  color: var(--ag-muted);
+}
+.ag-loading .ag-empty {
+  margin: 0;
 }
 .rf-ui .ag-community {
   margin: -14px 24px 0;
@@ -154,6 +202,11 @@ body.rf-ui {
   padding: 0;
   display: grid;
   gap: 2px;
+}
+.ag-nav-list--divided {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ag-rule);
 }
 .ag-nav-list--foot {
   margin-top: auto;
@@ -272,7 +325,7 @@ main {
     font-size: 1.25rem;
   }
   .ag-mark {
-    width: 48px;
+    width: 72px;
   }
   .ag-phonebar {
     display: flex;
@@ -301,6 +354,10 @@ main {
 .ag-menu .ag-nav-list {
   gap: 0;
   border-top: 1px solid var(--ag-rule);
+}
+.ag-menu .ag-nav-list--divided {
+  margin-top: 16px;
+  padding-top: 0;
 }
 .ag-menu .ag-nav-list--foot {
   margin-top: 24px;

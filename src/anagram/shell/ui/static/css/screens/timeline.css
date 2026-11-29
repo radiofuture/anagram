@@ -61,7 +61,9 @@
   padding-left: 1.2em;
 }
 .rf-ui .ag-assistant-flag {
-  font-weight: 600;
+  color: var(--ag-text);
+  border-left: 4px solid var(--ag-mark);
+  padding-left: 10px;
 }
 @media (max-width: 560px) {
   .rf-ui .ag-assistant-proposal {

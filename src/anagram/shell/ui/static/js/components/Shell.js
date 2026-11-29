@@ -1,29 +1,27 @@
 // The frame of the product: the rail with the stable destinations, the work
 // area, and the one sheet. Rail items never move. The lime edge moves from
 // the old item to the new item (motion recipe T2).
-import { html, useLayoutEffect, useRef } from '../core/html.js';
+import { html, useRef } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { store } from '../core/store.js';
 import { href, isCurrent, navItems, route, screenOf } from '../core/router.js';
 import { retryNow } from '../core/events.js';
+import { useSlideMark } from '../core/motion.js';
+import { FourFrames } from './Brand.js';
 import { SheetHost, Sheet, openSheet } from './Sheet.js';
 
 function Brand() {
   return html`
     <a class="ag-brand" href="#/" aria-label=${t('common.brand_home')}>
-      <svg class="ag-mark" viewBox="0 0 1232 90" aria-hidden="true" focusable="false">
-        <path d="M7 90V7H225V90 M263 0V83H481V0 M519 90V7H969V90 M1007 90V7H1225V90"
-          fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="miter" />
-      </svg>
+      <${FourFrames} class="ag-mark" />
       <span class="ag-brand-name">${t('common.product')}</span>
     </a>`;
 }
 
-function NavList({ group, onGo }) {
-  const items = navItems(group);
+function NavItems({ items, className, onGo }) {
   if (!items.length) return null;
   return html`
-    <ul class=${`ag-nav-list ag-nav-list--${group}`}>
+    <ul class=${className}>
       ${items.map(
         (s) => html`
         <li key=${s.id}>
@@ -31,6 +29,19 @@ function NavList({ group, onGo }) {
         </li>`,
       )}
     </ul>`;
+}
+
+function NavList({ group, onGo }) {
+  const items = navItems(group);
+  if (!items.length) return null;
+  if (group === 'main') {
+    const personal = items.filter((s) => s.nav.order < 30);
+    const network = items.filter((s) => s.nav.order >= 30);
+    return html`
+      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" onGo=${onGo} />
+      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" onGo=${onGo} />`;
+  }
+  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} onGo=${onGo} />`;
 }
 
 // Below 760 px the rail is one row: the mark, the product name, and "Menu".
@@ -65,49 +76,6 @@ function PhoneBar({ open }) {
     </div>`;
 }
 
-// The lime edge: one element that moves to the current item. The mark moves
-// only between two places of the same layout. After a change of the layout
-// (a resize, or the narrow layout), the old place has no meaning, so the
-// mark goes to the new place with no motion.
-function useNavMark(navRef, markRef) {
-  const placed = useRef(null); // the nav size of the last place: 'width x height'
-  const current = route.value ? route.value.id : null;
-  const place = (motion) => {
-    const nav = navRef.current;
-    const mark = markRef.current;
-    if (!nav || !mark) return;
-    const link = nav.querySelector('a[aria-current="page"]');
-    if (!link) {
-      mark.dataset.on = 'false';
-      placed.current = null;
-      return;
-    }
-    const box = nav.getBoundingClientRect();
-    const at = link.getBoundingClientRect();
-    const size = `${box.width}x${box.height}`;
-    // The first place has no motion: the mark does not fly in.
-    mark.dataset.move = motion && placed.current === size ? 'true' : 'false';
-    mark.style.setProperty('--ag-mark-x', `${at.left - box.left}px`);
-    mark.style.setProperty('--ag-mark-y', `${at.top - box.top}px`);
-    mark.style.setProperty('--ag-mark-w', `${at.width}px`);
-    mark.style.setProperty('--ag-mark-h', `${at.height}px`);
-    mark.dataset.on = 'true';
-    placed.current = size;
-  };
-  useLayoutEffect(() => {
-    place(true);
-  }, [current, store.overview.value]);
-  // One observer for the life of the shell: a new observer on each route
-  // change gives a first callback that stops the motion of the route change.
-  useLayoutEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver !== 'function') return undefined;
-    const watch = new ResizeObserver(() => place(false));
-    watch.observe(nav);
-    return () => watch.disconnect();
-  }, []);
-}
-
 function Connection() {
   const notice = store.notice.value;
   if (!notice) return null;
@@ -128,13 +96,13 @@ export function Shell() {
   const screen = at ? screenOf(at.id) : null;
   const navRef = useRef(null);
   const markRef = useRef(null);
-  useNavMark(navRef, markRef);
+  useSlideMark(navRef, markRef, [at ? at.id : null, ov], { axis: 'rail' });
   const open = Boolean(ov?.joined && ov.setup_done);
   const View = screen ? screen.View : null;
-  // The work area enters after a screen change (recipe T1), not at the first
-  // paint. With a title that moves from its row (T3, 'in'), the title is not
-  // part of the entrance. Back into a list (T3, 'back') has only the title move.
-  const enter = at?.from && at.flight !== 'back' ? ' ag-m-enter' : '';
+  // The work area enters after boot and on screen changes (recipe T1).
+  // With a title that moves from its row (T3, 'in'), the title stays out of
+  // the entrance. Back into a list (T3, 'back') runs only the title move.
+  const enter = at?.flight !== 'back' ? ' ag-m-enter' : '';
   const skip = (e) => {
     e.preventDefault();
     document.getElementById('main').focus();

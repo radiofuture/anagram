@@ -9,13 +9,24 @@ import { baseName, cleanText, fmtDate } from '../core/format.js';
 import { absent, mutate, optional, useResource } from '../core/resource.js';
 import { href } from '../core/router.js';
 import { extraText, polarityWord } from './library.js';
-import { Empty, ErrorLine, Facts, Field, Row, RowList, Screen, Section, Slot } from '../components/index.js';
+import {
+  Empty,
+  ErrorLine,
+  Facts,
+  Field,
+  Row,
+  RowList,
+  Screen,
+  Section,
+  Slot,
+  StatusLine,
+} from '../components/index.js';
 
 const SLOT = ['item', 'actions'].join('.');
 const BUCKETS = ['own_work', 'reading', 'confidential', 'clutter'];
 
 /** The kind of the item, and the correction: one choice in a native select. */
-function Kind({ item, kinds }) {
+function Kind({ item, kinds, onSaved }) {
   const [shown, setShown] = useState(null); // the new kind while the save runs
   const [error, setError] = useState('');
   if (!kinds.length) return null;
@@ -26,7 +37,9 @@ function Kind({ item, kinds }) {
     try {
       const path = `/api/items/${encodeURIComponent(item.ref)}`;
       await mutate('PUT', `${path}/kind`, { kind }, { invalidate: [path, '/api/kinds'] });
-      announce(t('item.kind_saved', { kind: kinds.find((k) => k.id === kind)?.label }));
+      const msg = t('item.kind_saved', { kind: kinds.find((k) => k.id === kind)?.label });
+      onSaved(msg);
+      announce(msg);
     } catch (err) {
       setError(err.message);
     }
@@ -44,7 +57,7 @@ function Kind({ item, kinds }) {
 }
 
 /** The bucket of the item, and the user override: one choice in a native select. */
-function Bucket({ item }) {
+function Bucket({ item, reason, onSaved }) {
   const [shown, setShown] = useState(null);
   const [error, setError] = useState('');
   if (!item.bucket) return null;
@@ -55,7 +68,9 @@ function Bucket({ item }) {
     try {
       const path = `/api/items/${encodeURIComponent(item.ref)}`;
       await mutate('PUT', `${path}/bucket`, { bucket }, { invalidate: [path, '/api/buckets'] });
-      announce(t('item.bucket_saved', { bucket: t(`library.bucket_${bucket}`) }));
+      const msg = t('item.bucket_saved', { bucket: t(`library.bucket_${bucket}`) });
+      onSaved(msg);
+      announce(msg);
     } catch (err) {
       setError(err.message);
     }
@@ -63,7 +78,7 @@ function Bucket({ item }) {
   };
   return html`
     <div class="ag-item-kind">
-      <${Field} id="item-bucket" label=${t('item.bucket')}>
+      <${Field} id="item-bucket" label=${t('item.bucket')} help=${reason}>
         <select class="rf-ui-input" id="item-bucket" value=${value} onChange=${(e) => change(e.currentTarget.value)}>
           ${BUCKETS.map((id) => html`<option key=${id} value=${id}>${t(`library.bucket_${id}`)}</option>`)}
         </select>
@@ -73,6 +88,7 @@ function Bucket({ item }) {
 }
 
 function Body({ item, kinds }) {
+  const [saved, setSaved] = useState('');
   const claims = (item.claims || []).filter((c) => cleanText(c.text));
   const people = (item.people || []).map((p) => p.name).filter(Boolean);
   const names = (item.entities || []).map((e) => e.text).filter(Boolean);
@@ -80,12 +96,12 @@ function Body({ item, kinds }) {
   return html`
     ${extraText(item.title, item.summary) && html`<p class="ag-lead">${extraText(item.title, item.summary)}</p>`}
     <div class="ag-item-controls">
-      <${Kind} item=${item} kinds=${kinds} />
-      <${Bucket} item=${item} />
+      <${Kind} item=${item} kinds=${kinds} onSaved=${setSaved} />
+      <${Bucket} item=${item} reason=${reason} onSaved=${setSaved} />
     </div>
+    <${StatusLine} state="saved" text=${saved} appear=${true} />
     ${polarityWord(item) && html`<p class="rf-ui-help" data-testid="polarity">${polarityWord(item)}</p>`}
     <${Facts} rows=${[
-      [t('item.bucket_reason'), reason],
       [
         t('item.date_proof'),
         item.checkpointed_at ? t('item.date_proof_at', { date: fmtDate(item.checkpointed_at) }) : null,

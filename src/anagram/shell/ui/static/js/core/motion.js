@@ -2,7 +2,7 @@
 // --rf-ui-number-time, --rf-ui-ease). Each motion has a cause: an input of
 // the person or one real event. Nothing loops. With reduced motion, each
 // change is immediate.
-import { signal } from './html.js';
+import { signal, useLayoutEffect, useRef } from './html.js';
 
 const running = new WeakMap(); // element -> the height or fade motion that runs now
 
@@ -266,4 +266,47 @@ export function closeHeight(el) {
     ],
     timing('change'),
   );
+}
+
+/**
+ * T2 gliding selection indicator for both the vertical rail (`.ag-nav-mark`)
+ * and horizontal tab bars (`.ag-tabs-mark`). Moves only between two targets
+ * within the same layout size; snaps without motion on first paint or resize.
+ */
+export function useSlideMark(boxRef, markRef, deps, { selector = 'a[aria-current="page"]', axis = 'rail' } = {}) {
+  const placed = useRef(null);
+  const place = (move) => {
+    const boxEl = boxRef.current;
+    const mark = markRef.current;
+    if (!boxEl || !mark) return;
+    const target = boxEl.querySelector(selector);
+    if (!target) {
+      mark.dataset.on = 'false';
+      placed.current = null;
+      return;
+    }
+    const box = boxEl.getBoundingClientRect();
+    const at = target.getBoundingClientRect();
+    const size = `${box.width}x${box.height}`;
+    const x = at.left - box.left + boxEl.scrollLeft;
+    const y = at.top - box.top + boxEl.scrollTop;
+    mark.dataset.move = move && !reduced.value && placed.current === size ? 'true' : 'false';
+    mark.style.setProperty('--ag-mark-x', `${x}px`);
+    mark.style.setProperty('--ag-mark-y', axis === 'tabs' ? `${y + at.height - 4}px` : `${y}px`);
+    mark.style.setProperty('--ag-mark-w', `${at.width}px`);
+    mark.style.setProperty('--ag-mark-h', `${at.height}px`);
+    mark.style.setProperty('--ag-mark-sx', String(at.width));
+    mark.dataset.on = 'true';
+    placed.current = size;
+  };
+  useLayoutEffect(() => {
+    place(true);
+  }, deps);
+  useLayoutEffect(() => {
+    const boxEl = boxRef.current;
+    if (!boxEl || typeof ResizeObserver !== 'function') return undefined;
+    const watch = new ResizeObserver(() => place(false));
+    watch.observe(boxEl);
+    return () => watch.disconnect();
+  }, []);
 }

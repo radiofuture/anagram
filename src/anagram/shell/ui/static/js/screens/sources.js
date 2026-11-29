@@ -423,11 +423,11 @@ function BucketPreset({ source }) {
     setShown(null);
   };
   return html`
-    <div class="ag-source-preset-block">
-      <${BucketPresetChoice} id="detail-preset" value=${value} onChange=${change} />
+    <${Section} id="preset-title" title=${t('sources.preset_title')}>
+      <${BucketPresetChoice} id="detail-preset" value=${value} onChange=${change} hideLabel=${true} />
       <${ErrorLine} text=${error} />
-      <${StatusLine} state="saved" text=${saved} />
-    </div>`;
+      <${StatusLine} state="saved" text=${saved} appear=${true} />
+    <//>`;
 }
 
 /** Who can read a source: only you, or a lab. */
@@ -521,4 +521,4 @@ function View({ params }) {
   return params?.id ? html`<${Detail} key=${params.id} id=${params.id} />` : html`<${List} />`;
 }
 
-export const screen = { id: 'sources', path: '/sources/:id?', nav: { group: 'main', order: 60 }, View };
+export const screen = { id: 'sources', path: '/sources/:id?', nav: { group: 'main', order: 28 }, View };

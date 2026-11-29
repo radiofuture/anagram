@@ -8,10 +8,6 @@
 .ag-lead-finding + .ag-rows {
   margin-top: 8px;
 }
-.ag-lead-finding .ag-match-actions {
-  flex-wrap: wrap;
-  row-gap: 12px;
-}
 
 /* The first Home (no source yet): three lines of what Anagram does from
    now on, as numbered rows on a rule, and one action. */
@@ -88,14 +84,18 @@
   margin-top: 20px;
   align-items: center;
 }
+.ag-lead-finding .ag-match-actions {
+  flex-wrap: wrap;
+  row-gap: 12px;
+}
 .ag-proof .ag-match-actions {
   margin-top: 28px;
 }
 
-/* M1, set-down of a card that arrives while the screen is open (the
-   proposed extension of MOTION.md, after T4): the card rises 8 px and
-   shows, then its blue offset grows from 0. Two brand steps, one time, on
-   the real event. Nothing loops. */
+/* M1, set-down of a card that arrives while the screen is open (after T4):
+   reuses motion.css's compositor-only clip-path keyframes (ag-m-setdown-panel,
+   ag-m-setdown-edge) so no box-shadow repaint occurs. Two brand steps, one
+   time, on the real event. Nothing loops. */
 @keyframes ag-m-setdown-card {
   from {
     opacity: 0;
@@ -106,21 +106,13 @@
     transform: none;
   }
 }
-@keyframes ag-m-setdown-offset {
-  from {
-    box-shadow: 0 0 0 var(--ag-offset);
-  }
-  to {
-    box-shadow: var(--rf-layer-offset) var(--rf-layer-offset) 0 var(--ag-offset);
-  }
-}
 .ag-match.ag-m-setdown {
   animation: ag-m-setdown-card var(--rf-ui-change-time) var(--rf-ui-ease) 1 both;
 }
 .ag-match.ag-proof.ag-m-setdown {
   animation:
-    ag-m-setdown-card var(--rf-ui-change-time) var(--rf-ui-ease) 1 both,
-    ag-m-setdown-offset var(--rf-ui-change-time) var(--rf-ui-ease) var(--rf-ui-change-time) 1 both;
+    ag-m-setdown-panel var(--rf-ui-change-time) var(--rf-ui-ease) 1 backwards,
+    ag-m-setdown-edge var(--rf-ui-change-time) var(--rf-ui-ease) var(--rf-ui-change-time) 1 backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

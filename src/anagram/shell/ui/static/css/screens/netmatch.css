@@ -1,5 +1,6 @@
-/* Network matching: compact offer/need table, inline composer, tagged proposal
-   matches, properly aligned answer actions, and the reveal panel. */
+/* Network matching: unified "What Anagram matches on" panel, scope strip,
+   Offer/Need table + inline composer, searchable background memory, proposal
+   cards with local provenance chips and inline Forget pruning, and reveal panel. */
 
 .ag-nm-mode-badge {
   display: inline-flex;
@@ -15,7 +16,54 @@
   border: 1px solid var(--ag-rule);
 }
 
-/* Compact table for offers, needs, and matched reasons. */
+/* Scope strip: indexed-work summary + single ambient toggle. */
+.ag-nm-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 12px 0 16px;
+  padding: 10px 14px;
+  background: var(--ag-stock);
+  border: 1px solid var(--ag-rule);
+}
+.ag-nm-scope-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--ag-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ag-nm-scope-link {
+  color: var(--ag-action);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ag-nm-scope-toggle {
+  flex: 0 0 auto;
+}
+.ag-nm-scope-toggle .rf-ui-toggle {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+/* Inline consent / approval bar for draft edits and ambient opt-in. */
+.ag-nm-approve-bar {
+  margin: 12px 0 16px;
+  padding: 12px 14px;
+  background: var(--ag-stock);
+  border-left: 3px solid var(--ag-action);
+}
+.ag-nm-approve-bar > :first-child {
+  margin-top: 0;
+}
+.ag-nm-approve-bar > :last-child {
+  margin-bottom: 0;
+}
+
+/* Compact table for active offers and needs. */
 .ag-nm-table {
   list-style: none;
   margin: 12px 0 16px;
@@ -30,15 +78,6 @@
   min-height: 44px;
   padding: 6px 0;
   border-bottom: 1px solid var(--ag-rule);
-}
-.ag-nm-row--readonly {
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-}
-.ag-nm-row-text {
-  min-width: 0;
-  font-size: 0.9375rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
 }
 .ag-nm-inline-input {
   width: 100%;
@@ -162,26 +201,76 @@
   padding: 0 16px;
 }
 
-/* Proposal matched reasons and answer controls. */
+/* Proposal matched reasons with local provenance chips and inline Forget pruning. */
 .ag-nm-reasons {
   list-style: none;
   margin: 8px 0 16px;
   padding: 0;
   border-top: 1px solid var(--ag-rule);
 }
-.ag-nm-reasons li {
+.ag-nm-reason-row {
   display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-  align-items: baseline;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: start;
   gap: 10px;
   padding: 8px 0;
   border-bottom: 1px solid var(--ag-rule);
   font-size: 0.9375rem;
   line-height: 1.4;
 }
-.ag-nm-reasons--removable li {
-  grid-template-columns: minmax(0, 1fr) auto;
+.ag-nm-reason-row > .ag-nm-tag {
+  margin-top: 2px;
+}
+.ag-nm-reason-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ag-nm-reason-text {
+  overflow-wrap: anywhere;
+}
+.ag-nm-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rf-ui .ag-nm-source-chip {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ag-text);
+  background: var(--ag-stock);
+  border: 1px solid var(--ag-rule);
+  text-decoration: none;
+}
+.rf-ui .ag-nm-source-chip:hover {
+  border-color: var(--ag-action);
+  color: var(--ag-action);
+}
+.rf-ui .ag-nm-source-chip:focus-visible {
+  outline: 3px solid var(--ag-action);
+  outline-offset: 0;
+}
+.ag-nm-source-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16rem;
+}
+.ag-nm-source-origin {
+  color: var(--ag-muted);
+  white-space: nowrap;
+}
+.ag-nm-forgotten {
+  align-self: center;
+  font-size: 0.75rem;
+  color: var(--ag-muted);
+  white-space: nowrap;
 }
 
 .ag-nm-answer-bar {
@@ -195,7 +284,45 @@
   box-shadow: inset 0 -4px 0 var(--ag-selected);
 }
 
-/* Readings list (inferred signals from indexed work). */
+/* Searchable background memory (inferred pack.v1 readings). */
+.ag-nm-memory-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+.ag-nm-memory-filter {
+  width: 100%;
+  max-width: 24rem;
+  min-height: 36px;
+  margin: 0;
+  box-sizing: border-box;
+}
+.ag-nm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ag-nm-chip {
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ag-muted);
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-rule);
+  cursor: pointer;
+}
+.ag-nm-chip[aria-pressed="true"] {
+  background: var(--ag-selected);
+  color: var(--ag-on-selected);
+  border-color: var(--ag-selected);
+  font-weight: 500;
+}
+.ag-nm-chip:focus-visible {
+  outline: 3px solid var(--ag-action);
+  outline-offset: 0;
+}
 .ag-nm-readings {
   list-style: none;
   margin: 8px 0 0;
@@ -204,13 +331,17 @@
 }
 .ag-nm-readings li {
   display: grid;
-  grid-template-columns: 6.75rem minmax(0, 1fr);
+  grid-template-columns: 7.5rem minmax(0, 1fr);
   align-items: baseline;
   gap: 10px;
   padding: 6px 0;
   border-bottom: 1px solid var(--ag-rule);
   font-size: 0.875rem;
   line-height: 1.4;
+}
+.ag-nm-reading-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ag-nm-pledge > :first-child {
@@ -293,8 +424,12 @@
     grid-template-columns: 4rem minmax(0, 1fr) auto;
     gap: 8px;
   }
-  .ag-nm-reasons li {
-    grid-template-columns: 4rem minmax(0, 1fr);
+  .ag-nm-reason-row {
+    grid-template-columns: 4rem minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .ag-nm-source-title {
+    max-width: 10rem;
   }
   .ag-nm-readings li {
     grid-template-columns: minmax(0, 1fr);

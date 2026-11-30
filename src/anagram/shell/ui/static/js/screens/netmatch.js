@@ -28,6 +28,7 @@ import {
 } from '../components/index.js';
 
 const STATE = '/api/enclave';
+const SUMMARY = '/api/enclave/summary';
 const DISCOVER = '/api/enclave/discover';
 const CONSENT = '/api/enclave/consent';
 const PROFILE_KEYS = {
@@ -47,7 +48,7 @@ const TYPES = [
 const READING_KINDS = ['stuck_on', 'tacit_skill', 'negative_result', 'trajectory', 'asks', 'offers', 'stage'];
 
 function call(method, path, body) {
-  return mutate(method, path, body, { invalidate: [STATE] });
+  return mutate(method, path, body, { invalidate: [STATE, SUMMARY] });
 }
 
 const typeName = (type) => (TYPES.includes(type) ? t(`netmatch.type_${type}`) : type);
@@ -545,6 +546,7 @@ function MatchingPanel({ s }) {
 
   return html`
     <${Section} title=${t('netmatch.panel_title')}>
+      ${s.reapproval_needed && html`<${StatusLine} state="pending" text=${t('netmatch.reapproval_needed')} />`}
       ${s.on && html`<${StatusLine} state="active" text=${t(statusKey)} />`}
       <${ScopeStrip}
         scope=${s.scope_summary}

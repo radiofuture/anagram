@@ -14,12 +14,17 @@ person types the lines.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
+import re
+import threading
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from anagram.core.errors import ClientError, FormatError, LogMisbehaved
+from anagram.core.nodeapi import NodeHTTPError
 from anagram.local.api import (
     TRUST_DISCOVERABLE,
     LocalIndex,
@@ -32,6 +37,13 @@ from anagram.local.api import (
     lens_items,
     tier_at_least,
 )
+from anagram.network.api import (
+    LabError,
+    email_id,
+    known_tag,
+    materialize_archive_cards,
+    person_id,
+)
 from anagram.shell.ui.errors import UIError
 
 if TYPE_CHECKING:
@@ -40,10 +52,61 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_REASON_SOURCES = 2
+_PID_RE = re.compile(r"^pid:[0-9a-f]{32}$")
 NO_LENS = (
     "Anagram can draft your lines only with a local model and the search index."
     " Set a local model in Account under Model, or type your lines."
 )
+
+
+@contextlib.contextmanager
+def _map_ui_errors():
+    """Map client/node errors from off-lock `open_client()` calls to `UIError`,
+    matching `UIService.session()` without holding `UIService.lock`."""
+    try:
+        yield
+    except UIError:
+        raise
+    except LogMisbehaved as exc:
+        raise UIError(
+            409,
+            "The community server gave an answer that does not match its public log."
+            " Anagram stopped to keep your data safe. Tell your community organizer.",
+            {"details": str(exc)},
+        ) from exc
+    except NodeHTTPError as exc:
+        raise UIError(502, f"The community server said: {exc.detail}") from exc
+    except (ClientError, FormatError, KeyError, ValueError) as exc:
+        raise UIError(400, str(exc).strip("'\"")) from exc
+
+
+def _collect_known_tags(c, idx: LocalIndex | None) -> list[bytes]:
+    """Build known-contact tags (spec/pack.md 9.2) strictly from local state:
+    (a) revealed peers, (b) cached lab & sharing-ring peers, and (c) known
+    collaborator emails from `LocalIndex`. Performs zero outbound network I/O."""
+    tags: set[bytes] = set()
+    for peer in c.enclave.revealed_peers():
+        tags.add(known_tag(person_id(peer)))
+    own_subject = c.device.subject
+    with contextlib.suppress(ClientError, KeyError, ValueError):
+        for ring in c.grants.ring_list():
+            for member in ring.get("members") or ():
+                if isinstance(member, str) and member != own_subject and _PID_RE.match(member):
+                    tags.add(known_tag(member))
+    with contextlib.suppress(ClientError, KeyError, ValueError):
+        for lab_id in c.lab_roster.labcache.labs():
+            try:
+                state = c.lab_roster.member_cache(lab_id)
+            except LabError:
+                continue
+            for member in state.members:
+                if isinstance(member, str) and member != own_subject and _PID_RE.match(member):
+                    tags.add(known_tag(member))
+    if idx is not None:
+        with contextlib.suppress(Exception):
+            for addr in idx.collaborator_emails():
+                tags.add(known_tag(email_id(addr)))
+    return sorted(tags)
 
 
 def _is_simulated(enclave) -> bool:
@@ -269,6 +332,11 @@ def _enrich_cards(
 class EnclaveUI:
     def __init__(self, ui: UIService) -> None:
         self.ui = ui
+        # Dedicated lock serializing all `enclave/state` mutations so off-lock
+        # HTTP ticks and local LLM drafting never race with UI actions and never
+        # stall `/api/ask`, `/api/sources`, or `/api/library`.
+        # Lock order invariant: always acquire `_enclave_op_lock` BEFORE `ui.session()`.
+        self._enclave_op_lock = threading.Lock()
 
     def _view(self, c, *, idx: LocalIndex | None, can_ambient: bool) -> dict:
         status = c.enclave.status()
@@ -307,6 +375,11 @@ class EnclaveUI:
             )
             return self._view(c, idx=idx, can_ambient=can_ambient)
 
+    def summary(self) -> dict:
+        """Lightweight vault-only summary for Home and nav alerts (zero index scans)."""
+        with self.ui.session() as c:
+            return c.enclave.summary()
+
     def discover(self) -> dict:
         with self.ui.session() as c:
             if c.enclave.settings() is not None:
@@ -317,7 +390,7 @@ class EnclaveUI:
             return {"available": True, **found}
 
     def setup(self, log_url: str, pins: dict) -> dict:
-        with self.ui.session() as c:
+        with self._enclave_op_lock, self.ui.session() as c:
             c.enclave.set_settings(
                 log_url,
                 pins,
@@ -326,16 +399,19 @@ class EnclaveUI:
             return {**c.enclave.status(), "simulated": _is_simulated(c.enclave)}
 
     def draft(self) -> dict:
-        """A new beacon draft from the `profile` lens. Nothing leaves."""
+        """A new beacon draft and evergreen Tier-2 archive candidates from the
+        `profile` lens. Runs `ProfileLens.view()` completely off `ui.lock`,
+        then briefly acquires `_enclave_op_lock` + `ui.session()` to persist.
+        Nothing leaves the device."""
         ui = self.ui
         if ui.embedder is None:
             raise UIError(409, NO_LENS)
-        with ui.session(index=True) as (c, idx):
+        with _map_ui_errors(), ui.open_client(index=True) as (c, idx):
             model = _local_draft_model(ui, c, idx)
             if model is None:
                 raise UIError(409, NO_LENS)
             policy = _trust_policy(c, idx)
-            c.enclave.sync_trust_policy(policy.subjects("deny"))
+            deny_subjects = policy.subjects("deny")
             items = lens_items(idx, policy=policy)
             default_scope = c.enclave.default_scope()
             published = {i.id for i in items if i.published} if default_scope == "both" else set()
@@ -346,17 +422,30 @@ class EnclaveUI:
                 published=published,
                 default_scope=default_scope,
             )
-            c.enclave.set_draft(
-                view.pack_payload(),
-                line_basis=view.line_basis(),
-                reading_basis=view.reading_basis(),
+            payload = view.pack_payload()
+            line_basis = view.line_basis()
+            reading_basis = view.reading_basis()
+            archive_candidates = view.archive_candidates()
+        with self._enclave_op_lock, ui.session() as c:
+            c.enclave.sync_trust_policy(deny_subjects)
+            excluded = c.enclave.status().get("excluded_lines") or ()
+            cards, card_basis = materialize_archive_cards(
+                archive_candidates,
+                excluded_lines=excluded,
             )
+            c.enclave.set_draft(
+                payload,
+                line_basis=line_basis,
+                reading_basis=reading_basis,
+            )
+            c.enclave.set_archive_cards(cards, card_basis=card_basis)
             return c.enclave.status()
 
     def refresh_ambient(self) -> dict | None:
         """Ambient background refresh: once the person has consented to ambient
-        mode and matching is on, keep the active matching lines updated from
-        indexed work (respecting `TrustPolicy` and user-removed lines)."""
+        mode and matching is on, keep the active matching lines and Tier-2
+        archive cards updated from indexed work (respecting `TrustPolicy`,
+        `default_scope`, and user-removed lines)."""
         ui = self.ui
         if ui.embedder is None or not ui.joined():
             return None
@@ -385,33 +474,41 @@ class EnclaveUI:
             candidate = view.pack_payload()
             line_basis = view.line_basis()
             reading_basis = view.reading_basis()
-        with ui.session() as c:
+            archive_candidates = view.archive_candidates()
+            known_tags = _collect_known_tags(c, idx)
+        with self._enclave_op_lock, ui.session() as c:
+            c.enclave.set_known_tags(known_tags)
             updated = c.enclave.update_ambient_lines(
                 candidate,
                 fingerprint=fp,
                 line_basis=line_basis,
                 reading_basis=reading_basis,
+                archive_candidates=archive_candidates,
             )
-            if updated is not None:
-                ui.publish("enclave.changed", {})
-            return updated
+        if updated is not None:
+            ui.publish("enclave.changed", {})
+        return updated
 
     def set_scope(self, scope: str) -> dict:
-        with self.ui.session() as c:
+        with self._enclave_op_lock, self.ui.session() as c:
             out = {**c.enclave.set_default_scope(scope), "simulated": _is_simulated(c.enclave)}
         self.ui.publish("enclave.changed", {})
         return out
 
     def switch_manual(self) -> dict:
-        with self.ui.session() as c:
-            return {**c.enclave.switch_to_manual(), "simulated": _is_simulated(c.enclave)}
+        with self._enclave_op_lock, self.ui.session() as c:
+            out = {**c.enclave.switch_to_manual(), "simulated": _is_simulated(c.enclave)}
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def archive_line(self, text: str) -> dict:
-        with self.ui.session() as c:
-            return {**c.enclave.remove_draft_line(text), "simulated": _is_simulated(c.enclave)}
+        with self._enclave_op_lock, self.ui.session() as c:
+            out = {**c.enclave.remove_draft_line(text), "simulated": _is_simulated(c.enclave)}
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def save_draft(self, body: dict) -> dict:
-        with self.ui.session() as c:
+        with self._enclave_op_lock, self.ui.session() as c:
             c.enclave.set_draft(body)
             return c.enclave.status()
 
@@ -423,62 +520,80 @@ class EnclaveUI:
         if ambient:
             if self.ui.embedder is None:
                 raise UIError(409, NO_LENS)
-            with self.ui.session(index=True) as (c, idx):
+            with self._enclave_op_lock, self.ui.session(index=True) as (c, idx):
                 if _local_draft_model(self.ui, c, idx) is None:
                     raise UIError(409, NO_LENS)
                 c.enclave.approve(statement_hash, ambient=True)
-                return c.enclave.status()
-        with self.ui.session() as c:
-            c.enclave.approve(statement_hash, ambient=False)
-            return c.enclave.status()
+                out = c.enclave.status()
+        else:
+            with self._enclave_op_lock, self.ui.session() as c:
+                c.enclave.approve(statement_hash, ambient=False)
+                out = c.enclave.status()
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def set_on(self, on: bool) -> dict:
-        with self.ui.session(index=True) as (c, idx):
+        with self._enclave_op_lock, _map_ui_errors(), self.ui.open_client(index=True) as (c, idx):
             if on:
                 policy = _trust_policy(c, idx)
                 c.enclave.sync_trust_policy(policy.subjects("deny"))
-                return c.enclave.turn_on(
+                c.enclave.set_known_tags(_collect_known_tags(c, idx))
+                out = c.enclave.turn_on(
                     private_items=lambda: _private_items(
                         idx, policy, candidate_ids=c.enclave.basis_item_ids()
                     )
                 )
-            return c.enclave.turn_off()
+            else:
+                out = c.enclave.turn_off()
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def set_weekly_cap(self, value: object) -> dict:
-        with self.ui.session() as c:
+        with self._enclave_op_lock, self.ui.session() as c:
             return c.enclave.set_weekly_cap(value)
 
     def run(self) -> dict:
-        with self.ui.session(index=True) as (c, idx):
+        with self._enclave_op_lock, _map_ui_errors(), self.ui.open_client(index=True) as (c, idx):
             policy = _trust_policy(c, idx)
             c.enclave.sync_trust_policy(policy.subjects("deny"))
-            return c.enclave.run(
+            c.enclave.set_known_tags(_collect_known_tags(c, idx))
+            out = c.enclave.run(
                 private_items=lambda: _private_items(
                     idx, policy, candidate_ids=c.enclave.basis_item_ids()
                 )
             )
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def answer(self, proposal: str, choice: str, card: dict | None) -> dict:
-        with self.ui.session() as c:
-            return c.enclave.answer(proposal, choice, card)
+        with self._enclave_op_lock, self.ui.session() as c:
+            out = c.enclave.answer(proposal, choice, card)
+        self.ui.publish("enclave.changed", {})
+        return out
 
     def tick(self) -> None:
-        """Run the day's enclave matching first so local indexing/LLM work
-        never delays or skips matching; then run ambient line refresh in
-        isolation."""
+        """Run the day's enclave matching off `ui.lock` (serialized by
+        `_enclave_op_lock`) so HTTP I/O never stalls `/api/ask`, `/api/sources`,
+        or `/api/library` and never races with concurrent UI actions; then run
+        ambient line refresh in isolation."""
+        changed = False
         try:
-            with self.ui.session(index=True) as (c, idx):
-                if c.enclave.settings() and c.enclave.status()["enrolled"]:
-                    policy = _trust_policy(c, idx)
-                    c.enclave.sync_trust_policy(policy.subjects("deny"))
-                    c.enclave.run(
-                        private_items=lambda: _private_items(
-                            idx, policy, candidate_ids=c.enclave.basis_item_ids()
+            if self.ui.joined():
+                with self._enclave_op_lock, self.ui.open_client(index=True) as (c, idx):
+                    if c.enclave.settings() and c.enclave.status()["enrolled"]:
+                        policy = _trust_policy(c, idx)
+                        c.enclave.sync_trust_policy(policy.subjects("deny"))
+                        c.enclave.set_known_tags(_collect_known_tags(c, idx))
+                        c.enclave.run(
+                            private_items=lambda: _private_items(
+                                idx, policy, candidate_ids=c.enclave.basis_item_ids()
+                            )
                         )
-                    )
-                    self.ui.publish("enclave.changed", {})
-        except UIError:
+                        changed = True
+        except (UIError, ClientError, FormatError, LogMisbehaved, NodeHTTPError):
             pass
+        if changed:
+            self.ui.publish("enclave.changed", {})
         try:
             self.refresh_ambient()
         except Exception as exc:

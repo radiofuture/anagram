@@ -338,12 +338,26 @@ class Operator:
     witnesses: list[httpx.Client]  # the two independent witnesses
     clock: Callable[[], int]
 
-    def release(self, answer_day: int, min_people: int, min_nodes: int) -> ReleaseFile:
+    def release(
+        self,
+        answer_day: int,
+        min_people: int,
+        min_nodes: int,
+        *,
+        statement: str = STATEMENT,
+        accepted_schemas: Sequence[str] | None = None,
+    ) -> ReleaseFile:
         """Log a release that apps accept after the notice period (2.5),
         and both rebuild records. The line ID is new."""
         pins = self.net.pins()
         descriptors = simulated_descriptors(
-            pins.network, pins.roster_key, answer_day, min_people, min_nodes
+            pins.network,
+            pins.roster_key,
+            answer_day,
+            min_people,
+            min_nodes,
+            statement=statement,
+            accepted_schemas=accepted_schemas,
         )
         hashes = sorted(dsc.descriptor_hash(d).hex() for d in descriptors)
         not_before = self.clock() + NOTICE + HOUR

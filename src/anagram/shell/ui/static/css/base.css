@@ -220,11 +220,35 @@ body.rf-ui {
 .rf-ui .ag-nav-list a {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-height: 44px;
   padding: 0 24px;
   color: var(--ag-text);
   text-decoration: none;
   outline-offset: -3px;
+}
+.ag-nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  background: var(--ag-selected);
+  color: var(--ag-on-selected);
+  font-size: 0.75rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.ag-nav-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--ag-mark);
+  flex-shrink: 0;
 }
 .rf-ui .ag-nav-list a:hover {
   text-decoration: underline;

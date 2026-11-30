@@ -136,5 +136,11 @@
   "peer_lab": "Lab",
   "peer_email": "Email",
   "peer_orcid": "ORCID iD",
-  "sent_count": "Answers sent ({n})"
+  "sent_count": "Answers sent ({n})",
+  "reapproval_needed": "Matching paused because the network enclave updated to a new release. Review and approve below to resume.",
+  "nav_badge_count": {
+    "one": "1 matching update",
+    "other": "{n} matching updates"
+  },
+  "nav_badge_action": "Action needed"
 }

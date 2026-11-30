@@ -79,6 +79,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     def weekly_cap(body: dict = Body(...)) -> dict:
         return part.set_weekly_cap(body_dict(body).get("weekly_cap"))
 
+    @app.put("/api/enclave/scope")
+    def set_scope(body: dict = Body(...)) -> dict:
+        return part.set_scope(body_text(body_dict(body), "scope") or "")
+
     @app.post("/api/enclave/run")
     def run() -> dict:
         return part.run()

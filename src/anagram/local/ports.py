@@ -83,3 +83,9 @@ class LocalClient(Committer, Protocol):
 
     @property
     def keystore(self) -> SecretKeys: ...
+
+    @property
+    def owner_emails(self) -> frozenset[str]: ...
+
+    @property
+    def owner_names(self) -> frozenset[str]: ...

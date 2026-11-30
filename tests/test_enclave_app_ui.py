@@ -763,3 +763,415 @@ def test_scope_summary_is_metadata_only_and_skips_missing_index(
 
     st1 = ui.json("GET", "/api/enclave")
     assert st1["scope_summary"] == {"own_work_count": 3, "source_count": 2}
+
+
+def test_cross_node_default_scope_toggle_and_live_private_items_scrubbing(world, tmp_path) -> None:
+    """E2E scope + institution toggle + live `private_items` scrubbing:
+    - `EnclaveUI.draft()` and `EnclaveUI.refresh_ambient()` default to `scope='both'`
+      so uploaded packs retain non-empty readings across the network;
+    - `PUT /api/enclave/scope` switches to `'inside'` (lines AND effective
+      `charter.rules` switch to `'inside'`, preserving same-institution readings);
+    - Marking an item `private` (in `TrustPolicy`) or `confidential` (in
+      `bucket_override`) AFTER drafting immediately scrubs its readings on upload.
+    """
+    from datetime import UTC, datetime
+
+    from anagram.local.api import FolderConnector, TrustStore, set_bucket_override
+    from anagram.local.trust.policy import PRIVATE, make_policy
+    from anagram.models.embed import FakeEmbedder
+    from anagram.models.providers.fake import FakeTextModel
+
+    ui = UI(world, "vera")
+    ui.svc.embedder = FakeEmbedder()
+
+    folder = tmp_path / "vera-lab"
+    folder.mkdir()
+    (folder / "public_pipeline.md").write_text(
+        "# Public Pipeline\n\n"
+        "We can offer cryo-EM single-particle tilt alignment pipelines.\n"
+        "We need help calibrating phase-plate defocus parameters.\n"
+    )
+    (folder / "later_private.md").write_text(
+        "# Proprietary Assay\n\nOur rare lanthanide chelation assay is still failing at low pH.\n"
+    )
+    (folder / "later_override.md").write_text(
+        "# Sensitive Pilot\n\nWe can offer unannounced palladium catalyst synthesis protocols.\n"
+    )
+
+    with ui.svc.session(index=True) as (_c, idx):
+        sid = idx.add_source(FolderConnector(folder))
+        idx.scan([sid], process=True)
+
+    def local_model(req):
+        if "research topics" in req.system:
+            return {"topics": []}
+        body = req.user.lower()
+        items = []
+        if "we can offer" in body:
+            items.append({"index": 1, "kind": "offer", "class": "method"})
+        if "need help" in body:
+            items.append(
+                {"index": 2 if "we can offer" in body else 1, "kind": "ask", "class": "method"}
+            )
+        if "still failing" in body:
+            items.append({"index": 1, "kind": "stuck", "class": "problem"})
+        return {"items": items}
+
+    ui.svc.settings.draft_model = lambda _c, _idx: (FakeTextModel(local_model), None)  # type: ignore[method-assign]
+
+    ui.json("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": world.pins.to_json()})
+    st_draft = ui.json("POST", "/api/enclave/draft")
+    assert st_draft["default_scope"] == "both"
+    draft_lines = [*st_draft["draft"]["offers"], *st_draft["draft"]["wants"]]
+    assert draft_lines
+    assert all(ln["scope"] == "both" for ln in draft_lines)
+    assert st_draft["readings"], "draft should include non-empty readings"
+
+    # Reject invalid scope values.
+    ui.json("PUT", "/api/enclave/scope", {"scope": "outside"}, status=400)
+
+    # Approve and turn on in default `both` reach -> uploaded pack keeps non-empty readings.
+    consent = ui.json("GET", "/api/enclave/consent")
+    ui.json(
+        "POST",
+        "/api/enclave/approve",
+        {"statement_hash": consent["statement_hash"], "ambient": True},
+    )
+    ui.json("POST", "/api/enclave/on", {"on": True})
+    with ui.svc.session() as c:
+        subject = c.enclave.person_key().public_bytes().hex()
+    world.at(world.now() + HOUR)
+    pack_both = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack_both is not None
+    assert all(
+        ln["scope"] == "both" for side in ("offers", "wants") for ln in pack_both["lines"][side]
+    )
+    assert pack_both["readings"], "cross-node pack must preserve non-empty readings"
+    assert any("lanthanide" in r["text"].lower() for r in pack_both["readings"])
+    assert any("palladium" in r["text"].lower() for r in pack_both["readings"])
+
+    # Toggle reach to `inside` (my institution only) -> lines AND effective charter.rules
+    # switch to `inside`, AND same-institution readings remain non-empty on upload!
+    st_inside = ui.json("PUT", "/api/enclave/scope", {"scope": "inside"})
+    assert st_inside["default_scope"] == "inside"
+    assert all(
+        ln["scope"] == "inside" for side in ("offers", "wants") for ln in st_inside["draft"][side]
+    )
+    assert all(rule == "inside" for rule in st_inside["effective_rules"].values())
+
+    # Ambient refresh in `inside` mode also produces `inside` lines!
+    (folder / "ambient_extra.md").write_text(
+        "# Extra\n\nWe can offer automated cryo-grid humidity monitoring.\n"
+    )
+    with ui.svc.session(index=True) as (_c, idx):
+        idx.scan([sid], process=True)
+    updated_inside = ui.svc.enclave.refresh_ambient()
+    assert updated_inside is not None
+    assert all(
+        ln["scope"] == "inside"
+        for side in ("offers", "wants")
+        for ln in [*updated_inside["offers"], *updated_inside["wants"]]
+    )
+
+    # Now mark `later_private.md` as PRIVATE in TrustPolicy and `later_confidential.md`
+    # as CONFIDENTIAL via bucket_override AFTER drafting (without re-drafting), then
+    # advance to next UTC day and upload -> live `private_items` immediately scrubs BOTH
+    # while preserving same-institution readings from `public_pipeline.md`!
+    with ui.svc.session(index=True) as (c, idx):
+        policy_doc = make_policy(
+            owner=c.device.subject,
+            rev=1,
+            key=c.device.device_key(),
+            updated_at=datetime.fromtimestamp(world.now(), UTC),
+            items={sid: {"later_private.md": PRIVATE}},
+        )
+        TrustStore(idx.store, c.device.subject, [c.device.device_key().public_bytes()]).save(
+            policy_doc
+        )
+        conf_id = int(idx.item_ref(sid, "later_override.md").split(":")[1])
+        set_bucket_override(idx, conf_id, "confidential")
+
+    next_day = world.now() // DAY + 1
+    world.at(next_day * DAY + HOUR)
+    ui.json("POST", "/api/enclave/run")
+    world.at(world.now() + HOUR)
+    pack_inside = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack_inside is not None
+    assert all(v == "inside" for v in pack_inside["charter"]["rules"].values())
+    assert pack_inside["readings"], "institution-only upload must keep same-institution readings"
+    assert all("lanthanide" not in r["text"].lower() for r in pack_inside["readings"])
+    assert all("palladium" not in r["text"].lower() for r in pack_inside["readings"])
+    assert any(
+        "tilt alignment" in r["text"].lower() or "phase-plate" in r["text"].lower()
+        for r in pack_inside["readings"]
+    )
+
+
+def test_remove_draft_line_scrubs_matching_archive_cards(world) -> None:
+    """Forgetting a line via `remove_draft_line()` also removes matching Tier-2
+    `archive_cards` and prevents re-adding excluded cards via `set_archive_cards()`."""
+    from anagram.network.formats.pack_v2 import make_card_id
+
+    ui = UI(world, "walt")
+    cid_forget = make_card_id("forget-flim")
+    cid_keep = make_card_id("keep-cryo")
+    card_forget = {
+        "class": "skill",
+        "concepts": [101],
+        "id": cid_forget,
+        "kind": "tacit_skill",
+        "scope": "both",
+        "text": "Fluorescence lifetime imaging calibration for fragile tissues",
+        "types": ["method_help"],
+        "year": 2025,
+    }
+    card_keep = {
+        "class": "skill",
+        "concepts": [202],
+        "id": cid_keep,
+        "kind": "tacit_skill",
+        "scope": "both",
+        "text": "Cryo-EM single-particle motion correction pipeline",
+        "types": ["method_help"],
+        "year": 2025,
+    }
+    with ui.svc.session() as c:
+        c.enclave.set_draft(
+            lines(
+                "Fluorescence lifetime imaging calibration for fragile tissues",
+                "Native mass spectrometry of membrane complexes",
+            )
+        )
+        c.enclave.set_archive_cards([card_forget, card_keep])
+        assert set(c.enclave.archive_cards()) == {cid_forget, cid_keep}
+
+    # Forget using different casing / extra whitespace -> removes both Tier-1 line and archive card.
+    st = ui.json(
+        "POST",
+        "/api/enclave/draft/archive-line",
+        {"text": "  fluorescence   lifetime imaging calibration for fragile tissues  "},
+    )
+    assert all("fluorescence" not in ln["text"].lower() for ln in st["draft"]["offers"])
+
+    with ui.svc.session() as c:
+        assert list(c.enclave.archive_cards()) == [cid_keep]
+        # Re-setting archive cards must not resurrect the forgotten card.
+        saved = c.enclave.set_archive_cards([card_forget, card_keep])
+        assert list(saved) == [cid_keep]
+        assert list(c.enclave.archive_cards()) == [cid_keep]
+
+        # Short archive card (<12 chars) is NOT wiped by a longer excluded line!
+        cid_short = make_card_id("short-card")
+        card_short = {
+            "class": "skill",
+            "concepts": [303],
+            "id": cid_short,
+            "kind": "tacit_skill",
+            "scope": "both",
+            "text": "Fluoresce",
+            "types": ["method_help"],
+            "year": 2025,
+        }
+        saved2 = c.enclave.set_archive_cards([card_short, card_keep])
+        assert set(saved2) == {cid_short, cid_keep}
+
+        # Re-adding a line via `set_draft()` with different casing clears it from `excluded_lines`.
+        c.enclave.set_draft(
+            lines(
+                "FLUORESCENCE LIFETIME IMAGING CALIBRATION FOR FRAGILE TISSUES",
+                "Native mass spectrometry of membrane complexes",
+            )
+        )
+        assert c.enclave.status()["excluded_lines"] == []
+
+
+def test_widening_scope_requires_reapproval_and_lazy_private_filters_archive_cards(
+    world, tmp_path, monkeypatch
+) -> None:
+    """Security regressions:
+    1. Widening reach from `inside` -> `both` NEVER silently mutates `approved`,
+       sets `draft_approved=False`, blocks ambient auto-widening, and keeps
+       uploads at the previously approved `inside` reach until re-approved.
+    2. Institution-only mode (`inside`) drafts `scope='inside'` even when an
+       ORCID work (`published=True`) is indexed.
+    3. Narrowing when an `outside` charter rule exists leaves `approved` untouched.
+    4. Same-day `run()` / `tick()` skips `_private_items()`, while upload-day
+       `live_private` also filters Tier-2 `archive_cards` by `basis_ids`.
+    """
+    from datetime import UTC, datetime
+
+    import anagram.shell.ui.enclave as enclave_ui_mod
+    from anagram.local.api import FolderConnector, TrustStore
+    from anagram.local.sources import FakeOrcid, OrcidWorksConnector
+    from anagram.local.trust.policy import PRIVATE, make_policy
+    from anagram.models.embed import FakeEmbedder
+    from anagram.models.providers.fake import FakeTextModel
+    from anagram.network.formats.pack_v2 import make_card_id
+    from anagram.network.matching.app.enclave_matching import typed_draft
+
+    assert (
+        typed_draft(["Offer"], ["Want"], default_scope="inside")["offers"][0]["scope"] == "inside"
+    )
+
+    ui = UI(world, "xena")
+    ui.svc.embedder = FakeEmbedder()
+    folder = tmp_path / "xena-lab"
+    folder.mkdir()
+    (folder / "notes.md").write_text(
+        "# Notes\n\nWe can offer single-particle electron tomography denoising pipelines.\n"
+    )
+    (folder / "secret_later.md").write_text(
+        "# Archive Source\n\nOur rare lanthanide chelation assay is still failing at low pH.\n"
+    )
+    fake_orcid = FakeOrcid()
+    fake_orcid.add_work(
+        "fake-0000-0001-0000-0009",
+        9,
+        "We can offer published cryo-EM alignment benchmarks.",
+        2025,
+        "10.5555/xena.9",
+        "Nature",
+    )
+
+    with ui.svc.session(index=True) as (_c, idx):
+        idx.transport = fake_orcid
+        sid = idx.add_source(FolderConnector(folder))
+        idx.add_source(OrcidWorksConnector("fake-0000-0001-0000-0009", transport=fake_orcid))
+        idx.scan(process=True)
+
+    def local_model(req):
+        if "research topics" in req.system:
+            return {"topics": []}
+        if "still failing" in req.user.lower():
+            return {"items": [{"index": 1, "kind": "stuck", "class": "problem"}]}
+        return {"items": [{"index": 1, "kind": "offer", "class": "method"}]}
+
+    ui.svc.settings.draft_model = lambda _c, _idx: (FakeTextModel(local_model), None)  # type: ignore[method-assign]
+
+    ui.json("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": world.pins.to_json()})
+    # Switch to `inside` BEFORE drafting -> even published ORCID work drafts `scope='inside'`.
+    ui.json("PUT", "/api/enclave/scope", {"scope": "inside"})
+    st_in = ui.json("POST", "/api/enclave/draft")
+    assert all(
+        ln["scope"] == "inside" for side in ("offers", "wants") for ln in st_in["draft"][side]
+    )
+
+    # Approve and turn on in `inside` mode with ambient consent.
+    consent = ui.json("GET", "/api/enclave/consent")
+    ui.json(
+        "POST",
+        "/api/enclave/approve",
+        {"statement_hash": consent["statement_hash"], "ambient": True},
+    )
+    cid_priv = make_card_id("xena-priv-card")
+    cid_pub = make_card_id("xena-pub-card")
+    card_priv = {
+        "class": "method",
+        "concepts": [101],
+        "id": cid_priv,
+        "kind": "tacit_skill",
+        "scope": "inside",
+        "text": "Experimental cryo-FIB lamella milling protocol",
+        "types": ["method_help"],
+        "year": 2025,
+    }
+    card_pub = {
+        "class": "method",
+        "concepts": [202],
+        "id": cid_pub,
+        "kind": "tacit_skill",
+        "scope": "inside",
+        "text": "Single-particle cryo-EM image denoising pipeline",
+        "types": ["method_help"],
+        "year": 2025,
+    }
+    with ui.svc.session() as c:
+        c.enclave.set_archive_cards(
+            [card_priv, card_pub],
+            card_basis={
+                cid_priv: [f"{sid}:secret_later.md"],
+                cid_pub: [f"{sid}:notes.md"],
+            },
+        )
+    ui.json("POST", "/api/enclave/on", {"on": True})
+    with ui.svc.session() as c:
+        subject = c.enclave.person_key().public_bytes().hex()
+    world.at(world.now() + HOUR)
+    pack0 = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack0 is not None
+    assert all(v == "inside" for v in pack0["charter"]["rules"].values())
+
+    # Same-day `run()` must NOT call `_private_items()` since no upload is due!
+    calls = []
+    real_private = enclave_ui_mod._private_items
+
+    def spy_private(*args, **kwargs):
+        calls.append(kwargs.get("candidate_ids"))
+        return real_private(*args, **kwargs)
+
+    monkeypatch.setattr(enclave_ui_mod, "_private_items", spy_private)
+    ui.json("POST", "/api/enclave/run")
+    assert calls == []
+
+    # Widening reach from `inside` -> `both` MUST require explicit re-approval!
+    st_widen = ui.json("PUT", "/api/enclave/scope", {"scope": "both"})
+    assert st_widen["default_scope"] == "both"
+    assert st_widen["draft_approved"] is False
+    # Ambient refresh must refuse to silently auto-widen!
+    assert ui.svc.enclave.refresh_ambient() is None
+
+    # Mark `secret_later.md` PRIVATE in TrustPolicy and upload next UTC day WITHOUT re-approving:
+    # - Pack MUST stay at approved `inside` scope & `inside` charter rules (no silent widening!)
+    # - `readings` MUST remain non-empty (not wiped by unapproved `st['default_scope'] == 'both'`)
+    # - Tier-2 archive card backed by `secret_later.md` MUST be filtered out of `archive_delta`!
+    with ui.svc.session(index=True) as (c, idx):
+        policy_doc = make_policy(
+            owner=c.device.subject,
+            rev=1,
+            key=c.device.device_key(),
+            updated_at=datetime.fromtimestamp(world.now(), UTC),
+            items={sid: {"secret_later.md": PRIVATE}},
+        )
+        TrustStore(idx.store, c.device.subject, [c.device.device_key().public_bytes()]).save(
+            policy_doc
+        )
+
+    next_day = world.now() // DAY + 1
+    world.at(next_day * DAY + HOUR)
+    ui.json("POST", "/api/enclave/run")
+    assert len(calls) == 1  # invoked lazily only on upload day!
+    world.at(world.now() + HOUR)
+    pack1 = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack1 is not None
+    assert all(
+        ln["scope"] == "inside" for side in ("offers", "wants") for ln in pack1["lines"][side]
+    )
+    assert all(v == "inside" for v in pack1["charter"]["rules"].values())
+    assert pack1["readings"]
+    # Verify archive filtering on `secret_later.md` card when pack.v2 archive store exists.
+    ledger_sub = world.hosts[0].instance.ledger.subjects[subject]
+    if hasattr(ledger_sub, "archive_cards"):
+        assert cid_priv not in ledger_sub.archive_cards
+
+    # Explicit re-approval now activates `both`!
+    consent2 = ui.json("GET", "/api/enclave/consent")
+    ui.json(
+        "POST",
+        "/api/enclave/approve",
+        {"statement_hash": consent2["statement_hash"], "ambient": True},
+    )
+    assert ui.json("GET", "/api/enclave")["draft_approved"] is True
+    next_day2 = world.now() // DAY + 1
+    world.at(next_day2 * DAY + HOUR)
+    ui.json("POST", "/api/enclave/run")
+    world.at(world.now() + HOUR)
+    pack2 = world.hosts[0].instance.ledger.subjects[subject].pack
+    assert pack2 is not None
+    assert all(ln["scope"] == "both" for side in ("offers", "wants") for ln in pack2["lines"][side])
+    assert all(v == "any" for v in pack2["charter"]["rules"].values())
+
+    # Narrowing when an `outside` charter rule exists MUST NOT silently mutate `approved`!
+    with ui.svc.session() as c:
+        c.enclave.set_rules({"research_fit": "outside"})
+    st_outside_narrow = ui.json("PUT", "/api/enclave/scope", {"scope": "inside"})
+    assert st_outside_narrow["draft_approved"] is False

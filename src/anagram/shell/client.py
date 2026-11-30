@@ -180,6 +180,7 @@ class Client:
         self.enclave = EnclaveMatching(
             self.device, vault, self.device.clock, dev_clock=dev_clock_from_env()
         )
+        self._owner_profile: tuple[frozenset[str], frozenset[str]] | None = None
 
     # The parts of the device that most callers use.
 
@@ -206,6 +207,40 @@ class Client:
     @property
     def node(self) -> NodeAPI:
         return self.device.node
+
+    def _owner_identity(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Read local owner emails and names strictly from `config.json` and
+        the locally cached vault profile (zero outbound network I/O)."""
+        if self._owner_profile is not None:
+            return self._owner_profile
+        emails: set[str] = set()
+        names: set[str] = set()
+        ident_cfg = self.device.config.get("identity") or {}
+        if isinstance(ident_cfg, dict):
+            raw_email = ident_cfg.get("email")
+            if isinstance(raw_email, str) and "@" in raw_email:
+                emails.add(raw_email.strip().lower())
+            for key in ("display_name", "profile_name"):
+                raw_name = ident_cfg.get(key)
+                if isinstance(raw_name, str) and raw_name.strip():
+                    names.add(raw_name.strip())
+        cached = self.account.cached_profile()
+        raw_email = cached.get("email")
+        if isinstance(raw_email, str) and "@" in raw_email:
+            emails.add(raw_email.strip().lower())
+        raw_dn = cached.get("display_name")
+        if isinstance(raw_dn, str) and raw_dn.strip():
+            names.add(raw_dn.strip())
+        self._owner_profile = (frozenset(emails), frozenset(names))
+        return self._owner_profile
+
+    @property
+    def owner_emails(self) -> frozenset[str]:
+        return self._owner_identity()[0]
+
+    @property
+    def owner_names(self) -> frozenset[str]:
+        return self._owner_identity()[1]
 
     @classmethod
     def open(cls, home: Path, node: NodeAPI, clock: Callable[[], float] | None = None) -> Client:

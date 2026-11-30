@@ -207,50 +207,99 @@ Manual entry of the log URL and `pins.json` always remains available under
 
 ---
 
-## 6. Choosing matching models and hardware
+## 6. Customizing models, hardware & expected performance by scale
 
-A consortium is **not** locked into Radiofuture's default models or VM size.
-Because both matching models are baked read-only into your measured enclave
-image and pinned by SHA-256 in the logged release, your consortium can choose
-whatever model quality and hardware budget fit your members—and every member
-client and witness verifies the exact model digests automatically:
+A consortium is **not** locked into Radiofuture's default models, matching
+thresholds, or VM size. You can size your network for a 30-person pilot on
+CPU-only Intel TDX VMs or scale up to larger models and hardware as your
+consortium grows—while every member client and witness automatically verifies
+the exact code, settings, and model weights running inside the enclave.
 
-- **Stage-1 embedding model (`EMBED_MODEL`, `EMBED_DIM`):** Any ONNX model
-  supported by `fastembed` (for example, upgrading from the default
-  `BAAI/bge-small-en-v1.5` 384-dim model to `BAAI/bge-base-en-v1.5` 768-dim or
-  `BAAI/bge-large-en-v1.5` 1024-dim).
-- **Stage-2 LLM judge (`JUDGE_MODEL`, `JUDGE_MODEL_URL`, `JUDGE_CTX`):** Any
-  GGUF model supported by `llama.cpp`—from compact CPU-friendly models
-  (`Qwen2.5-3B-Instruct-Q4_K_M`) up to larger 14B/32B/70B reasoning models on
-  Confidential GPU, or a loopback-only local OpenAI-compatible inference server
-  packaged inside the same attested VM (`ANAGRAM_ENCLAVE_JUDGE_URL`; note that
-  release attestation pins `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` on disk, so a
-  custom image's entrypoint must itself ensure the loopback daemon loads that
-  exact fingerprinted file).
-- **Confidential hardware tiers on GCP (`gcp-cs`):**
-  - *Pilot / low-cost CPU:* Intel TDX `c3-standard-4` or `c3-standard-8`.
-  - *High-throughput CPU:* Larger Intel TDX VMs (`c3-standard-22`,
-    `c3-standard-44`, etc.) with zero code or attestation changes.
-  - *Confidential NVIDIA GPU:* Rebuild with `--build-arg ACCEL=cuda` and launch
-    Intel TDX + Confidential H100 VMs (Hopper / NVIDIA Confidential Computing
-    `cc_mode="ON"`, not L4) with `--gpu`, `--gpu-driver`, and `--gpu-vbios`
-    (`submods.nvidia_gpu` is verified inside the same Google PKI token). Note
-    that Confidential GPU attestation is implemented and unit-tested against
-    Google's token schema, so smoke-test your target GPU zone, driver, and VBIOS
-    before going live.
-- **Non-GCP confidential hardware:** `spec/enclave-trust.md` and
-  `trust/profiles/` also implement verifiers for cloud VLEK-bound AMD SEV-SNP
-  (`raw-snp`, where on-prem VCEK attestation is refused by Rule 9) and dev-only
-  Intel TDX (`raw-tdx`, refused in production by Rule 9), but **GCP Confidential
-  Space (`gcp-cs`) is the only turnkey deployment path today**.
-- **Upgrading models or moving to GPU later:** Rolling successor-release
+### Configurable build-time knobs (baked into the measured image)
+
+Under [spec/enclave-trust.md](../spec/enclave-trust.md) **Rule 1** (full image,
+command, and environment measurement) and **Rule 3**
+(`tee.launch_policy.allow_cmd_override="false"`,
+`tee.launch_policy.allow_env_override=""`), matching parameters are **Docker
+`--build-arg` values baked read-only into the measured enclave image's `ENV`**—never
+runtime `tee-env-*` GCE metadata overrides. That way an operator cannot quietly
+swap models or weaken thresholds without publishing a new measured release.
+
+| Build arg | Default | Baked `ENV` / effect |
+| --- | --- | --- |
+| `EMBED_MODEL` / `EMBED_DIM` | `BAAI/bge-small-en-v1.5` / `384` | `ANAGRAM_ENCLAVE_EMBED_MODEL` / `ANAGRAM_ENCLAVE_EMBED_DIM` (`1..16384`). Any ONNX model supported by `fastembed` (e.g., `BAAI/bge-base-en-v1.5` at `768`-dim or `BAAI/bge-large-en-v1.5` at `1024`-dim). |
+| `JUDGE_MODEL` / `JUDGE_CTX` | `Qwen2.5-3B-Instruct-Q4_K_M` / `8192` | `ANAGRAM_ENCLAVE_JUDGE_MODEL` / `ANAGRAM_ENCLAVE_JUDGE_CTX` (`512..131072`). Any `llama.cpp`-compatible GGUF judge (`JUDGE_MODEL_URL` + `JUDGE_MODEL_SHA256`), or a loopback-only local OpenAI-compatible daemon packaged inside the same attested VM (`ANAGRAM_ENCLAVE_JUDGE_URL`; custom entrypoints must themselves load the exact fingerprinted `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH`). |
+| `MIN_SCORE` | `0.30` | `ANAGRAM_ENCLAVE_MIN_SCORE` (`0.0..1.0`). Minimum Stage-1 cosine similarity required before a candidate pair reaches the Stage-2 LLM judge. |
+| `STAGE1_MAX_PEERS` | `30` | `ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS` (`1..500`). Maximum Stage-1 candidate peers forwarded per researcher to the Stage-2 judge. |
+| `JUDGE_TIMEOUT` | `60.0` | `ANAGRAM_ENCLAVE_JUDGE_TIMEOUT` (`1.0..600.0` seconds). Per-pair Stage-2 judge timeout before failing closed on that pair. |
+| `CPU_SIMD` | `avx2` | Compile-time `llama-cpp-python` x86-64 SIMD target (`portable`, `avx2`, or `avx512`). Use `avx512` on Intel TDX C3 (Sapphire Rapids) VMs to enable AVX-512 + AVX-512 VNNI; `portable` is the conservative fallback. |
+| VM shape / `ACCEL` | `c3-standard-*` / `cpu` | Swap freely between Intel TDX CPU shapes (`c3-standard-4`, `c3-standard-8`, `c3-standard-22`, `c3-standard-44`) using the **same image digest with zero rebuild or release change**. For Confidential GPU, rebuild with `--build-arg ACCEL=cuda` (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1`) and launch Intel TDX + Confidential H100 (`cc_mode="ON"`, not L4) with `--gpu`, `--gpu-driver`, and `--gpu-vbios` (`submods.nvidia_gpu` is verified inside the same Google PKI token; unit-tested against Google's token schema, so smoke-test your target GPU zone, driver, and VBIOS before going live). |
+
+- **Upgrading baked knobs or moving to GPU later:** Rolling successor-release
   state-key handoff (`--successor-of` + upgrade handoff) is not yet wired into
-  the CLI/HTTP host. Until then, changing the judge model, embedding model,
-  `JUDGE_CTX`, or moving from CPU to Confidential GPU requires logging a new
-  release, waiting out the 14-day `NOTICE` period with independent rebuilds, and
-  authorising a fresh line. (Scaling between Intel TDX CPU shapes such as
-  `c3-standard-8` → `c3-standard-22` with the same image requires no new
-  release.)
+  the CLI/HTTP host. Until then, changing any baked `--build-arg` (models,
+  `JUDGE_CTX`, `MIN_SCORE`, `STAGE1_MAX_PEERS`, `JUDGE_TIMEOUT`, `CPU_SIMD`, or
+  `ACCEL`) requires logging a new release, waiting out the 14-day `NOTICE`
+  period with independent rebuilds, and authorising a fresh line. Scaling
+  between Intel TDX CPU VM shapes (e.g., `c3-standard-8` → `c3-standard-22`)
+  with the same image requires no new release.
+- **Non-GCP confidential hardware:** [spec/enclave-trust.md](../spec/enclave-trust.md)
+  and `trust/profiles/` also implement verifiers for cloud VLEK-bound AMD
+  SEV-SNP (`raw-snp`, where on-prem VCEK attestation is refused by Rule 9) and
+  dev-only Intel TDX (`raw-tdx`, refused in production by Rule 9), but **GCP
+  Confidential Space (`gcp-cs`) is the only turnkey deployment path today**.
+
+### Living performance buckets (CPU-first, daily 23:00 UTC sweep)
+
+> **Living benchmark:** The estimates below reflect current CPU-first Intel TDX
+> behavior (Sapphire Rapids C3 VMs, ~10% daily profile churn, 1 daily sweep at
+> 23:00 UTC) and will be updated as matching, indexing, and scaling improvements
+> land. Run a short timed sweep on your target VM shape before going live to
+> confirm local numbers.
+
+Most consortia do **not** need a Confidential GPU. Because matching runs once
+per day at the 23:00 UTC cut and sweeps execute off the HTTP state lock, Intel
+TDX CPU VMs handle hundreds of active researchers comfortably while keeping
+member uploads and slot fetches responsive throughout.
+
+**Recommended Intel TDX CPU baseline settings** (Docker `--build-arg`s):
+`EMBED_MODEL=BAAI/bge-small-en-v1.5`, `EMBED_DIM=384`,
+`JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M`, `JUDGE_CTX=8192`, `MIN_SCORE=0.30`,
+`STAGE1_MAX_PEERS=30`, `JUDGE_TIMEOUT=60.0`, `CPU_SIMD=avx512`, `ACCEL=cpu`.
+
+| Scale bucket | Active researchers | Recommended hardware (`gcp-cs`) | Effective pair latency / 45-min capacity* | Models & tuning | Expected daily sweep & notes |
+| --- | --- | --- | --- | --- | --- |
+| **Small Pilot** | 20–100 | `c3-standard-4` (4 vCPU / 16 GB) or `c3-standard-8` (8 vCPU / 32 GB) Intel TDX (`CPU_SIMD=avx512`) | `c3-std-4`: ~18–25 s/pair (~110–150 pairs / 45 min)<br>`c3-std-8`: ~10–14 s/pair (~200–270 pairs / 45 min) | Baseline `bge-small` + `Qwen2.5-3B`, `STAGE1_MAX_PEERS=30` | Steady-state daily sweep **~5–15 min**; Day-1 cold start **~30–60 min** on `c3-standard-8`. |
+| **Medium Consortium** | 100–400 | `c3-standard-8` (8 vCPU / 32 GB) or `c3-standard-22` (22 vCPU / 88 GB) Intel TDX (`CPU_SIMD=avx512`) | `c3-std-22`: ~4–6 s/pair (~450–675 pairs / 45 min) | `Qwen2.5-3B` (or 7B GGUF on `c3-std-22`), `STAGE1_MAX_PEERS=30` | Steady-state daily sweep **~10–35 min**; relay HTTP traffic stays responsive throughout (lock-free sweep). |
+| **Large Consortium / Higher-Accuracy Models** | 400–1,500 | `c3-standard-22` / `c3-standard-44` Intel TDX (`CPU_SIMD=avx512`) **or** optional Confidential H100 (`ACCEL=cuda`) | H100 seq (`3B`): ~0.64 s/pair (~4,200 pairs / 45 min)<br>H100 seq (`14B`–`32B`): ~1.8–3.6 s/pair (~750–1,500 pairs / 45 min) | CPU: tighter `STAGE1_MAX_PEERS` (e.g., `15`–`20`); Confidential H100: `Qwen2.5-14B` or `32B` GGUF | Comfortably fits the daily window on large TDX CPU shapes or a single Confidential H100 (judge evaluates candidate pairs sequentially via `llama.cpp`). |
+| **Scale-Out *(upcoming)*** | 1,500+ | Indexed / batched GPU & multi-shard *(planned)* | — | — | Current single-line ceiling is roughly **1,500–2,500 active researchers**, bounded by the 64 MiB hot-snapshot cap and pure-Python Tier-1 Stage-1 scoring. This row will be updated as future scaling PRs land. |
+
+*\*45-minute window reflects the comfortable SLA between the 23:00 UTC cut and 00:00 UTC slot delivery (GCP PKI token renewal and 10-minute state epochs continue uninterrupted during longer Day-1 sweeps because sweeps run off the HTTP lock).*
+
+### Why matching runs on a daily cadence (23:00 UTC)
+
+Anagram runs one matching sweep per day at the **23:00 UTC cut**
+([spec/matching.md](../spec/matching.md),
+[spec/enclave-messages.md](../spec/enclave-messages.md)) rather than hourly or
+continuously. That daily rhythm is a core privacy invariant, not an arbitrary
+delay:
+
+- **Traffic-analysis cover:** Every active member sends a fixed-size daily
+  upload (or indistinguishable cover traffic) and receives a fixed-size daily
+  slot (a sealed proposal or indistinguishable cover), so an observer watching
+  the network or community node cannot tell who matched, when a match formed, or
+  whether a researcher's pack changed.
+- **Anti-probing protection:** A single daily cut prevents a malicious account
+  from rapidly editing its pack and watching immediate match/non-match feedback
+  to probe another researcher's private notes or negative results.
+
+### Scope of v1 matching: 1:1 pairs and lab/group packs
+
+Version 1 evaluates **1:1 pairs** of packs. That works both for individual
+researchers and for **lab or group packs** (for example, a core facility or
+research group advertising an instrument, dataset, or assay matching with
+another researcher or lab). Multi-party 3–4+ person matching is intentionally
+deferred from v1.
 
 See [network-operator-gcp.md](network-operator-gcp.md#b7-customizing-matching-models-context-length-and-vm-hardware)
-for exact build arguments and release flags.
+for exact build arguments, validation ranges, and release flags.

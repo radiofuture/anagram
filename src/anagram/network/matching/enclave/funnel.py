@@ -2611,7 +2611,11 @@ class PackMatch:
                 continue
             del ledger.prejudged[key]
             nodes = {s: parties[s].node_id for s in (a, b)}
-            out.append(Proposal(a, b, kind, entry["reasons"], nodes, entry["score"] / SCORE_SCALE))
+            raw_jscore = entry.get("judge_score")
+            jscore = raw_jscore / SCORE_SCALE if type(raw_jscore) is int else DEFAULT_JUDGE_SCORE
+            out.append(
+                Proposal(a, b, kind, entry["reasons"], nodes, entry["score"] / SCORE_SCALE, jscore)
+            )
         return out
 
     def may_propose_pair(

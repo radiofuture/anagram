@@ -268,7 +268,7 @@ class Matching:
             if _still_matching(a, b, digests):
                 ledger.decided[pair_key(a, b)] = digests
 
-        for a, b, digests, kind, reasons, score in computed.mutual:
+        for a, b, digests, kind, reasons, score, judge_score in computed.mutual:
             if not _still_matching(a, b, digests):
                 continue
             pa, pb = live_parties[a], live_parties[b]
@@ -282,6 +282,7 @@ class Matching:
                 "a": a,
                 "b": b,
                 "digests": digests,
+                "judge_score": round(judge_score * SCORE_SCALE),
                 "kind": kind,
                 "nodes": {a: pa.node_id, b: pb.node_id},
                 "pids": {a: pa.pid, b: pb.pid},

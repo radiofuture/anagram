@@ -307,6 +307,7 @@ def cmd_upgrade_check(args) -> int:
         raise ClientError(f"--release: {exc}") from exc
     log_client = _log(net, args.log_url)
     try:
+        checkpoint = log_client.checkpoint()
         view = log_client.view()
         status = check_upgrade_readiness(
             rel_file,
@@ -314,6 +315,7 @@ def cmd_upgrade_check(args) -> int:
             view,
             clock_from_env()(),
             profile=pins.profile,
+            checkpoint=checkpoint,
         )
     except (OSError, ValueError, Refused) as exc:
         raise ClientError(str(exc)) from exc
@@ -321,16 +323,18 @@ def cmd_upgrade_check(args) -> int:
         log_client.http.close()
     if args.json:
         print(json.dumps(status, indent=2, sort_keys=True))
-    else:
-        print(f"Upgrade ready: {status['release']}")
-        print(f"Successor of:  {status['successor_of']}")
-        print(f"Line ID:       {status['line_id']}")
-        print(f"Not before:    {status['not_before']}")
-        print(f"Rebuilders:    {status['rebuilders_verified']} verified")
-        print(
-            f"Instances:     {len(status['current_holders'])}/{status['max_instances']} "
-            f"(writer: {status['current_writer'] or 'none'})"
-        )
+        return 0 if status["ready"] else 1
+    if not status["ready"]:
+        raise ClientError(f"upgrade not ready: {status['reason']}")
+    print(f"Upgrade ready: {status['release']}")
+    print(f"Successor of:  {status['successor_of']}")
+    print(f"Line ID:       {status['line_id']}")
+    print(f"Not before:    {status['not_before']}")
+    print(f"Rebuilders:    {status['rebuilders_verified']} verified")
+    print(
+        f"Instances:     {len(status['current_holders'])}/{status['max_instances']} "
+        f"(writer: {status['current_writer'] or 'none'})"
+    )
     return 0
 
 
@@ -483,6 +487,10 @@ def _open_gcp_host(args, *, engines=None):
     feed = HttpFeed(_gcp_client(wiring.roster_url), wiring.feed_rewrites, connect=_gcp_client)
     log_client = HttpLog(pins.origin, pins.roots, _gcp_client(wiring.log_url))
     state_dir = Path(args.state) if args.state else Path("/tmp/anagram-enclave")  # noqa: S108 - EphemeralSeal never writes to disk
+    standby_client = _gcp_client(wiring.standby_of) if wiring.standby_of else None
+    upgrade_client = (
+        _gcp_client(wiring.upgrade_from) if getattr(wiring, "upgrade_from", None) else None
+    )
     host = EnclaveHost.open(
         state_dir,
         wiring.release,
@@ -496,11 +504,9 @@ def _open_gcp_host(args, *, engines=None):
         blobs=blobs,
         engines=engines,
         closers=[store_closer],
+        standby_of=standby_client,
+        upgrade_from=upgrade_client,
     )
-    if wiring.standby_of:
-        host.standby_of = _gcp_client(wiring.standby_of)
-    if getattr(wiring, "upgrade_from", None):
-        host.upgrade_from = _gcp_client(wiring.upgrade_from)
     return host, bool(wiring.first_line)
 
 
@@ -537,11 +543,9 @@ def _open_simulated_host(args, *, engines=None):
         net.key("dev-root"),
         Path(args.snapshots),
         engines=engines,
+        standby_of=_client(args.standby_of) if args.standby_of else None,
+        upgrade_from=_client(upgrade_from) if upgrade_from else None,
     )
-    if args.standby_of:
-        host.standby_of = _client(args.standby_of)
-    if upgrade_from:
-        host.upgrade_from = _client(upgrade_from)
     return host, bool(args.first_line)
 
 

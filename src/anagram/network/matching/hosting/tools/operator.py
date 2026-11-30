@@ -49,7 +49,12 @@ from anagram.network.matching.trust.devtrust import (
     writer_entry,
 )
 from anagram.network.matching.trust.entries import entry_digest
-from anagram.network.matching.trust.lines import latest_epoch, line_writer
+from anagram.network.matching.trust.lines import (
+    latest_epoch,
+    line_authorised,
+    line_forked,
+    line_writer,
+)
 from anagram.network.matching.trust.logview import LogView
 from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
 from anagram.network.matching.trust.release import (
@@ -59,7 +64,7 @@ from anagram.network.matching.trust.release import (
     check_successor,
     version_key,
 )
-from anagram.network.matching.trust.roots import Roots
+from anagram.network.matching.trust.roots import Roots, quorum_times
 from anagram.network.matching.trust.translog import check_failover
 
 HOUR = 3_600
@@ -410,6 +415,18 @@ def resolve_successor(
     return digest, prior.line_id, prior
 
 
+def _line_readiness_issue(view: LogView, line_id: str, roots: Roots) -> str | None:
+    if view.revoked({"line_id": line_id}, roots):
+        return "line_revoked"
+    if line_forked(view, line_id, roots):
+        return "line_forked"
+    try:
+        line_authorised(view, line_id, roots, None)
+    except Refused as exc:
+        return exc.code
+    return None
+
+
 def check_upgrade_readiness(
     release_file: ReleaseFile,
     roots: Roots,
@@ -417,6 +434,7 @@ def check_upgrade_readiness(
     now: int,
     *,
     profile: str | None = None,
+    checkpoint: str | None = None,
 ) -> JsonObject:
     """Read-only operator pre-flight before booting a successor-release VM.
 
@@ -424,13 +442,17 @@ def check_upgrade_readiness(
     - `release_file` is cryptographically valid against `roots`;
     - `successor_of` names a logged prior release signed by `roots.release_key`
       and passes `check_successor()`;
-    - `accept_release()` passes at `now` (14-day `NOTICE`, independent rebuilds,
-      not revoked, `not_before <= now`);
+    - `accept_release()` passes at signed quorum time (when `checkpoint` is
+      given, uses `quorum_times(checkpoint, roots)[2]` rather than trusting
+      workstation wall clock alone);
+    - the target line is authorised (`line_authorised`), not revoked, and not
+      forked (returning `ready: False` with a clear `reason` if not);
     - if the line already has a cosigned state epoch, adding a successor fits
       within `max_instances` and the current writer runs `successor_of`.
     """
     from anagram.network.matching.hosting.gce_config import verify_release_file
 
+    effective_now = quorum_times(checkpoint, roots)[2] if checkpoint is not None else now
     resolved_profile = profile or next(iter(release_file.release.get("profiles", {})), "")
     verified = verify_release_file(release_file.to_json(), roots, profile=resolved_profile)
     rel = verified.release
@@ -456,7 +478,7 @@ def check_upgrade_readiness(
             "successor_of does not point to an enclave_release signed by the release key",
         )
     check_successor(prior_entry, rel)
-    accept_release(rel, view, roots, APP_VERSION, now)
+    accept_release(rel, view, roots, APP_VERSION, effective_now)
 
     latest = latest_epoch(view, verified.line_id)
     current_writer: str | None = None
@@ -465,36 +487,43 @@ def check_upgrade_readiness(
     if latest is not None:
         current_holders = list(latest["holders"])
         current_writer = line_writer(view, verified.line_id, roots)
+        if current_writer is not None:
+            for _, entry in reversed(view.of_kind("enclave_instance_key")):
+                if entry["instance_id"] == current_writer and entry["line_id"] == verified.line_id:
+                    writer_release = entry["release"]
+                    break
+
+    base: JsonObject = {
+        "current_holders": current_holders,
+        "current_writer": current_writer,
+        "line_id": verified.line_id,
+        "max_instances": rel["max_instances"],
+        "not_before": rel["not_before"],
+        "rebuilders_verified": len(roots.rebuilders),
+        "release": entry_digest(rel).hex(),
+        "signed_time": effective_now,
+        "successor_of": successor_of,
+        "writer_release": writer_release,
+    }
+    line_issue = _line_readiness_issue(view, verified.line_id, roots)
+    if line_issue is not None:
+        return {**base, "ready": False, "reason": line_issue}
+
+    if latest is not None:
         if len(set(current_holders)) + 1 > rel["max_instances"]:
             raise Refused(
                 "instance_limit",
                 f"line already has {len(current_holders)} holder(s); adding successor exceeds "
                 f"max_instances={rel['max_instances']}",
             )
-        if current_writer is not None:
-            for _, entry in reversed(view.of_kind("enclave_instance_key")):
-                if entry["instance_id"] == current_writer and entry["line_id"] == verified.line_id:
-                    writer_release = entry["release"]
-                    break
-            if writer_release is not None and writer_release != successor_of:
-                raise Refused(
-                    "handoff_not_successor",
-                    f"current writer {current_writer} runs release {writer_release}, "
-                    f"expected {successor_of}",
-                )
+        if writer_release is not None and writer_release != successor_of:
+            raise Refused(
+                "handoff_not_successor",
+                f"current writer {current_writer} runs release {writer_release}, "
+                f"expected {successor_of}",
+            )
 
-    return {
-        "current_holders": current_holders,
-        "current_writer": current_writer,
-        "line_id": verified.line_id,
-        "max_instances": rel["max_instances"],
-        "not_before": rel["not_before"],
-        "ready": True,
-        "rebuilders_verified": len(roots.rebuilders),
-        "release": entry_digest(rel).hex(),
-        "successor_of": successor_of,
-        "writer_release": writer_release,
-    }
+    return {**base, "ready": True, "reason": None}
 
 
 @dataclass
@@ -503,6 +532,31 @@ class Operator:
     log: HttpLog
     witnesses: list[httpx.Client]  # the two independent witnesses
     clock: Callable[[], int]
+
+    def _check_prior_release_logged(
+        self,
+        successor_of: str,
+        rel: JsonObject,
+        prior_release: JsonObject | None,
+    ) -> None:
+        """Verify that `successor_of` names a logged `enclave_release` signed by
+        this network's release key before appending a successor release."""
+        view = self.log.view()
+        idx = view.find(bytes.fromhex(successor_of))
+        if idx is None:
+            raise ValueError(f"successor_of release {successor_of} is not in the transparency log")
+        logged_prior = view.entries[idx]
+        if (
+            logged_prior.get("kind") != "enclave_release"
+            or logged_prior.get("signer") != self.net.pins().roots.release_key
+        ):
+            raise ValueError(
+                f"successor_of {successor_of} does not name an enclave_release "
+                "signed by the release key"
+            )
+        check_successor(logged_prior, rel)
+        if prior_release is not None:
+            check_successor(prior_release, rel)
 
     def release(
         self,
@@ -550,7 +604,9 @@ class Operator:
             commit=commit,
         )
         rel = release_entry(self.net.key("release"), plan)
-        if prior_release is not None:
+        if resolved_successor is not None:
+            self._check_prior_release_logged(resolved_successor, rel, prior_release)
+        elif prior_release is not None:
             check_successor(prior_release, rel)
         self.log.append(rel)
         rebuilders = (self.net.key("rebuild-ci"), self.net.key("rebuild-ext"))
@@ -668,7 +724,9 @@ class Operator:
             image_digest=image_digest,
         )
         rel = release_entry(self.net.key("release"), plan)
-        if prior_release is not None:
+        if resolved_successor is not None:
+            self._check_prior_release_logged(resolved_successor, rel, prior_release)
+        elif prior_release is not None:
             check_successor(prior_release, rel)
         self.log.append(rel)
         rebuilders = (self.net.key("rebuild-ci"), self.net.key("rebuild-ext"))

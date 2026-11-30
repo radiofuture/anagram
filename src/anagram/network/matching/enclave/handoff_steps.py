@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from anagram.core.canonical import JsonObject, loads_canonical
+from anagram.core.canonical import CanonicalError, JsonObject, loads_canonical
 from anagram.core.crypto import hpke
 from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.instance_keys import InstanceKeys
@@ -121,6 +121,9 @@ class HandoffSteps:
     def _retire(self) -> None:
         """Stop for good: the state key and the line state leave memory."""
         self.role, self.state_key, self.journal = Role.RETIRED, None, None
+        h = self.handoff
+        h.successor, h.standby, h.sent, h.successor_key = None, False, None, None
+        h.standbys.clear()
 
     # ---- the handoff (5.3) --------------------------------------------------------
 
@@ -133,7 +136,28 @@ class HandoffSteps:
         """Steps 2 and 3 at the writer: check the successor and send the
         state key for the latest cosigned epoch. An upgrade stops opening
         requests; a `standby` handoff only adds a holder, which can take
-        over by failover if this writer stops (5.7)."""
+        over by failover if this writer stops (5.7).
+
+        Idempotent on an exact-match retry of an in-progress upgrade handoff
+        while in `Role.DRAINING` so a dropped HTTP response does not strand the
+        line."""
+        if (
+            not standby
+            and self.role == Role.DRAINING
+            and not self.handoff.standby
+            and self.handoff.sent is not None
+            and isinstance(successor_doc, dict)
+        ):
+            try:
+                target_hex = attestation_digest(successor_doc).hex()
+            except (CanonicalError, Refused, TypeError, ValueError):
+                target_hex = None
+            if (
+                target_hex == self.handoff.sent["successor"]
+                and successor_doc.get("instance_id") == self.handoff.successor
+                and successor_doc.get("output_key") == self.handoff.successor_key
+            ):
+                return self.handoff.sent
         if self.role != Role.WRITER or self.state_key is None or self.journal is None:
             raise Refused("handoff_not_successor", "not the writer")
         now = self.observe()
@@ -273,7 +297,10 @@ class HandoffSteps:
         self.last_digest = view.digests[view.entries.index(latest)].hex()
         self.role = Role.WRITER
         self._restored()
-        holders = latest["holders"]
-        if latest["next_writer"] != self.keys.instance_id:
-            holders = [h for h in holders if h != writer_of(latest)]
+        drop = (
+            latest["instance_id"]
+            if latest["next_writer"] == self.keys.instance_id
+            else writer_of(latest)
+        )
+        holders = [h for h in latest["holders"] if h != drop]
         self._write_epoch(next_writer=None, holders=holders)

@@ -143,7 +143,7 @@ the enclave VMs (`anagram-enclave`) can talk over internal ports:
 - Public ports `80` and `443` open to the control-plane VM (`anagram-infra`).
 - Internal ports `8780` (log write API) and `8782` (roster API) open **only**
   from `--source-tags=anagram-enclave` to `--target-tags=anagram-infra`.
-- Internal port `8790` (enclave HTTP relay & standby handoff) open **only**
+- Internal port `8790` (enclave HTTP relay, standby & rolling upgrade handoff) open **only**
   from `--source-tags=anagram-infra,anagram-enclave` to
   `--target-tags=anagram-enclave`.
 

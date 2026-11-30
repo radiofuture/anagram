@@ -65,9 +65,10 @@ from anagram.network.matching.trust.devtrust import (
     ReleasePlan,
     SimulatedLog,
     WitnessKeys,
+    line_entry,
     release_entry,
 )
-from anagram.network.matching.trust.entries import entry_digest
+from anagram.network.matching.trust.entries import entry_digest, sign_entry
 from anagram.network.matching.trust.lines import latest_epoch, line_forked, line_writer
 from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
 from anagram.network.matching.trust.release import NOTICE
@@ -840,18 +841,29 @@ def test_upgrade_endpoints_negative_security_checks(tmp_path: Path) -> None:
             commit="2" * 40,
             reference={"gpu": False, "image_digest": "sha256:" + "44" * 32},
         )
-        # (a2) Wrong `successor_of` (points to another digest, not V1).
+        # (a2) Wrong `successor_of` (points to another logged release, not V1).
         rel_wrong_succ = w.operator().release(
             answer_day=2,
             min_people=2,
             min_nodes=1,
             accepted_schemas=V2_SCHEMAS,
-            successor_of="ff" * 32,
+            successor_of=entry_digest(rel_no_succ.release).hex(),
             line_id=w.release_v1.line_id,
             max_instances=4,
             commit="3" * 40,
             reference={"gpu": False, "image_digest": "sha256:" + "55" * 32},
         )
+        # Operator refuses an unlogged raw 64-hex successor_of before appending!
+        with pytest.raises(ValueError, match="not in the transparency log"):
+            w.operator().release(
+                answer_day=2,
+                min_people=2,
+                min_nodes=1,
+                accepted_schemas=V2_SCHEMAS,
+                successor_of="ff" * 32,
+                line_id=w.release_v1.line_id,
+                max_instances=4,
+            )
         # (c) Rebuilder-short release (logged directly without rebuild entries!).
         from anagram.network.matching.hosting.tools.operator import (
             TCB_FLOOR,
@@ -1401,7 +1413,11 @@ def test_cli_upgrade_check_reports_readiness_and_failures(
     v2.write(v2_path)
     sim_log.publish()
 
-    # Inside 14-day NOTICE -> refused with release_not_yet.
+    # Inside 14-day NOTICE -> refused with release_not_yet even if workstation
+    # wall clock is falsely jumped +30 days ahead (signed quorum time wins!).
+    monkeypatch.setattr(
+        "anagram.core.devclock.clock_from_env", lambda: (lambda: clock_box[0] + 30 * DAY)
+    )
     capsys.readouterr()
     assert (
         main(
@@ -1419,9 +1435,37 @@ def test_cli_upgrade_check_reports_readiness_and_failures(
         == 1
     )
     assert "release_not_yet" in capsys.readouterr().err
+    monkeypatch.setattr("anagram.core.devclock.clock_from_env", lambda: (lambda: clock_box[0]))
 
-    # Advance past 14-day NOTICE -> succeeds with JSON & human output!
+    # Advance signed log clock past 14-day NOTICE, BEFORE line is authorised:
+    # must report ready=False, reason="line_not_authorised" and exit 1!
     clock_box[0] += NOTICE + 2 * HOUR
+    sim_log.publish()
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "enclave",
+                "upgrade-check",
+                "--network-dir",
+                str(net.dir),
+                "--log-url",
+                "http://log.test",
+                "--release",
+                str(v2_path),
+                "--json",
+            ]
+        )
+        == 1
+    )
+    unauth = json.loads(capsys.readouterr().out)
+    assert unauth["ready"] is False
+    assert unauth["reason"] == "line_not_authorised"
+
+    # Authorise the line with both independent witnesses -> now ready=True!
+    le = line_entry(net.key("release"), v1.release, v1.line_id)
+    sim_log.append(le)
+    sim_log.cosign_entry(le, tuple(w.name for w in sim_log.witness_keys if w.independent))
     sim_log.publish()
     capsys.readouterr()
     assert (
@@ -1442,10 +1486,41 @@ def test_cli_upgrade_check_reports_readiness_and_failures(
     )
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["ready"] is True
+    assert parsed["reason"] is None
     assert parsed["line_id"] == v1.line_id
     assert parsed["successor_of"] == entry_digest(v1.release).hex()
     assert parsed["rebuilders_verified"] == 2
     assert parsed["max_instances"] == 4
+    assert parsed["signed_time"] == clock_box[0]
+
+    # Revoking the line makes upgrade-check report ready=False, reason="line_revoked"!
+    revoke = sign_entry(
+        "enclave_revoke",
+        {"reason": "superseded", "target": {"line_id": v1.line_id}},
+        net.key("release"),
+    )
+    sim_log.append(revoke)
+    sim_log.publish()
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "enclave",
+                "upgrade-check",
+                "--network-dir",
+                str(net.dir),
+                "--log-url",
+                "http://log.test",
+                "--release",
+                str(v2_path),
+                "--json",
+            ]
+        )
+        == 1
+    )
+    revoked = json.loads(capsys.readouterr().out)
+    assert revoked["ready"] is False
+    assert revoked["reason"] == "line_revoked"
 
 
 def test_upgrade_check_catches_instance_limit_on_live_line(
@@ -1455,22 +1530,7 @@ def test_upgrade_check_catches_instance_limit_on_live_line(
     standby with max_instances=2), `upgrade-check` refuses with `instance_limit`."""
     w = RollingUpgradeWorld(tmp_path, max_instances=2)
     try:
-        # Boot a standby so line has 2 holders (writer + standby).
-        standby = w.open_enclave(
-            "v1-standby",
-            "http://v1-standby.test",
-            w.release_v1,
-            standby_of=_LazyClient(w.clients, V1_URL),
-        )
-        for _ in range(4):
-            w.tick()
-            if standby.instance.role == Role.HOLDER:
-                break
-        assert standby.instance.role == Role.HOLDER
-        latest = latest_epoch(w.http_log().view(), w.release_v1.line_id)
-        assert latest is not None and len(latest["holders"]) == 2
-
-        # Log V2 with max_instances=2 (too small for V1 + V1-standby + V2!).
+        # Log V2 with max_instances=2 (too small for V1 + live V1-standby + V2!).
         v2_tight = w.operator().release(
             answer_day=2,
             min_people=2,
@@ -1485,6 +1545,21 @@ def test_upgrade_check_catches_instance_limit_on_live_line(
         v2_path = tmp_path / "v2-tight.json"
         v2_tight.write(v2_path)
         w.at(w.now() + NOTICE + 2 * HOUR)
+
+        # Boot a live standby so line has 2 active holders (writer + standby).
+        standby = w.open_enclave(
+            "v1-standby",
+            "http://v1-standby.test",
+            w.release_v1,
+            standby_of=_LazyClient(w.clients, V1_URL),
+        )
+        for _ in range(4):
+            w.tick()
+            if standby.instance.role == Role.HOLDER:
+                break
+        assert standby.instance.role == Role.HOLDER
+        latest = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert latest is not None and len(latest["holders"]) == 2
 
         monkeypatch.setattr(enclave_cli, "_client", lambda url: _LazyClient(w.clients, url))
         monkeypatch.setattr("anagram.core.devclock.clock_from_env", lambda: w.now)
@@ -1505,5 +1580,334 @@ def test_upgrade_check_catches_instance_limit_on_live_line(
             == 1
         )
         assert "instance_limit" in capsys.readouterr().err
+    finally:
+        w.close()
+
+
+# --- 7. Review regression tests (H1, H2, L2) ---------------------------------
+
+
+class _DropResponseAfterServerHandles:
+    """Forwards a request to the real server (so server state mutates!), then
+    drops the response on the first `drops` calls to simulate a TCP reset after
+    server processing."""
+
+    def __init__(self, inner: Any, *, drop_path: str, drops: int = 1) -> None:
+        self.inner = inner
+        self.drop_path = drop_path
+        self.remaining = drops
+        self.calls: dict[str, int] = {}
+
+    def stream(self, method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls[url] = self.calls.get(url, 0) + 1
+        if url == self.drop_path and self.remaining > 0:
+            self.remaining -= 1
+            with self.inner.stream(method, url, *args, **kwargs) as resp:
+                resp.read()
+            raise httpx.ConnectError("simulated TCP drop after server handled request")
+        return self.inner.stream(method, url, *args, **kwargs)
+
+    def close(self) -> None:
+        pass
+
+
+def test_h1_dropped_upgrade_response_idempotent_retry_and_other_doc_refused(
+    tmp_path: Path,
+) -> None:
+    """[H1] If POST /v1/handoff/upgrade succeeds on V1 (entering Role.DRAINING)
+    but the HTTP response drops before V2 receives it:
+    - a DIFFERENT successor doc is still refused with 409;
+    - V2 retrying POST /v1/handoff/upgrade receives the exact idempotent sealed
+      message and completes promotion cleanly to Role.WRITER."""
+    w = RollingUpgradeWorld(tmp_path, max_instances=4)
+    try:
+        release_v2 = w.operator().release(
+            answer_day=2,
+            min_people=2,
+            min_nodes=1,
+            accepted_schemas=V2_SCHEMAS,
+            successor_of=entry_digest(w.release_v1.release).hex(),
+            line_id=w.release_v1.line_id,
+            max_instances=4,
+            commit=COMMIT_V2,
+            reference={"gpu": False, "image_digest": IMAGE_DIGEST_V2},
+            prior_release=w.release_v1.release,
+        )
+        w.at(w.now() + NOTICE + 2 * HOUR)
+
+        dropping = _DropResponseAfterServerHandles(
+            w.clients[V1_URL], drop_path="/v1/handoff/upgrade", drops=1
+        )
+        v2 = w.open_enclave("v2", V2_URL, release_v2, upgrade_from=dropping)
+        v2_other = w.open_enclave("v2-other", "http://v2-other.test", release_v2)
+        w.log_service.tick()
+
+        # First tick: V1 processes /v1/handoff/upgrade and enters DRAINING,
+        # but the response drops before V2 receives it (V2 remains NEW!).
+        v2.tick()
+        assert dropping.calls.get("/v1/handoff/upgrade") == 1
+        assert w.v1.instance.role == Role.DRAINING
+        assert v2.instance.role == Role.NEW
+
+        # Another instance trying /v1/handoff/upgrade while V1 is DRAINING is REFUSED!
+        r_other = w.clients[V1_URL].post(
+            "/v1/handoff/upgrade",
+            json={"document": v2_other.instance.document, "release": release_v2.release},
+        )
+        assert r_other.status_code == 409
+        assert r_other.json()["detail"]["code"] == "handoff_not_successor"
+
+        # Second tick: V2 retries /v1/handoff/upgrade -> idempotent replay returns
+        # the sealed message -> V2 sends /v1/handoff/upgrade/ready -> V1 retires!
+        v2.tick()
+        assert dropping.calls.get("/v1/handoff/upgrade") == 2
+        assert w.v1.instance.role == Role.RETIRED
+        assert v2._pending_upgrade_ready is None
+
+        w.log_service.tick()
+        v2.tick()
+        assert v2.instance.role == Role.WRITER
+    finally:
+        w.close()
+
+
+def test_h1_draining_writer_retires_and_wipes_key_on_failover(tmp_path: Path) -> None:
+    """[H1] If a writer is wedged in Role.DRAINING and the operator executes a
+    failover to a live standby after V1's lease expires, the DRAINING V1 sees
+    the new writer on tick(), retires cleanly, and wipes `state_key`."""
+    w = RollingUpgradeWorld(tmp_path, max_instances=4)
+    try:
+        release_v2 = w.operator().release(
+            answer_day=2,
+            min_people=2,
+            min_nodes=1,
+            accepted_schemas=V2_SCHEMAS,
+            successor_of=entry_digest(w.release_v1.release).hex(),
+            line_id=w.release_v1.line_id,
+            max_instances=4,
+            commit=COMMIT_V2,
+            reference={"gpu": False, "image_digest": IMAGE_DIGEST_V2},
+            prior_release=w.release_v1.release,
+        )
+        w.at(w.now() + NOTICE + 2 * HOUR)
+
+        # Boot live standby on V1 so it holds a fresh lease in `holders`.
+        standby = w.open_enclave(
+            "v1-standby",
+            "http://v1-standby.test",
+            w.release_v1,
+            standby_of=_LazyClient(w.clients, V1_URL),
+        )
+        for _ in range(4):
+            w.tick()
+            if standby.instance.role == Role.HOLDER:
+                break
+        assert standby.instance.role == Role.HOLDER
+
+        v2 = w.open_enclave("v2", V2_URL, release_v2)
+        w.log_service.tick()
+
+        # Put V1 into Role.DRAINING (V2 never sends ready).
+        r = w.clients[V1_URL].post(
+            "/v1/handoff/upgrade",
+            json={"document": v2.instance.document, "release": release_v2.release},
+        )
+        assert r.status_code == 200
+        assert w.v1.instance.role == Role.DRAINING
+        assert w.v1.instance.state_key is not None
+
+        # Advance 25h so V1's lease expires (keep standby renewing at +12h, without ticking V1).
+        w.clock.t += 12 * HOUR
+        w.log_service.tick()
+        standby.tick()
+        w.clock.t += 13 * HOUR
+        w.log_service.tick()
+        standby.tick()
+
+        # Operator fails over to standby; standby becomes WRITER.
+        w.operator().fail_over(w.release_v1.line_id, standby.instance.instance_id)
+        w.log_service.tick()
+        standby.tick()
+        assert standby.instance.role == Role.WRITER
+
+        # Now the wedged DRAINING V1 ticks -> MUST retire and wipe state_key!
+        w.v1.tick()
+        assert w.v1.instance.role == Role.RETIRED
+        assert w.v1.instance.state_key is None
+        assert w.v1.instance.handoff.sent is None
+    finally:
+        w.close()
+
+
+def test_h2_multi_hop_v1_to_v2_to_v3_prunes_retired_and_expired_holders(
+    tmp_path: Path,
+) -> None:
+    """[H2] Multi-hop rolling upgrade `V1 + standby -> V2 + standby -> V3` at
+    `max_instances=4`:
+    - V2 `_take_over()` drops retired V1 from `holders`;
+    - After V1-standby shuts down and its 24h lease expires, V2's next epoch
+      prunes V1-standby from `holders`;
+    - V3 upgrades cleanly from V2 with zero `instance_limit` deadlock."""
+    w = RollingUpgradeWorld(tmp_path, max_instances=4)
+    try:
+        # 1. Log V2 (max_instances=4) and advance past NOTICE, then ensure V1 +
+        #    V1-standby are both live holders right before cutover.
+        release_v2 = w.operator().release(
+            answer_day=2,
+            min_people=2,
+            min_nodes=1,
+            accepted_schemas=V2_SCHEMAS,
+            successor_of=entry_digest(w.release_v1.release).hex(),
+            line_id=w.release_v1.line_id,
+            max_instances=4,
+            commit=COMMIT_V2,
+            reference={"gpu": False, "image_digest": IMAGE_DIGEST_V2},
+            prior_release=w.release_v1.release,
+        )
+        w.at(w.now() + NOTICE + 2 * HOUR)
+
+        v1_standby = w.open_enclave(
+            "v1-standby",
+            "http://v1-standby.test",
+            w.release_v1,
+            standby_of=_LazyClient(w.clients, V1_URL),
+        )
+        for _ in range(4):
+            w.tick()
+            if v1_standby.instance.role == Role.HOLDER:
+                break
+        assert v1_standby.instance.role == Role.HOLDER
+        ep1 = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert ep1 is not None
+        assert set(ep1["holders"]) == {w.v1.instance.instance_id, v1_standby.instance.instance_id}
+
+        # 2. Upgrade V1 -> V2!
+        v2 = w.open_enclave("v2", V2_URL, release_v2, upgrade_from=_LazyClient(w.clients, V1_URL))
+        for _ in range(4):
+            w.tick()
+            if v2.instance.role == Role.WRITER and w.v1.instance.role == Role.RETIRED:
+                break
+        assert v2.instance.role == Role.WRITER
+        assert w.v1.instance.role == Role.RETIRED
+
+        # Retired V1 MUST have been dropped from `holders` immediately on takeover!
+        ep2 = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert ep2 is not None
+        assert w.v1.instance.instance_id not in ep2["holders"]
+        assert set(ep2["holders"]) == {v1_standby.instance.instance_id, v2.instance.instance_id}
+
+        # 3. Boot V2 standby -> holders = [V1-standby, V2, V2-standby] (3/4).
+        v2_standby = w.open_enclave(
+            "v2-standby",
+            "http://v2-standby.test",
+            release_v2,
+            standby_of=_LazyClient(w.clients, V2_URL),
+        )
+        for _ in range(4):
+            w.tick()
+            if v2_standby.instance.role == Role.HOLDER:
+                break
+        assert v2_standby.instance.role == Role.HOLDER
+        ep3 = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert ep3 is not None and len(ep3["holders"]) == 3
+
+        # 4. Shut down V1 and V1-standby (so V1-standby stops renewing its lease),
+        #    advance >24h with V2 + V2-standby active and renewing every 10h.
+        w.hosts.pop("v1")
+        w.hosts.pop("v1-standby")
+        v1_standby.close()
+        for _ in range(3):
+            w.clock.t += 10 * HOUR
+            w.tick()
+        w.clock.t += 660
+        w.tick()
+
+        # V1-standby's lease expired -> V2's `_write_epoch()` pruned it from holders!
+        ep4 = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert ep4 is not None
+        assert v1_standby.instance.instance_id not in ep4["holders"]
+        assert set(ep4["holders"]) == {v2.instance.instance_id, v2_standby.instance.instance_id}
+
+        # 5. Log V3 (max_instances=4), advance past NOTICE in 12h steps so
+        #    V2 & V2-standby keep renewing their leases cleanly, then upgrade V2 -> V3!
+        release_v3 = w.operator().release(
+            answer_day=2,
+            min_people=2,
+            min_nodes=1,
+            accepted_schemas=V2_SCHEMAS,
+            successor_of=entry_digest(release_v2.release).hex(),
+            line_id=w.release_v1.line_id,
+            max_instances=4,
+            commit="c" * 40,
+            reference={"gpu": False, "image_digest": "sha256:" + "33" * 32},
+            prior_release=release_v2.release,
+        )
+        target_t = w.now() + NOTICE + 2 * HOUR
+        while w.now() < target_t:
+            w.clock.t = min(target_t, w.now() + 10 * HOUR)
+            w.tick()
+        w.clock.t += 660
+        w.tick()
+
+        v3_url = "http://enclave-v3.test"
+        w.enclave_urls.append(v3_url)
+        v3 = w.open_enclave("v3", v3_url, release_v3, upgrade_from=_LazyClient(w.clients, V2_URL))
+        for _ in range(4):
+            w.tick()
+            if v3.instance.role == Role.WRITER and v2.instance.role == Role.RETIRED:
+                break
+        assert v2.instance.role == Role.RETIRED
+        assert v3.instance.role == Role.WRITER
+        ep5 = latest_epoch(w.http_log().view(), w.release_v1.line_id)
+        assert ep5 is not None
+        assert v2.instance.instance_id not in ep5["holders"]
+        assert set(ep5["holders"]) == {v2_standby.instance.instance_id, v3.instance.instance_id}
+        assert not line_forked(w.http_log().view(), w.release_v1.line_id, w.pins.roots)
+    finally:
+        w.close()
+
+
+def test_l2_skips_redundant_ready_post_when_already_named_writer(tmp_path: Path) -> None:
+    """[L2] If V1 already processed `/v1/handoff/upgrade/ready`, wrote the
+    `next_writer=V2` epoch, and retired, but V2 missed the HTTP 200 response:
+    once the epoch is cosigned, V2 skips any redundant POST to V1 and promotes
+    immediately via `_take_over()`."""
+    w = RollingUpgradeWorld(tmp_path, max_instances=4)
+    try:
+        release_v2 = w.operator().release(
+            answer_day=2,
+            min_people=2,
+            min_nodes=1,
+            accepted_schemas=V2_SCHEMAS,
+            successor_of=entry_digest(w.release_v1.release).hex(),
+            line_id=w.release_v1.line_id,
+            max_instances=4,
+            commit=COMMIT_V2,
+            reference={"gpu": False, "image_digest": IMAGE_DIGEST_V2},
+            prior_release=w.release_v1.release,
+        )
+        w.at(w.now() + NOTICE + 2 * HOUR)
+
+        drop_ready = _DropResponseAfterServerHandles(
+            w.clients[V1_URL], drop_path="/v1/handoff/upgrade/ready", drops=1
+        )
+        v2 = w.open_enclave("v2", V2_URL, release_v2, upgrade_from=drop_ready)
+        w.log_service.tick()
+
+        # First tick: V1 processes both /upgrade and /upgrade/ready (writes
+        # next_writer=V2 and retires), but V2 misses the 200 on /upgrade/ready!
+        v2.tick()
+        assert drop_ready.calls.get("/v1/handoff/upgrade/ready") == 1
+        assert w.v1.instance.role == Role.RETIRED
+        # Log already cosigned the epoch during V1's append, or on next tick:
+        if v2.instance.role != Role.WRITER:
+            assert v2._pending_upgrade_ready is not None
+            w.log_service.tick()
+            v2.tick()
+
+        # V2 promoted to WRITER WITHOUT sending a redundant second /upgrade/ready!
+        assert v2.instance.role == Role.WRITER
+        assert v2._pending_upgrade_ready is None
+        assert drop_ready.calls.get("/v1/handoff/upgrade/ready") == 1
     finally:
         w.close()

@@ -68,6 +68,7 @@ from anagram.network.matching.hosting.clients import (
 from anagram.network.matching.hosting.gce_config import parse_strict_json
 from anagram.network.matching.hosting.runtime import Ticker, event
 from anagram.network.matching.hosting.tools.operator import ReleaseFile
+from anagram.network.matching.trust.lines import line_writer
 from anagram.network.matching.trust.platform import Platform
 from anagram.network.matching.trust.profiles.simulated import PROFILE, SimulatedPlatform
 from anagram.network.matching.trust.roots import Roots
@@ -450,15 +451,24 @@ class EnclaveHost:
     def tick(self) -> None:
         # The new entries come in before the lock: under it, a log read
         # fetches only the checkpoint and what was added since.
-        self.instance.host.log.view()
+        view = self.instance.host.log.view()
         with self.lock:
             self._cold_boot_step()
             self.save()
             ask_standby = self.standby_of is not None and self.instance.role == Role.NEW
             ask_upgrade = self.upgrade_from is not None and self.instance.role == Role.NEW
+            already_named_writer = (
+                isinstance(self.instance, EnclaveInstance)
+                and line_writer(view, self.instance.line_id, self.instance.roots)
+                == self.instance.instance_id
+            )
             pending_ready = (
                 self._pending_upgrade_ready
-                if self.upgrade_from is not None and self.instance.role == Role.HOLDER
+                if (
+                    self.upgrade_from is not None
+                    and self.instance.role == Role.HOLDER
+                    and not already_named_writer
+                )
                 else None
             )
             document = self.instance.document

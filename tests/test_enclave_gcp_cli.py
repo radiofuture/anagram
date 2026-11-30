@@ -976,7 +976,16 @@ def test_dockerfile_enclave_security_invariants() -> None:
     text = (REPO_ROOT / "deploy" / "Dockerfile.enclave").read_text(encoding="utf-8")
     assert "ARG ACCEL=cpu" in text
     assert "ARG PYTHON_PATCH_VERSION=" in text
+    assert "ARG EMBED_DIM=384" in text
     assert "ARG EMBED_MODEL_SHA256=" in text
+    assert "ARG JUDGE_CTX=4096" in text
+    assert 'ANAGRAM_ENCLAVE_EMBED_DIM="${EMBED_DIM}"' in text
+    assert 'ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}"' in text
+    assert "factory is not simulated_engines" in text
+    assert 'emb.embed("warmup")' in text
+    assert "debugonly|never" in text
+    assert "--proto-redir '=https'" in text
+    assert "is_relative_to(root)" in text
     assert "FROM nvidia/cuda:" in text
     assert "/usr/local/cuda/lib64/stubs" in text
     assert "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}" in text
@@ -987,15 +996,15 @@ def test_dockerfile_enclave_security_invariants() -> None:
     assert "ARG LOG_REDIRECT=debugonly" in text
     assert "debug_only" not in text
     # H2: baked pins verified at build time.
-    assert "Pins.read('/app/pins.json')" in text
-    assert "pins.profile == 'gcp-cs'" in text
+    assert 'Pins.read("/app/pins.json")' in text
+    assert 'pins.profile == "gcp-cs"' in text
     assert "pins.dev_root is None" in text
     # M1: /app and /models owned by root:root, readable by UID 10001, and read-only.
     assert "COPY --chown=root:root --chmod=0444" in text
     assert "chmod -R a+rX,a-w /app/.venv /models" in text
     assert "chmod 0555 /app /models" in text
     assert "--chown=anagram:anagram" not in text
-    assert "sha256sum -c -" in text
+    assert "sha256sum -c --strict -" in text
     assert "HF_HUB_OFFLINE=1" in text
     assert "ANAGRAM_ENCLAVE_ENGINE=real" in text
     expected_ep = json.dumps(list(DEFAULT_GCP_CONTAINER_ARGS))

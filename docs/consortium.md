@@ -204,3 +204,53 @@ researchers never need to copy and paste JSON files:
 
 Manual entry of the log URL and `pins.json` always remains available under
 **Enter network details manually** for air-gapped or custom setups.
+
+---
+
+## 6. Choosing matching models and hardware
+
+A consortium is **not** locked into Radiofuture's default models or VM size.
+Because both matching models are baked read-only into your measured enclave
+image and pinned by SHA-256 in the logged release, your consortium can choose
+whatever model quality and hardware budget fit your members—and every member
+client and witness verifies the exact model digests automatically:
+
+- **Stage-1 embedding model (`EMBED_MODEL`, `EMBED_DIM`):** Any ONNX model
+  supported by `fastembed` (for example, upgrading from the default
+  `BAAI/bge-small-en-v1.5` 384-dim model to `BAAI/bge-base-en-v1.5` 768-dim or
+  `BAAI/bge-large-en-v1.5` 1024-dim).
+- **Stage-2 LLM judge (`JUDGE_MODEL`, `JUDGE_MODEL_URL`, `JUDGE_CTX`):** Any
+  GGUF model supported by `llama.cpp`—from compact CPU-friendly models
+  (`Qwen2.5-3B-Instruct-Q4_K_M`) up to larger 14B/32B/70B reasoning models on
+  Confidential GPU, or a loopback-only local OpenAI-compatible inference server
+  packaged inside the same attested VM (`ANAGRAM_ENCLAVE_JUDGE_URL`; note that
+  release attestation pins `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` on disk, so a
+  custom image's entrypoint must itself ensure the loopback daemon loads that
+  exact fingerprinted file).
+- **Confidential hardware tiers on GCP (`gcp-cs`):**
+  - *Pilot / low-cost CPU:* Intel TDX `c3-standard-4` or `c3-standard-8`.
+  - *High-throughput CPU:* Larger Intel TDX VMs (`c3-standard-22`,
+    `c3-standard-44`, etc.) with zero code or attestation changes.
+  - *Confidential NVIDIA GPU:* Rebuild with `--build-arg ACCEL=cuda` and launch
+    Intel TDX + Confidential H100 VMs (Hopper / NVIDIA Confidential Computing
+    `cc_mode="ON"`, not L4) with `--gpu`, `--gpu-driver`, and `--gpu-vbios`
+    (`submods.nvidia_gpu` is verified inside the same Google PKI token). Note
+    that Confidential GPU attestation is implemented and unit-tested against
+    Google's token schema, so smoke-test your target GPU zone, driver, and VBIOS
+    before going live.
+- **Non-GCP confidential hardware:** `spec/enclave-trust.md` and
+  `trust/profiles/` also implement verifiers for cloud VLEK-bound AMD SEV-SNP
+  (`raw-snp`, where on-prem VCEK attestation is refused by Rule 9) and dev-only
+  Intel TDX (`raw-tdx`, refused in production by Rule 9), but **GCP Confidential
+  Space (`gcp-cs`) is the only turnkey deployment path today**.
+- **Upgrading models or moving to GPU later:** Rolling successor-release
+  state-key handoff (`--successor-of` + upgrade handoff) is not yet wired into
+  the CLI/HTTP host. Until then, changing the judge model, embedding model,
+  `JUDGE_CTX`, or moving from CPU to Confidential GPU requires logging a new
+  release, waiting out the 14-day `NOTICE` period with independent rebuilds, and
+  authorising a fresh line. (Scaling between Intel TDX CPU shapes such as
+  `c3-standard-8` → `c3-standard-22` with the same image requires no new
+  release.)
+
+See [network-operator-gcp.md](network-operator-gcp.md#b7-customizing-matching-models-context-length-and-vm-hardware)
+for exact build arguments and release flags.

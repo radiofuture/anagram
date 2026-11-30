@@ -635,7 +635,78 @@ Confidential GPU (such as an H100 Confidential Space VM):
      --commit "$(git rev-parse HEAD)"
    ```
 
-3. Launch Confidential Space GPU VMs (Intel TDX + Confidential H100) using the
-   new pinned image digest and `release-v2.json`. Google embeds the NVIDIA GPU
-   attestation inside `submods.nvidia_gpu` of the same PKI token, so
-   `GcpConfidentialSpacePlatform` requires zero code changes.
+3. Wait out the 14-day `NOTICE` period, collect independent rebuilder records,
+   and authorise a fresh line (`anagram enclave line`) for `release-v2.json`,
+   then launch Confidential Space GPU VMs (Intel TDX + Confidential H100 with
+   NVIDIA Confidential Computing enabled, using GCP's Confidential H100 machine
+   type and accelerator flags) pointed at the new pinned image digest. Google
+   embeds the NVIDIA GPU attestation inside `submods.nvidia_gpu` of the same PKI
+   token, so `GcpConfidentialSpacePlatform` requires zero code changes.
+   *(Rolling successor-release state-key handoff across different image digests
+   is not yet wired into the CLI/HTTP host, so switching from CPU to
+   Confidential GPU currently starts a fresh line.)*
+
+### B.7 Customizing matching models, context length, and VM hardware
+
+Every network operator or consortium can choose its own embedding model, LLM
+judge, context window, and Confidential Space machine size without changing any
+protocol code. Because model weights and environment defaults are baked
+read-only into the measured Docker image and pinned by SHA-256 in the release
+manifest, clients and witnesses automatically verify the exact models running:
+
+| Build arg / setting | Default | What it controls |
+| --- | --- | --- |
+| `EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Any ONNX embedding model supported by `fastembed` (e.g., `BAAI/bge-base-en-v1.5` or `BAAI/bge-large-en-v1.5`). |
+| `EMBED_DIM` | `384` | Vector dimension of `EMBED_MODEL` (`768` for `bge-base`, `1024` for `bge-large`). Verified fail-closed during `docker build` and at runtime via `ANAGRAM_ENCLAVE_EMBED_DIM`. |
+| `EMBED_MODEL_SHA256` | *(required in prod)* | Deterministic directory fingerprint (`sha256:...`) of `/models/embed`. |
+| `JUDGE_MODEL` | `Qwen2.5-3B-Instruct-Q4_K_M` | Release descriptor name for the stage-2 LLM judge (e.g., `Qwen2.5-14B-Instruct-Q4_K_M` or `Qwen2.5-32B-Instruct-Q4_K_M`). |
+| `JUDGE_MODEL_URL` / `JUDGE_MODEL_SHA256` | Qwen2.5 3B GGUF | HTTPS URL and 64-hex SHA-256 of any `llama.cpp`-compatible GGUF model file. |
+| `JUDGE_CTX` | `4096` | Context window (`ANAGRAM_ENCLAVE_JUDGE_CTX`, valid `512`..`131072`). Increase to `8192` or `16384` on larger RAM/GPU VMs if packs include rich archive context. |
+| `ACCEL` | `cpu` | `cpu` for Intel TDX CPU VMs (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=0`), or `cuda` for NVIDIA Confidential H100 GPU VMs (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1`). |
+
+Example build with a larger embedding model (`bge-large-en-v1.5`, 1024-dim), a
+14B GGUF judge, and an 8192-token context window on Confidential GPU:
+
+```sh
+docker build -f deploy/Dockerfile.enclave \
+  --platform linux/amd64 \
+  --build-arg ACCEL=cuda \
+  --build-arg PINS_FILE=network/pins.json \
+  --build-arg EMBED_MODEL=BAAI/bge-large-en-v1.5 \
+  --build-arg EMBED_DIM=1024 \
+  --build-arg EMBED_MODEL_SHA256="$EMBED_DIGEST" \
+  --build-arg JUDGE_MODEL=Qwen2.5-14B-Instruct-Q4_K_M \
+  --build-arg JUDGE_MODEL_URL="$JUDGE_URL" \
+  --build-arg JUDGE_MODEL_SHA256="$JUDGE_SHA256" \
+  --build-arg JUDGE_CTX=8192 \
+  -t "${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/enclave:v2-14b-cuda" \
+  .
+```
+
+Then pass the matching `--embed-model`, `--embed-digest`, `--judge-model`, and
+`--judge-digest` flags to `anagram enclave release` (and rebuild/cosign with
+your independent rebuilders).
+
+Operational notes:
+
+- **Scaling TDX CPU VMs:** Switching between `c3-standard-4`, `c3-standard-8`,
+  `c3-standard-22`, or `c3-standard-44` with the same image digest requires no
+  image rebuild or release change—all Intel TDX C3 shapes satisfy
+  `hwmodel=GCP_INTEL_TDX` and preserve writer ↔ standby handoff.
+- **Upgrading models or moving to Confidential GPU:** Rolling successor-release
+  state-key handoff (`--successor-of` + upgrade handoff) is not yet wired into
+  the CLI/HTTP host. Until then, changing the judge model, embedding model,
+  `JUDGE_CTX`, or moving CPU → Confidential GPU requires logging a new release,
+  waiting out the 14-day `NOTICE` period with independent rebuilds, and
+  authorising a fresh line.
+- **Alternative local inference server:** Advanced operators building a custom
+  image can also run a loopback-only OpenAI-compatible server inside the same
+  attested VM and set `ANAGRAM_ENCLAVE_JUDGE_URL=http://127.0.0.1:<port>`
+  (external URLs are refused fail-closed). Because release attestation pins
+  `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` on disk, the custom image's entrypoint must
+  itself guarantee that the loopback daemon loads that exact fingerprinted file.
+- **Non-GCP confidential hardware:** `spec/enclave-trust.md` and
+  `trust/profiles/` also implement verifiers for cloud VLEK-bound AMD SEV-SNP
+  (`raw-snp`, where on-prem VCEK is refused by Rule 9) and dev-only Intel TDX
+  (`raw-tdx`, refused in production by Rule 9), but `gcp-cs` is the only turnkey
+  deployment path today.

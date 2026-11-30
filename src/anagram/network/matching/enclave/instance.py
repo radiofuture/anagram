@@ -76,12 +76,13 @@ from anagram.network.matching.trust.bundle import make_bundle
 from anagram.network.matching.trust.clock import SignedClock
 from anagram.network.matching.trust.entries import entry_digest, sign_entry
 from anagram.network.matching.trust.issuance import Issuance, policy_limit
-from anagram.network.matching.trust.lines import latest_epoch, line_writer
+from anagram.network.matching.trust.lines import latest_epoch, lease_ended, line_writer
 from anagram.network.matching.trust.platform import Platform
 from anagram.network.matching.trust.profiles.gcp import TOKEN_RENEW as TOKEN_RENEW
 from anagram.network.matching.trust.roots import Roots, quorum_times
 
 RENEW_COOLDOWN = 60  # minimum seconds between automatic renewal attempts
+HOLDER_PRUNE_GRACE = 6 * 3_600  # grace period past 24h lease expiry before pruning a dead standby
 PREJUDGE_CUT_MARGIN = 120  # stop launching pre-judge 2 min before 23:00 UTC cut
 
 
@@ -353,7 +354,7 @@ class EnclaveInstance(HandoffSteps):
         if now is None:
             return None
         writer = line_writer(self.log.view(), self.line_id, self.roots)
-        if self.role == Role.WRITER and writer not in (self.instance_id, None):
+        if self.role in (Role.WRITER, Role.DRAINING) and writer not in (self.instance_id, None):
             self._retire()  # a failover named another holder (5.7)
             return None
         self._maybe_renew(now)
@@ -498,7 +499,8 @@ class EnclaveInstance(HandoffSteps):
     def _write_epoch(self, next_writer: str | None, holders: list[str] | None = None) -> None:
         if self.journal is None:
             raise Refused("unavailable", "no line state")
-        latest = latest_epoch(self.log.view(), self.line_id)
+        view = self.log.view()
+        latest = latest_epoch(view, self.line_id)
         if latest is not None and self.journal.cosigned < latest["counter"] < self.journal.counter:
             self.journal.cosign(latest["counter"])
         if (
@@ -521,7 +523,23 @@ class EnclaveInstance(HandoffSteps):
         }
         sealed = self.journal.seal(counter, canonical_json(self.journal.ledger.to_json()))
         if holders is None:
-            holders = latest["holders"] if latest else [self.instance_id]
+            if latest:
+                signed_now = self.signed.now(self.host.clock())
+                if signed_now is not None:
+                    keep = {self.instance_id}
+                    if next_writer is not None:
+                        keep.add(next_writer)
+                    n_entries = len(view.entries)
+                    prune_at = signed_now - HOLDER_PRUNE_GRACE
+                    holders = [
+                        h
+                        for h in latest["holders"]
+                        if h in keep or not lease_ended(view, self.line_id, h, n_entries, prune_at)
+                    ]
+                else:
+                    holders = list(latest["holders"])
+            else:
+                holders = [self.instance_id]
         fields = {
             "checkpoint": quorum_times(self.log.checkpoint(), self.roots)[0].hex(),
             "counter": counter,

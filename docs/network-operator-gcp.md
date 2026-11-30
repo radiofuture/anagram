@@ -16,8 +16,9 @@ The guide is split into two parts:
 - **[Part B — Matching Enclave on GCP Confidential Space (Intel TDX)](#part-b--matching-enclave-on-gcp-confidential-space-intel-tdx):**
   native x86-64 enclave image build and short-lived OAuth push, local operator
   key commands over SSH tunnel, booting writer + standby Intel TDX VMs against
-  GCS, live verification checklist, pausing idle VMs, and switching to
-  Confidential GPU later.
+  GCS, live verification checklist, pausing idle VMs, switching to Confidential
+  GPU, customizing models/hardware, and rolling enclave upgrades with zero state
+  loss.
 
 ## Architecture at a glance
 
@@ -142,7 +143,7 @@ the enclave VMs (`anagram-enclave`) can talk over internal ports:
 - Public ports `80` and `443` open to the control-plane VM (`anagram-infra`).
 - Internal ports `8780` (log write API) and `8782` (roster API) open **only**
   from `--source-tags=anagram-enclave` to `--target-tags=anagram-infra`.
-- Internal port `8790` (enclave HTTP relay & standby handoff) open **only**
+- Internal port `8790` (enclave HTTP relay, standby & rolling upgrade handoff) open **only**
   from `--source-tags=anagram-infra,anagram-enclave` to
   `--target-tags=anagram-enclave`.
 
@@ -411,6 +412,13 @@ uv run anagram enclave release \
   --commit "$(git rev-parse HEAD)"
 ```
 
+> **Safe production defaults (`gcp-cs`):** `anagram enclave release --profile gcp-cs`
+> defaults to `--min-people 15`, `--min-nodes 3`, and `--max-instances 4` (room
+> for V1 writer + V1 standby + V2 writer + V2 standby during a rolling upgrade).
+> Passing `--min-people < 15` or `--min-nodes < 3` on `gcp-cs` is refused unless
+> you explicitly pass `--allow-small-anonymity-set` (for a small staging or
+> pilot network only).
+>
 > **First bring-up tip:** The verifier automatically excludes the per-VM
 > containerd default `HOSTNAME=<submods.gce.instance_name>` so writer and
 > standby VMs share one Rule 1 measurement — do **not** add `HOSTNAME` to
@@ -612,8 +620,10 @@ Confidential GPU (such as an H100 Confidential Space VM):
    ```
 
 2. Push the new image with a short-lived OAuth token, capture its new
-   `IMAGE_DIGEST` and `image-config-cuda.json`, and log a new `gcp-cs` release
-   with `--gpu`, `--gpu-driver`, and `--gpu-vbios`:
+   `IMAGE_DIGEST` and `image-config-cuda.json`, and log a successor `gcp-cs`
+   release with `--successor-of ./network/release.json` (preserving your live
+   `line_id` and defaulting to `--max-instances 4`), `--gpu`, `--gpu-driver`,
+   and `--gpu-vbios`:
 
    ```sh
    uv run anagram enclave release \
@@ -622,6 +632,7 @@ Confidential GPU (such as an H100 Confidential Space VM):
      --key ./keys/operator/key.json \
      --log-url http://127.0.0.1:8780 \
      --out ./network/release-v2.json \
+     --successor-of ./network/release.json \
      --image-digest "$GPU_IMAGE_DIGEST" \
      --image-config ./image-config-cuda.json \
      --project-number "$PROJECT_NUMBER" \
@@ -635,16 +646,16 @@ Confidential GPU (such as an H100 Confidential Space VM):
      --commit "$(git rev-parse HEAD)"
    ```
 
-3. Wait out the 14-day `NOTICE` period, collect independent rebuilder records,
-   and authorise a fresh line (`anagram enclave line`) for `release-v2.json`,
-   then launch Confidential Space GPU VMs (Intel TDX + Confidential H100 with
-   NVIDIA Confidential Computing enabled, using GCP's Confidential H100 machine
-   type and accelerator flags) pointed at the new pinned image digest. Google
-   embeds the NVIDIA GPU attestation inside `submods.nvidia_gpu` of the same PKI
-   token, so `GcpConfidentialSpacePlatform` requires zero code changes.
-   *(Rolling successor-release state-key handoff across different image digests
-   is not yet wired into the CLI/HTTP host, so switching from CPU to
-   Confidential GPU currently starts a fresh line.)*
+3. Wait out the 14-day `NOTICE` period and collect independent rebuilder
+   records, confirm readiness with `anagram enclave upgrade-check`, and boot
+   your Confidential Space GPU VM (Intel TDX + Confidential H100 with NVIDIA
+   Confidential Computing enabled) using `anagram-upgrade-from` pointed at the
+   live CPU writer as described in
+   [B.8 Rolling enclave upgrade playbook](#b8-rolling-enclave-upgrade-playbook-zero-state-loss).
+   Google embeds the NVIDIA GPU attestation inside `submods.nvidia_gpu` of the
+   same PKI token, so `GcpConfidentialSpacePlatform` requires zero code changes
+   and the live line migrates from CPU to Confidential GPU with **zero state
+   loss**.
 
 ### B.7 Customizing matching models, context length, and VM hardware
 
@@ -707,12 +718,14 @@ Operational notes:
   `hwmodel=GCP_INTEL_TDX` and preserve writer ↔ standby handoff.
 - **Changing baked build args or moving to Confidential GPU:** Because Rule 1
   measures the image digest and baked `ENV` (and Rule 3 forbids runtime
-  `tee-env-*` overrides), and rolling successor-release state-key handoff
-  (`--successor-of` + upgrade handoff) is not yet wired into the CLI/HTTP host,
-  changing any baked `--build-arg` (`EMBED_MODEL`, `EMBED_DIM`, `JUDGE_MODEL`,
-  `JUDGE_CTX`, `MIN_SCORE`, `STAGE1_MAX_PEERS`, `JUDGE_TIMEOUT`, `CPU_SIMD`, or
-  `ACCEL`) currently requires logging a new release, waiting out the 14-day
-  `NOTICE` period with independent rebuilds, and authorising a fresh line.
+  `tee-env-*` overrides), changing any baked `--build-arg` (`EMBED_MODEL`,
+  `EMBED_DIM`, `JUDGE_MODEL`, `JUDGE_CTX`, `MIN_SCORE`, `STAGE1_MAX_PEERS`,
+  `JUDGE_TIMEOUT`, `CPU_SIMD`, or `ACCEL`) requires logging a successor release
+  with `--successor-of ./network/release.json`, waiting out the 14-day `NOTICE`
+  period with independent rebuilds, and performing a rolling upgrade handoff
+  (see [B.8 Rolling enclave upgrade playbook](#b8-rolling-enclave-upgrade-playbook-zero-state-loss))—preserving
+  all enrolled subjects, open proposals, decline history, and Tier-2 archives
+  with zero state loss.
 - **Alternative local inference server:** Advanced operators building a custom
   image can also run a loopback-only OpenAI-compatible server inside the same
   attested VM and set `ANAGRAM_ENCLAVE_JUDGE_URL=http://127.0.0.1:<port>`
@@ -724,3 +737,126 @@ Operational notes:
   SEV-SNP (`raw-snp`, where on-prem VCEK is refused by Rule 9) and dev-only
   Intel TDX (`raw-tdx`, refused in production by Rule 9), but `gcp-cs` is the
   only turnkey deployment path today.
+
+### B.8 Rolling enclave upgrade playbook (zero state loss)
+
+When upgrading code, models, matching parameters, or moving from CPU to
+Confidential GPU on a live `gcp-cs` network, perform a cryptographic
+successor-release handoff so every enrolled subject, open proposal, decline
+record, and Tier-2 archive survives intact with zero `total_loss`:
+
+1. **Build and push the V2 enclave image** following [B.1](#b1-build-natively-on-an-x86-64-vm--push-with-short-lived-oauth),
+   recording `$IMAGE_DIGEST_V2`, `image-config-v2.json`, and
+   `model-digests-v2.json`.
+
+2. **Log the V2 successor release** over your local SSH tunnel using
+   `--successor-of ./network/release.json`. Passing the prior `release.json`
+   file automatically extracts `successor_of` (V1's entry digest) and inherits
+   the live `line_id`, runs `check_successor()` pre-flight before appending,
+   and defaults to `--max-instances 4` (room for V1 writer + V1 standby + V2
+   writer + V2 standby) and safe production anonymity minimums
+   (`--min-people 15 --min-nodes 3`):
+
+   ```sh
+   uv run anagram enclave release \
+     --profile gcp-cs \
+     --network-dir ./network \
+     --key ./keys/operator/key.json \
+     --log-url http://127.0.0.1:8780 \
+     --out ./network/release-v2.json \
+     --successor-of ./network/release.json \
+     --max-instances 4 \
+     --image-digest "$IMAGE_DIGEST_V2" \
+     --image-config ./image-config-v2.json \
+     --project-number "$PROJECT_NUMBER" \
+     --zone "$ZONE" \
+     --hwmodel GCP_INTEL_TDX \
+     --swversion 251100 \
+     --tcb-eval-number 19 \
+     --tcb-status UpToDate \
+     --tcb-status SWHardeningNeeded \
+     --embed-model BAAI/bge-small-en-v1.5 \
+     --embed-digest "$EMBED_DIGEST_V2" \
+     --judge-model Qwen2.5-3B-Instruct-Q4_K_M \
+     --judge-digest "$JUDGE_DIGEST_V2" \
+     --commit "$(git rev-parse HEAD)"
+   ```
+
+   *(If you pass a raw 64-hex digest to `--successor-of` instead of a file path,
+   you must also pass `--line-id <32-hex>` explicitly. For a small staging/pilot
+   network with `--min-people < 15` or `--min-nodes < 3`, add
+   `--allow-small-anonymity-set`.)*
+
+   Copy `./network/release-v2.json` to `./public/release-v2.json` on the
+   control-plane VM so Caddy serves it at
+   `https://log.example.org/release-v2.json` without disturbing V1's
+   `release.json`.
+
+3. **Wait out the 14-day `NOTICE` period and independent rebuilds.** Both
+   pinned rebuilders must log matching `enclave_rebuild` entries at or before
+   `not_before`, and signed log time must pass `not_before`.
+
+4. **Run the read-only pre-flight check** before booting V2:
+
+   ```sh
+   uv run anagram enclave upgrade-check \
+     --network-dir ./network \
+     --log-url http://127.0.0.1:8780 \
+     --release ./network/release-v2.json
+   ```
+
+   `upgrade-check` verifies the 14-day `NOTICE` window, both rebuilders,
+   `successor_of` continuity against the live writer's release, and
+   `max_instances` headroom—exiting non-zero if anything is not yet ready.
+
+5. **Boot the V2 successor VM** with `anagram-upgrade-from` pointed at the live
+   V1 writer (mutually exclusive with `anagram-first-line` and
+   `anagram-standby-of`), sharing the **same** GCS bucket prefix
+   (`gs://${BUCKET}/line-1`):
+
+   ```sh
+   export PINNED_IMAGE_V2="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/enclave@${IMAGE_DIGEST_V2}"
+
+   gcloud compute instances create anagram-enclave-v2-a \
+     --project="$PROJECT_ID" \
+     --zone="$ZONE" \
+     --machine-type=c3-standard-8 \
+     --confidential-compute-type=TDX \
+     --maintenance-policy=TERMINATE \
+     --shielded-secure-boot \
+     --image-project=confidential-space-images \
+     --image-family=confidential-space \
+     --service-account="$ENCLAVE_SA" \
+     --scopes=cloud-platform \
+     --tags=anagram-enclave \
+     --private-network-ip=10.128.0.12 \
+     --metadata="tee-image-reference=${PINNED_IMAGE_V2},tee-restart-policy=Never,anagram-snapshots=gs://${BUCKET}/line-1,anagram-log-url=http://10.128.0.2:8780,anagram-roster-url=http://10.128.0.2:8782,anagram-release-url=https://log.example.org/release-v2.json,anagram-upgrade-from=http://10.128.0.10:8790"
+   ```
+
+   *(For manual non-metadata launches, pass `--upgrade-from http://10.128.0.10:8790`
+   to `anagram enclave serve`.)*
+
+6. **Verify clean cutover and retire V1:**
+   - V2 registers its attested instance key, requests the state key from V1 at
+     `POST /v1/handoff/upgrade` (V1 verifies V2's attestation, `successor_of`,
+     14-day `NOTICE`, and rebuilders, cancels any in-flight sweep, and enters
+     `draining`), accepts the sealed state key, and posts its signed `ready`
+     note to `POST /v1/handoff/upgrade/ready` (automatically retried on
+     transient network errors).
+   - V1 seals the final state epoch naming `next_writer=<V2_INSTANCE_ID>` and
+     transitions to `retired` (wiping keys and vectors from RAM).
+   - Once the transparency log cosigns that epoch, V2 loads the latest snapshot
+     from GCS, rebuilds its in-RAM Tier-2 archive index, and promotes to
+     `writer`:
+
+   ```sh
+   curl -sf http://10.128.0.10:8790/healthz   # expects "role": "retired"
+   curl -sf http://10.128.0.12:8790/healthz   # expects "role": "writer"
+   ```
+
+7. **Boot a V2 standby** with `anagram-standby-of=http://10.128.0.12:8790` and
+   `anagram-release-url=https://log.example.org/release-v2.json`, update
+   `ANAGRAM_ENCLAVE_URLS` on community nodes to point at the V2 VMs, confirm
+   `anagram node enclave status` reports `enclave: attested`, atomically move
+   `./public/release-v2.json` to `./public/release.json` if desired, and delete
+   the retired V1 VMs.

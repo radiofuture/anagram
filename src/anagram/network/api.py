@@ -19,6 +19,7 @@ from anagram.network.formats.labitem import MAX_TITLE as MAX_ITEM_TITLE
 from anagram.network.formats.labkey import invite_recipient
 from anagram.network.formats.labsettings import OAUTH_PROVIDERS
 from anagram.network.formats.pack import email_id, known_tag, person_id
+from anagram.network.formats.strict import Refused
 from anagram.network.formats.vault import PUBLIC
 from anagram.network.groups.app.labcontext import AppLabs
 from anagram.network.groups.app.labkeys import LabKeys, invite_device
@@ -52,7 +53,12 @@ from anagram.network.matching.hosting.runtime import Ticker
 from anagram.network.matching.hosting.runtime import serve as serve_service
 from anagram.network.matching.hosting.runtime import setup_logging as setup_service_logging
 from anagram.network.matching.hosting.tools.network import NetworkDir, init_network, witness_name
-from anagram.network.matching.hosting.tools.operator import Operator, ReleaseFile
+from anagram.network.matching.hosting.tools.operator import (
+    Operator,
+    ReleaseFile,
+    check_upgrade_readiness,
+    resolve_successor,
+)
 from anagram.network.matching.hosting.witness import witness_app
 from anagram.network.matching.node.control import control_router
 from anagram.network.matching.node.credentials import credential_router
@@ -92,11 +98,13 @@ __all__ = [
     "NetworkDir",
     "Operator",
     "Pins",
+    "Refused",
     "ReleaseFile",
     "RosterService",
     "RosterStore",
     "Ticker",
     "TransparencyLog",
+    "check_upgrade_readiness",
     "enclave_app",
     "fingerprint_model_path",
     "init_network",
@@ -105,6 +113,7 @@ __all__ = [
     "open_snapshot_stores",
     "parse_image_config",
     "parse_strict_json",
+    "resolve_successor",
     "roster_app",
     "serve_service",
     "setup_service_logging",

@@ -1,10 +1,12 @@
-"""One enclave instance as a process (`anagram enclave serve --profile simulated`).
+"""One enclave instance as a process (`anagram enclave serve --profile simulated|gcp-cs`).
 
     POST /v1/relay/{uploads,known,answers}, GET /v1/relay/receipts/{d},
     GET  /v1/relay/slots/{day}, GET /v1/attestation     the relay API (node -> enclave)
-    POST /v1/handoff/standby  {"document"} -> {"message"}  a standby asks the writer (5.3)
-    POST /v1/handoff/finish   {"ready"}                   the writer adds the holder
-    GET  /healthz             {"status", "role", "instance_id", "line_id", "counter", "cosigned"}
+    POST /v1/handoff/standby        {"document"} -> {"message"}      a standby asks the writer (5.3)
+    POST /v1/handoff/finish         {"ready"}                        the writer adds the holder
+    POST /v1/handoff/upgrade        {"document", "release"} -> {"message"}  successor asks writer
+    POST /v1/handoff/upgrade/ready  {"ready"} -> {"retired", "next_writer"} writer hands off & retires
+    GET  /healthz                   {"status", "role", "instance_id", "line_id", "counter", "cosigned"}
 
 `EnclaveHost` is the untrusted operator code around one `EnclaveInstance`:
 the disk for sealed snapshots (`DiskSnapshots`), the log and the control
@@ -42,7 +44,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Response
+from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from anagram.core.canonical import JsonObject, canonical_json
@@ -64,14 +66,18 @@ from anagram.network.matching.hosting.clients import (
     HttpLog,
     read_bounded_response,
 )
+from anagram.network.matching.hosting.gce_config import parse_strict_json
 from anagram.network.matching.hosting.runtime import Ticker, event
 from anagram.network.matching.hosting.tools.operator import ReleaseFile
+from anagram.network.matching.trust.lines import line_writer
 from anagram.network.matching.trust.platform import Platform
 from anagram.network.matching.trust.profiles.simulated import PROFILE, SimulatedPlatform
 from anagram.network.matching.trust.roots import Roots
 
 TICK_SECONDS = 2.0
 SWEEP_FAIL_COOLDOWN = 30  # minimum seconds before respawning a failing background sweep
+MAX_UPGRADE_REQUEST_BYTES = 256 * 1024
+MAX_UPGRADE_READY_BYTES = 64 * 1024
 PREJUDGE_INTERVAL = 300  # minimum seconds between background pre-judge passes
 RECORD_AAD = b"anagram/v1/enclave/simulated-record"
 log = logging.getLogger("anagram.services.enclave")
@@ -303,6 +309,7 @@ class EnclaveHost:
     instance: EnclaveInstance
     sealed: RecordSeal
     standby_of: httpx.Client | None = None  # the writer, for a standby
+    upgrade_from: httpx.Client | None = None  # the old writer, for a rolling upgrade successor
     lock: threading.RLock = field(default_factory=threading.RLock)
     # What `close` closes: the HTTP clients of the log and the control feed.
     closers: list[Callable[[], None]] = field(default_factory=list)
@@ -311,6 +318,7 @@ class EnclaveHost:
     _role: str = field(init=False, default="")
     _health: JsonObject = field(init=False, default_factory=dict)
     _last_cold_boot_attempt: int | None = field(default=None, init=False, repr=False)
+    _pending_upgrade_ready: JsonObject | None = field(default=None, init=False, repr=False)
     _sweep_in_flight: bool = field(default=False, init=False, repr=False)
     _sweep_thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _sweep_cancel: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
@@ -333,6 +341,8 @@ class EnclaveHost:
     _closing: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.standby_of is not None and self.upgrade_from is not None:
+            raise ValueError("standby_of and upgrade_from cannot both be set")
         self.front = LockedFront(self.instance.release, [self.instance], self.lock)
         self._role = self.instance.role
         self._health = self._read_health()
@@ -355,6 +365,8 @@ class EnclaveHost:
         blobs: MutableMapping[str, bytes] | None = None,
         engines: EngineFactory | None = None,
         closers: Sequence[Callable[[], None]] = (),
+        standby_of: httpx.Client | None = None,
+        upgrade_from: httpx.Client | None = None,
     ) -> EnclaveHost:
         """The instance of `state_dir`: the sealed record of an earlier run,
         or a new instance with new keys. `snapshots` is the directory of the
@@ -382,7 +394,13 @@ class EnclaveHost:
         else:
             inst = EnclaveInstance(rel, resolved_platform, roots, host, release.line_id, factory)
             event(log, "created", instance_id=inst.instance_id)
-        return cls(inst, resolved_seal, closers=[log_client.http.close, feed.close, *closers])
+        return cls(
+            inst,
+            resolved_seal,
+            standby_of=standby_of,
+            upgrade_from=upgrade_from,
+            closers=[log_client.http.close, feed.close, *closers],
+        )
 
     def save(self) -> None:
         with self.lock:
@@ -396,6 +414,10 @@ class EnclaveHost:
         """Log the instance key (a new instance), and start the line if this
         is its first instance."""
         with self.lock:
+            if first_line and self.upgrade_from is not None:
+                raise ValueError("first_line cannot be combined with upgrade_from")
+            if self.standby_of is not None and self.upgrade_from is not None:
+                raise ValueError("standby_of and upgrade_from cannot both be set")
             self.first_line = first_line
             inst = self.instance
             if inst.document is None:
@@ -444,17 +466,44 @@ class EnclaveHost:
     def tick(self) -> None:
         # The new entries come in before the lock: under it, a log read
         # fetches only the checkpoint and what was added since.
-        self.instance.host.log.view()
+        view = self.instance.host.log.view()
         with self.lock:
             self._cold_boot_step()
             self.save()
-            ask = self.standby_of is not None and self.instance.role == Role.NEW
+            ask_standby = self.standby_of is not None and self.instance.role == Role.NEW
+            ask_upgrade = self.upgrade_from is not None and self.instance.role == Role.NEW
+            already_named_writer = (
+                isinstance(self.instance, EnclaveInstance)
+                and line_writer(view, self.instance.line_id, self.instance.roots)
+                == self.instance.instance_id
+            )
+            pending_ready = (
+                self._pending_upgrade_ready
+                if (
+                    self.upgrade_from is not None
+                    and self.instance.role == Role.HOLDER
+                    and not already_named_writer
+                )
+                else None
+            )
             document = self.instance.document
-        if ask and self.standby_of is not None and document is not None:
+            release_entry = self.instance.release.entry if ask_upgrade else None
+        if ask_standby and self.standby_of is not None and document is not None:
             self._ask_for_standby(self.standby_of, document)
+        elif (
+            ask_upgrade
+            and self.upgrade_from is not None
+            and document is not None
+            and release_entry is not None
+        ):
+            self._ask_for_upgrade(self.upgrade_from, document, release_entry)
+        elif pending_ready is not None and self.upgrade_from is not None:
+            self._send_upgrade_ready(self.upgrade_from, pending_ready)
         with self.lock:
             if isinstance(self.instance, EnclaveInstance):
                 signed_now = self.instance.tick_host()
+                if self.instance.role != Role.HOLDER and self._pending_upgrade_ready is not None:
+                    self._pending_upgrade_ready = None
                 self._prune_prejudged_state_locked()
                 self._cancel_stale_sweep_locked()
                 self._cancel_stale_prejudge_locked(signed_now)
@@ -732,6 +781,8 @@ class EnclaveHost:
 
     def finish_standby(self, note: object) -> None:
         with self.lock:
+            if self.instance.role != Role.WRITER:
+                raise Refused("handoff_not_successor", "no standby handoff in progress")
             try:
                 sid = self.instance.check_ready(note)
                 self.instance.finish_hand_off(sid)
@@ -739,6 +790,99 @@ class EnclaveHost:
                 self._cancel_stale_sweep_locked()
                 self._cancel_stale_prejudge_locked()
             self.save()
+
+    # ---- rolling upgrade handoff (5.3) -------------------------------------
+
+    def _ask_for_upgrade(
+        self, writer: httpx.Client, document: JsonObject, release: JsonObject
+    ) -> None:
+        """A new successor-release instance asks the old writer for the state
+        key and immediately delivers its signed `ready` note. All HTTP calls
+        run without holding `self.lock`."""
+        try:
+            with writer.stream(
+                "POST",
+                "/v1/handoff/upgrade",
+                json={"document": document, "release": release},
+                headers=IDENTITY_HEADERS,
+            ) as r:
+                if r.status_code != 200:
+                    event(log, "upgrade_refused", logging.WARNING, status=r.status_code)
+                    return
+                raw = read_bounded_response(
+                    r, max_bytes=MAX_HANDOFF_RESPONSE_BYTES, label="upgrade handoff"
+                )
+            parsed = parse_strict_json(raw, "upgrade handoff")
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("message"), dict):
+                raise ValueError("upgrade handoff response missing message")
+            msg: JsonObject = parsed["message"]
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            event(log, "upgrade_refused", logging.WARNING, status=0)
+            return
+        with self.lock:
+            if self.instance.role != Role.NEW:
+                return
+            try:
+                self.instance.accept_hand_off(msg)
+            except Refused as exc:
+                event(log, "upgrade_accept_refused", logging.WARNING, error=exc.code)
+                return
+            note = self.instance.ready(msg)
+            self._pending_upgrade_ready = note
+            self.save()
+        self._send_upgrade_ready(writer, note)
+
+    def _send_upgrade_ready(self, writer: httpx.Client, note: JsonObject) -> None:
+        """Send the signed `ready` note to `/v1/handoff/upgrade/ready`. Clears
+        `_pending_upgrade_ready` only on HTTP 200 so transient failures are
+        retried on subsequent ticks."""
+        status = 0
+        try:
+            with writer.stream(
+                "POST",
+                "/v1/handoff/upgrade/ready",
+                json={"ready": note},
+                headers=IDENTITY_HEADERS,
+            ) as r:
+                status = r.status_code
+                if status == 200:
+                    read_bounded_response(
+                        r, max_bytes=MAX_HANDOFF_RESPONSE_BYTES, label="upgrade ready"
+                    )
+        except (httpx.HTTPError, ValueError):
+            event(log, "upgrade_ready_retry", logging.WARNING, status=status)
+            return
+        if status == 200:
+            with self.lock:
+                if self._pending_upgrade_ready == note:
+                    self._pending_upgrade_ready = None
+                self.save()
+            event(log, "upgrade_ready", status=status, role=self.instance.role)
+        else:
+            event(log, "upgrade_ready_retry", logging.WARNING, status=status)
+
+    def give_upgrade(self, document: JsonObject, release: JsonObject) -> JsonObject:
+        with self.lock:
+            try:
+                msg = self.instance.hand_off(document, release, standby=False)
+            finally:
+                self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
+            self.save()
+            return msg
+
+    def finish_upgrade(self, note: object) -> str:
+        with self.lock:
+            if self.instance.role != Role.DRAINING:
+                raise Refused("handoff_not_successor", "no upgrade handoff in progress")
+            try:
+                sid = self.instance.check_ready(note)
+                self.instance.finish_hand_off()
+            finally:
+                self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
+            self.save()
+            return sid
 
     def close(self) -> None:
         """Cooperatively cancel/join any in-flight sweep or pre-judge, close
@@ -756,6 +900,8 @@ class EnclaveHost:
         callbacks = list(self.closers)
         if self.standby_of is not None:
             callbacks.append(self.standby_of.close)
+        if self.upgrade_from is not None:
+            callbacks.append(self.upgrade_from.close)
         if isinstance(self.instance, EnclaveInstance):
             judge_close = getattr(self.instance.matching.match.engines.judge, "close", None)
             if callable(judge_close):
@@ -790,6 +936,78 @@ class EnclaveHost:
         }
 
 
+async def _read_bounded_json_body(request: Request, max_bytes: int, label: str) -> JsonObject:
+    """Read a strictly bounded, uncompressed, strict JSON object request body."""
+    for enc_header in request.headers.getlist("content-encoding"):
+        for part in enc_header.split(","):
+            if part.strip().lower() not in ("", "identity"):
+                raise HTTPException(400, {"code": "bad_request"})
+    for raw_len in request.headers.getlist("content-length"):
+        stripped = raw_len.strip()
+        if stripped.isascii() and stripped.isdigit() and int(stripped) > max_bytes:
+            raise HTTPException(413, {"code": "too_large"})
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, {"code": "too_large"})
+        chunks.append(chunk)
+    try:
+        parsed = parse_strict_json(b"".join(chunks), label)
+    except ValueError as exc:
+        raise HTTPException(400, {"code": "bad_request"}) from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(400, {"code": "bad_request"})
+    return parsed
+
+
+def _register_handoff_routes(app: FastAPI, host: EnclaveHost) -> None:
+    @app.post("/v1/handoff/standby")
+    def standby(body: JsonObject = Body(...)) -> JsonObject:
+        document: Any = body.get("document")  # untrusted: the hand-off checks it
+        try:
+            return {"message": host.give_standby(document)}
+        except Refused as exc:  # the checks are total on any document
+            raise HTTPException(409, {"code": exc.code}) from exc
+
+    @app.post("/v1/handoff/finish")
+    def finish(body: JsonObject = Body(...)) -> JsonObject:
+        try:
+            host.finish_standby(body.get("ready"))  # untrusted: `check_ready` is total
+        except Refused as exc:
+            raise HTTPException(409, {"code": exc.code}) from exc
+        return {"role": host.instance.role}
+
+    @app.post("/v1/handoff/upgrade")
+    async def upgrade(request: Request) -> JsonObject:
+        body = await _read_bounded_json_body(request, MAX_UPGRADE_REQUEST_BYTES, "upgrade handoff")
+        if set(body) != {"document", "release"}:
+            raise HTTPException(400, {"code": "bad_request"})
+        document: Any = body["document"]
+        release: Any = body["release"]
+        if not isinstance(document, dict) or not isinstance(release, dict):
+            raise HTTPException(400, {"code": "bad_request"})
+        try:
+            msg = await run_in_threadpool(host.give_upgrade, document, release)
+        except Refused as exc:
+            raise HTTPException(409, {"code": exc.code}) from exc
+        return {"message": msg}
+
+    @app.post("/v1/handoff/upgrade/ready")
+    async def upgrade_ready(request: Request) -> JsonObject:
+        body = await _read_bounded_json_body(request, MAX_UPGRADE_READY_BYTES, "upgrade ready")
+        if set(body) != {"ready"}:
+            raise HTTPException(400, {"code": "bad_request"})
+        try:
+            sid = await run_in_threadpool(host.finish_upgrade, body["ready"])
+        except Refused as exc:
+            raise HTTPException(409, {"code": exc.code}) from exc
+        return {"retired": True, "next_writer": sid}
+
+
 def enclave_app(
     host: EnclaveHost, first_line: bool = False, tick_every: float = TICK_SECONDS
 ) -> FastAPI:
@@ -813,22 +1031,7 @@ def enclave_app(
         lifespan=lifespan,
     )
     app.include_router(relay_router(host.front))
-
-    @app.post("/v1/handoff/standby")
-    def standby(body: JsonObject = Body(...)) -> JsonObject:
-        document: Any = body.get("document")  # untrusted: the hand-off checks it
-        try:
-            return {"message": host.give_standby(document)}
-        except Refused as exc:  # the checks are total on any document
-            raise HTTPException(409, {"code": exc.code}) from exc
-
-    @app.post("/v1/handoff/finish")
-    def finish(body: JsonObject = Body(...)) -> JsonObject:
-        try:
-            host.finish_standby(body.get("ready"))  # untrusted: `check_ready` is total
-        except Refused as exc:
-            raise HTTPException(409, {"code": exc.code}) from exc
-        return {"role": host.instance.role}
+    _register_handoff_routes(app, host)
 
     @app.get("/healthz")
     def health(response: Response) -> JsonObject:

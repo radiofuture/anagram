@@ -27,9 +27,10 @@ from anagram.local.api import (
     shown,
     space_of,
 )
-from anagram.models import ModelError, profile, recipients
+from anagram.models import ModelError, local_detect, profile, recipients
 from anagram.models.budget import ledger_path, ledger_state
 from anagram.models.ledger import BudgetLedger, EngineError, usd_text
+from anagram.models.ollama_client import DEFAULT_URL as OLLAMA_DEFAULT_URL
 from anagram.models.ollama_client import OllamaClient, OllamaError
 from anagram.shell.client import lab_context
 from anagram.shell.ui.errors import UIError
@@ -54,7 +55,7 @@ MESSAGES = {
     "model_not_installed": "Ollama does not have this model. Install it with Ollama first.",
     "no_key": "This model has no key.",
     "no_route": "Name the provider that OpenRouter must use.",
-    "not_loopback": "Ollama must run on this computer.",
+    "not_loopback": "Local models must run on this computer.",
     "sdk_not_installed": "The Anthropic library is not installed on this computer.",
     "unreachable": "Anagram cannot reach the model.",
     "url_not_https": "The address must start with https://.",
@@ -68,6 +69,13 @@ def sentence(code: str | None) -> str | None:
 
 def _refused(method: str, url: str, body: dict | None, timeout: float) -> Any:
     raise OllamaError("no Ollama client in this UI")
+
+
+class _UnavailableTransport:
+    def request(
+        self, method: str, url: str, headers: dict, body: bytes | None, timeout: float
+    ) -> tuple[int, dict, bytes]:
+        raise OSError("local model detection is off in this UI")
 
 
 class ModelsUI:
@@ -284,6 +292,139 @@ class ModelsUI:
             cfg, lab = self.load(client, idx)
             cfg, found = self.adopt_local(client, idx, cfg)
             return self._view(client, idx, cfg, lab, found)
+
+    def detect_local(self) -> dict:
+        """Probe loopback local LLM servers (Ollama, LM Studio, llama-server,
+        mlx_lm/vLLM). Runs completely off `ui.lock` with zero external traffic."""
+        if not self.ui.joined():
+            raise UIError(409, "Join a community first.")
+        if self.transport is not None:
+            servers = local_detect.detect_local_servers(transport=self.transport)
+        elif self.ui.ollama is None:
+            servers = local_detect.detect_local_servers(transport=_UnavailableTransport())
+        elif self.ui.ollama.transport is not None:
+            servers = local_detect.detect_local_servers(
+                transport=_UnavailableTransport(), ollama_client=self.ui.ollama
+            )
+        else:
+            servers = local_detect.detect_local_servers()
+        return {"servers": servers}
+
+    def test_local(self, body: object) -> dict:
+        """Validate a loopback local server URL and send a tiny structured JSON
+        ping through Anagram's real provider adapter (off `ui.lock`)."""
+        if not self.ui.joined():
+            raise UIError(409, "Join a community first.")
+        if not isinstance(body, dict) or not set(body) <= {
+            "provider",
+            "base_url",
+            "model",
+            "api_key",
+        }:
+            raise UIError(400, "Bad request.")
+        provider = body.get("provider")
+        raw_url = body.get("base_url")
+        if provider == "ollama" and not raw_url:
+            raw_url = OLLAMA_DEFAULT_URL
+        model = body.get("model")
+        api_key = body.get("api_key")
+        if not isinstance(provider, str) or not isinstance(model, str):
+            raise UIError(400, MESSAGES["invalid_profile"])
+        try:
+            normalized = local_detect.check_loopback_url(raw_url, provider=provider)
+        except ModelError as exc:
+            raise UIError(400, sentence(exc.code) or FALLBACK) from None
+        ollama_client = (
+            self.ui.ollama
+            if provider == "ollama" and self.transport is None and self.ui.ollama is not None
+            else None
+        )
+        try:
+            result = local_detect.test_local_model(
+                provider,
+                normalized,
+                model,
+                api_key=api_key,
+                transport=self.transport,
+                ollama_client=ollama_client,
+            )
+        except ModelError as exc:
+            raise UIError(400, sentence(exc.code) or FALLBACK) from None
+        detail = "The model answered." if result["ok"] else (sentence(result["detail"]) or FALLBACK)
+        return {
+            "base_url": normalized,
+            "detail": detail,
+            "latency_ms": result["latency_ms"],
+            "ok": result["ok"],
+        }
+
+    def connect_local(self, body: object) -> dict:
+        """Validate a strictly loopback local LLM server, save its profile into
+        `mprofile`, store any optional local API key in the keystore, and assign
+        it to `draft` (and optionally `understand` / `ask`) so `_local_draft_model`
+        picks it up immediately with `external == False`."""
+        allowed = {"provider", "base_url", "model", "label", "api_key", "tasks"}
+        if not isinstance(body, dict) or not set(body) <= allowed:
+            raise UIError(400, "Bad request.")
+        provider = body.get("provider")
+        raw_url = body.get("base_url")
+        if provider == "ollama" and not raw_url:
+            raw_url = OLLAMA_DEFAULT_URL
+        model_raw = body.get("model")
+        label_raw = body.get("label")
+        api_key = body.get("api_key")
+        tasks_raw = body.get("tasks")
+        if not isinstance(provider, str) or not isinstance(model_raw, str):
+            raise UIError(400, MESSAGES["invalid_profile"])
+        model_name = model_raw.strip()
+        if not model_name:
+            raise UIError(400, MESSAGES["invalid_profile"])
+        try:
+            normalized = local_detect.check_loopback_url(raw_url, provider=provider)
+        except ModelError as exc:
+            raise UIError(400, sentence(exc.code) or FALLBACK) from None
+        if tasks_raw is None:
+            tasks = list(profile.LOCAL_TASKS)
+        elif (
+            isinstance(tasks_raw, list)
+            and tasks_raw
+            and all(isinstance(t, str) and t in profile.LOCAL_TASKS for t in tasks_raw)
+        ):
+            tasks = list(dict.fromkeys(["draft", *tasks_raw]))
+        else:
+            raise UIError(400, MESSAGES["invalid_use"])
+        label = (
+            label_raw.strip() if isinstance(label_raw, str) and label_raw.strip() else model_name
+        )
+        profile_data: dict[str, Any] = {
+            "label": label,
+            "model": model_name,
+            "provider": provider,
+        }
+        if provider == "openai_compatible" or normalized != OLLAMA_DEFAULT_URL:
+            profile_data["base_url"] = normalized
+
+        saved: list[str] = []
+
+        def change(client: Any, idx: Any, cfg: profile.ModelConfig) -> profile.ModelConfig:
+            p = profile.make_profile(profile_data)
+            if profile.build(p).external:
+                raise ModelError("not_loopback")
+            existing = cfg.profiles.get(p.id)
+            if existing is not None and existing.origin != "member":
+                raise UIError(409, "Your lab already defines a model with this name.")
+            if api_key is not None and (not isinstance(api_key, str) or api_key.strip()):
+                profile.set_key(client.keystore, p.id, api_key)  # type: ignore[arg-type]
+            cfg = profile.put_profile(cfg, p)
+            profile.forget_health(idx, p.id)
+            for task in tasks:
+                cfg = profile.set_use(cfg, task, p.id)
+            saved.append(p.id)
+            return cfg
+
+        view = self._edit(change)
+        self.ui.publish("enclave.changed", {})
+        return {**view, "saved": saved[0]}
 
     def set_lab_models(self, lab_id: str, body: object) -> dict:
         """The model of a lab, set by a PI or an admin: `{"profile": Profile

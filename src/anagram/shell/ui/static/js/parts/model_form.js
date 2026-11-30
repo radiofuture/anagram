@@ -13,6 +13,7 @@ import { ActionButton, Check, CheckList, ChoiceGroup, ErrorLine, Field, TextInpu
 
 export const WHERE = ['local', 'university', 'cloud'];
 export const CLOUD = ['anthropic', 'openai', 'openrouter'];
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 // Neutral starting values for each cloud provider; placeholders give examples.
 const START = {
   anthropic: { model: '' },
@@ -20,10 +21,28 @@ const START = {
   openrouter: { model: '', route: 'anthropic' },
 };
 
+/** True if `url` points strictly to a loopback host on this computer. */
+export function isLoopbackUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The place of Profile JSON (or of no profile: a model on each computer). */
 export function whereOf(p) {
   if (!p || p.provider === 'ollama') return 'local';
-  return p.provider === 'openai_compatible' ? 'university' : 'cloud';
+  if (p.provider === 'openai_compatible') {
+    if (p.external === false || isLoopbackUrl(p.base_url)) return 'local';
+    return 'university';
+  }
+  return 'cloud';
 }
 
 function hostOf(url) {
@@ -54,6 +73,7 @@ function leaves(where, provider, lab, labText) {
  */
 export function ModelForm({
   ollama,
+  localSlot = null,
   start,
   lab = false,
   labText = false,
@@ -127,7 +147,10 @@ export function ModelForm({
   let fields = null;
   let ready = true;
   if (where === 'local' && !lab) {
-    if (!ollama?.available || !installed.length) {
+    if (localSlot) {
+      ready = false;
+      fields = localSlot;
+    } else if (!ollama?.available || !installed.length) {
       ready = false;
       const none = !ollama?.available;
       fields = html`

@@ -557,6 +557,15 @@ function MatchingPanel({ s }) {
         showRefresh=${!s.on}
         refreshBusy=${draftBusy}
         onRefresh=${draftFromWork} />
+      ${
+        s.draft_mode === 'basic' &&
+        html`
+        <p class="rf-ui-help ag-nm-basic-note">
+          ${tx('netmatch.basic_mode_note', {
+            link: html`<a class="ag-nm-scope-link" href=${href('account', {}, { section: 'models-title' })}>${t('netmatch.basic_mode_link')}</a>`,
+          })}
+        </p>`
+      }
       <${MatchingReach} value=${reach} busy=${scopeBusy} onChange=${onChangeScope} />
       ${
         pendingAmbient &&

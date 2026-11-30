@@ -28,6 +28,7 @@ from anagram.core.nodeapi import NodeHTTPError
 from anagram.identity.api import clear_session
 from anagram.local.api import (
     TRUST_DISCOVERABLE,
+    DeterministicProfileModel,
     LocalIndex,
     ProfileLens,
     SqliteLensCache,
@@ -135,7 +136,13 @@ def _trust_policy(c, idx) -> TrustPolicy:
     return TrustStore(idx.store, device.subject, [device.device_key().public_bytes()]).current()
 
 
-def _items_fingerprint(items, *, default_scope: str | None = None) -> str:
+def _items_fingerprint(
+    items,
+    *,
+    default_scope: str | None = None,
+    draft_mode: str | None = None,
+    model_id: str | None = None,
+) -> str:
     parts = sorted(
         f"{i.id}\x1f{i.role}\x1f{i.date}\x1f{i.tier}\x1f{i.bucket}\x1f{i.origin}\x1f"
         f"{i.artifact_class}\x1f{i.polarity or ''}\x1f{','.join(i.topics)}\x1f"
@@ -145,6 +152,8 @@ def _items_fingerprint(items, *, default_scope: str | None = None) -> str:
     )
     if default_scope is not None:
         parts.append(f"__default_scope__\x1f{default_scope}")
+    if draft_mode is not None or model_id is not None:
+        parts.append(f"__draft_model__\x1f{draft_mode or ''}\x1f{model_id or ''}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
@@ -205,6 +214,19 @@ def _local_draft_model(ui: UIService, c, idx):
     if model is None or getattr(model, "external", True):
         return None
     return model
+
+
+def _draft_model_and_mode(ui: UIService, c, idx) -> tuple[Any, str]:
+    """Return `(model, draft_mode)` for local profile drafting:
+    - `("unavailable")`: search embedder is not available;
+    - `("local_llm")`: a local LLM (Ollama or loopback OpenAI-compatible) is active;
+    - `("basic")`: offline `DeterministicProfileModel` fallback."""
+    if ui.embedder is None:
+        return None, "unavailable"
+    model = _local_draft_model(ui, c, idx)
+    if model is not None:
+        return model, "local_llm"
+    return DeterministicProfileModel(), "basic"
 
 
 def _scope_and_index_data(
@@ -351,7 +373,9 @@ class EnclaveUI:
         # Lock order invariant: always acquire `_enclave_op_lock` BEFORE `ui.session()`.
         self._enclave_op_lock = threading.Lock()
 
-    def _view(self, c, *, idx: LocalIndex | None, can_ambient: bool) -> dict:
+    def _view(
+        self, c, *, idx: LocalIndex | None, can_ambient: bool, draft_mode: str = "unavailable"
+    ) -> dict:
         status = c.enclave.status()
         if idx is not None:
             policy = _trust_policy(c, idx)
@@ -373,6 +397,7 @@ class EnclaveUI:
             **status,
             "cards": cards,
             "can_ambient": can_ambient,
+            "draft_mode": draft_mode,
             "scope_summary": scope_summary,
             "simulated": _is_simulated(c.enclave),
         }
@@ -381,12 +406,17 @@ class EnclaveUI:
         has_index = self.ui.embedder is not None or (self.ui.home / "index.sqlite").exists()
         if not has_index:
             with self.ui.session() as c:
-                return self._view(c, idx=None, can_ambient=False)
+                return self._view(c, idx=None, can_ambient=False, draft_mode="unavailable")
         with self.ui.session(index=True) as (c, idx):
-            can_ambient = (
-                self.ui.embedder is not None and _local_draft_model(self.ui, c, idx) is not None
-            )
-            return self._view(c, idx=idx, can_ambient=can_ambient)
+            if self.ui.embedder is None:
+                can_ambient = False
+                draft_mode = "unavailable"
+            else:
+                can_ambient = True
+                draft_mode = (
+                    "local_llm" if _local_draft_model(self.ui, c, idx) is not None else "basic"
+                )
+            return self._view(c, idx=idx, can_ambient=can_ambient, draft_mode=draft_mode)
 
     @contextlib.contextmanager
     def op_lock(self):
@@ -437,7 +467,7 @@ class EnclaveUI:
         if ui.embedder is None:
             raise UIError(409, NO_LENS)
         with _map_ui_errors(ui), ui.open_client(index=True) as (c, idx):
-            model = _local_draft_model(ui, c, idx)
+            model, draft_mode = _draft_model_and_mode(ui, c, idx)
             if model is None:
                 raise UIError(409, NO_LENS)
             policy = _trust_policy(c, idx)
@@ -469,7 +499,7 @@ class EnclaveUI:
                 reading_basis=reading_basis,
             )
             c.enclave.set_draft_archive_cards(cards, card_basis=card_basis)
-            return c.enclave.status()
+            return {**c.enclave.status(), "draft_mode": draft_mode}
 
     def refresh_ambient(self) -> dict | None:
         """Ambient background refresh: once the person has consented to ambient
@@ -482,7 +512,7 @@ class EnclaveUI:
         with ui.open_client(index=True) as (c, idx):
             if not c.enclave.ambient_active():
                 return None
-            model = _local_draft_model(ui, c, idx)
+            model, draft_mode = _draft_model_and_mode(ui, c, idx)
             if model is None:
                 return None
             policy = _trust_policy(c, idx)
@@ -490,7 +520,12 @@ class EnclaveUI:
             if not items:
                 return None
             default_scope = c.enclave.default_scope()
-            fp = _items_fingerprint(items, default_scope=default_scope)
+            fp = _items_fingerprint(
+                items,
+                default_scope=default_scope,
+                draft_mode=draft_mode,
+                model_id=str(getattr(model, "model_id", "") or ""),
+            )
             if fp == c.enclave.ambient_fingerprint():
                 return None
             published = {i.id for i in items if i.published} if default_scope == "both" else set()
@@ -553,9 +588,7 @@ class EnclaveUI:
         if ambient:
             if self.ui.embedder is None:
                 raise UIError(409, NO_LENS)
-            with self._enclave_op_lock, self.ui.session(index=True) as (c, idx):
-                if _local_draft_model(self.ui, c, idx) is None:
-                    raise UIError(409, NO_LENS)
+            with self._enclave_op_lock, self.ui.session() as c:
                 c.enclave.approve(statement_hash, ambient=True)
                 out = c.enclave.status()
         else:

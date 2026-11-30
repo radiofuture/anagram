@@ -34,7 +34,10 @@ import {
 import { ModelForm } from '../parts/model_form.js';
 
 const PATH = '/api/models';
-const AFTER = [PATH, '/api/ask/setup'];
+const LOCAL_DETECT = '/api/models/local/detect';
+const LOCAL_TEST = '/api/models/local/test';
+const LOCAL_CONNECT = '/api/models/local/connect';
+const AFTER = [PATH, '/api/ask/setup', '/api/enclave'];
 const NONE = '';
 
 const put = (path, body) => mutate('PUT', path, body, { invalidate: AFTER });
@@ -280,6 +283,168 @@ function Spend({ budget }) {
 
 // ------------------------------------------------------------------ add
 
+function DetectedServer({ server, onAdded }) {
+  const models = (server.models || []).filter((m) => !/embed/i.test(m));
+  const [picked, setPicked] = useState(models[0] || '');
+  const [error, setError] = useState('');
+  const selected = models.includes(picked) ? picked : models[0] || '';
+  const displayName = (m) => (server.provider === 'ollama' ? m.replace(/:latest$/, '') : m);
+  const connect = async () => {
+    setError('');
+    const modelName = displayName(selected);
+    const label = server.provider === 'ollama' ? modelName : `${server.label}: ${modelName}`;
+    await mutate(
+      'POST',
+      LOCAL_CONNECT,
+      {
+        provider: server.provider,
+        base_url: server.base_url,
+        model: modelName,
+        label,
+      },
+      { invalidate: [...AFTER, LOCAL_DETECT] },
+    );
+    announce(t('models.added', { name: label }));
+    onAdded();
+  };
+  return html`
+    <div class="ag-local-server">
+      <div class="ag-local-server-head">
+        <span class="ag-local-server-name">${server.label}</span>
+        <span class="ag-local-server-url">${server.base_url}</span>
+      </div>
+      ${
+        models.length === 0
+          ? html`<p class="ag-model-note">
+              ${server.kind === 'ollama' ? t('models.ollama_empty') : t('models.local_server_empty', { name: server.label })}
+            </p>`
+          : html`
+            <div class="ag-local-server-controls">
+              ${
+                models.length > 1
+                  ? html`
+                    <${Field} id=${`local-server-${server.kind}`} label=${t('models.local_detected_model', { name: server.label })}>
+                      <select class="rf-ui-input" id=${`local-server-${server.kind}`} value=${selected}
+                        onChange=${(e) => setPicked(e.currentTarget.value)}>
+                        ${models.map((m) => html`<option key=${m} value=${m}>${displayName(m)}</option>`)}
+                      </select>
+                    <//>`
+                  : html`<p class="ag-model-note">${displayName(models[0])}</p>`
+              }
+              <div class="rf-ui-actions">
+                <${ActionButton} label=${t('models.add_use')} busyLabel=${t('models.adding')} run=${connect} errorTo=${setError} />
+              </div>
+            </div>`
+      }
+      <${ErrorLine} text=${error} />
+    </div>`;
+}
+
+function CustomLocalServer({ onAdded }) {
+  const [provider, setProvider] = useState('openai_compatible');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [model, setModel] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [testOut, setTestOut] = useState(null);
+  const [error, setError] = useState('');
+
+  const payload = () => {
+    const trimmedUrl = baseUrl.trim();
+    const trimmedModel = model.trim();
+    if ((!trimmedUrl && provider !== 'ollama') || !trimmedModel) {
+      throw new Error(t('models.local_url_required'));
+    }
+    const out = { provider, base_url: trimmedUrl, model: trimmedModel };
+    if (apiKey.trim()) out.api_key = apiKey.trim();
+    return out;
+  };
+
+  const runTest = async () => {
+    setError('');
+    const body = payload();
+    setTestOut({ state: 'pending', text: t('models.testing') });
+    const got = await mutate('POST', LOCAL_TEST, body, {});
+    setTestOut(
+      got.ok
+        ? { state: 'saved', text: t('models.local_test_ok', { ms: got.latency_ms }) }
+        : { state: 'error', text: got.detail },
+    );
+  };
+
+  const connect = async () => {
+    setError('');
+    const body = payload();
+    await mutate('POST', LOCAL_CONNECT, body, { invalidate: [...AFTER, LOCAL_DETECT] });
+    setApiKey('');
+    announce(t('models.added', { name: body.model }));
+    onAdded();
+  };
+
+  return html`
+    <div class="ag-local-custom">
+      <${Field} id="local-custom-type" label=${t('models.local_server_type')}>
+        <select class="rf-ui-input" id="local-custom-type" value=${provider}
+          onChange=${(e) => {
+            setProvider(e.currentTarget.value);
+            setTestOut(null);
+          }}>
+          <option value="openai_compatible">${t('models.local_type_openai')}</option>
+          <option value="ollama">${t('models.local_type_ollama')}</option>
+        </select>
+      <//>
+      <${Field} id="local-custom-url" label=${t('models.local_url')} help=${t('models.local_url_help')}>
+        <${TextInput} value=${baseUrl} onInput=${(v) => {
+          setBaseUrl(v);
+          setTestOut(null);
+        }} type="url" inputmode="url" spellcheck=${false} autocomplete="off" />
+      <//>
+      <${Field} id="local-custom-model" label=${t('models.local_custom_model')}>
+        <${TextInput} value=${model} onInput=${(v) => {
+          setModel(v);
+          setTestOut(null);
+        }} placeholder=${t('models.local_custom_model_placeholder')} spellcheck=${false} autocomplete="off" />
+      <//>
+      <${Field} id="local-custom-key" label=${t('models.key_optional')} help=${t('models.key_help')}>
+        <${TextInput} value=${apiKey} onInput=${setApiKey} type="password" spellcheck=${false} autocomplete="off" />
+      <//>
+      <${StatusLine} ...${testOut || {}} />
+      <${ErrorLine} text=${error} />
+      <div class="rf-ui-actions">
+        <${ActionButton} kind="secondary" label=${t('models.local_test')} busyLabel=${t('models.testing')}
+          run=${runTest} errorTo=${(m) => m && setTestOut({ state: 'error', text: m })} />
+        <${ActionButton} label=${t('models.add_use')} busyLabel=${t('models.adding')} run=${connect} errorTo=${setError} />
+      </div>
+    </div>`;
+}
+
+function LocalServers({ onAdded }) {
+  const detected = useResource(LOCAL_DETECT);
+  const [refreshError, setRefreshError] = useState('');
+  const servers = detected.data.value?.servers || [];
+  const running = servers.filter((s) => s.available);
+  const refresh = () => invalidate([PATH, LOCAL_DETECT]);
+  return html`
+    <div class="ag-local-servers">
+      ${
+        running.length > 0
+          ? html`
+            <div class="ag-local-server-list">
+              ${running.map((s) => html`<${DetectedServer} key=${s.kind} server=${s} onAdded=${onAdded} />`)}
+            </div>`
+          : html`<p class="ag-model-note">${t('models.local_none')}</p>`
+      }
+      <div class="rf-ui-actions">
+        <${ActionButton} kind="secondary" label=${t('models.look')} busyLabel=${t('models.looking')}
+          run=${refresh} errorTo=${setRefreshError} />
+      </div>
+      <${ErrorLine} text=${refreshError} />
+      <p class="ag-model-leaves">${t('models.leaves_local')}</p>
+      <${Disclosure} kind="add" summary=${t('models.local_other')}>
+        <${CustomLocalServer} onAdded=${onAdded} />
+      <//>
+    </div>`;
+}
+
 function Add({ data, onAdded }) {
   const paidOpen = Boolean(data.budget?.open);
   const privateSources = (data.sources || []).filter((s) => s.space === 'private');
@@ -306,9 +471,11 @@ function Add({ data, onAdded }) {
     onAdded();
   };
   const taken = data.profiles.filter((p) => p.provider === 'ollama').map((p) => p.model);
+  const localSlot = html`<${LocalServers} onAdded=${onAdded} />`;
   return html`
-    <${ModelForm} ollama=${data.ollama} budget=${!paidOpen} taken=${taken} sources=${privateSources} onSubmit=${add}
-      submitLabel=${t('models.add_use')} busyLabel=${t('models.adding')} onLook=${() => invalidate([PATH])} />`;
+    <${ModelForm} ollama=${data.ollama} localSlot=${localSlot} budget=${!paidOpen} taken=${taken}
+      sources=${privateSources} onSubmit=${add} submitLabel=${t('models.add_use')}
+      busyLabel=${t('models.adding')} onLook=${() => invalidate([PATH, LOCAL_DETECT])} />`;
 }
 
 // --------------------------------------------------------------- section

@@ -28,6 +28,10 @@ export function isLoopbackUrl(url) {
     const parsed = new URL(url);
     return (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash &&
       LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
     );
   } catch {

@@ -292,7 +292,8 @@ function DetectedServer({ server, onAdded }) {
   const connect = async () => {
     setError('');
     const modelName = displayName(selected);
-    const label = server.provider === 'ollama' ? modelName : `${server.label}: ${modelName}`;
+    const rawLabel = server.provider === 'ollama' ? modelName : `${server.label}: ${modelName}`;
+    const label = rawLabel.slice(0, 80).trim() || modelName.slice(0, 80);
     await mutate(
       'POST',
       LOCAL_CONNECT,
@@ -307,6 +308,11 @@ function DetectedServer({ server, onAdded }) {
     announce(t('models.added', { name: label }));
     onAdded();
   };
+  const emptyText =
+    server.kind === 'ollama'
+      ? t('models.ollama_empty')
+      : t('models.local_server_empty', { name: server.label });
+  const selectLabel = t('models.local_detected_model', { name: server.label });
   return html`
     <div class="ag-local-server">
       <div class="ag-local-server-head">
@@ -315,24 +321,31 @@ function DetectedServer({ server, onAdded }) {
       </div>
       ${
         models.length === 0
-          ? html`<p class="ag-model-note">
-              ${server.kind === 'ollama' ? t('models.ollama_empty') : t('models.local_server_empty', { name: server.label })}
-            </p>`
+          ? html`<p class="ag-model-note">${emptyText}</p>`
           : html`
             <div class="ag-local-server-controls">
               ${
                 models.length > 1
                   ? html`
-                    <${Field} id=${`local-server-${server.kind}`} label=${t('models.local_detected_model', { name: server.label })}>
-                      <select class="rf-ui-input" id=${`local-server-${server.kind}`} value=${selected}
-                        onChange=${(e) => setPicked(e.currentTarget.value)}>
+                    <${Field} id=${`local-server-${server.kind}`} label=${selectLabel}>
+                      <select
+                        class="rf-ui-input"
+                        id=${`local-server-${server.kind}`}
+                        value=${selected}
+                        onChange=${(e) => setPicked(e.currentTarget.value)}
+                      >
                         ${models.map((m) => html`<option key=${m} value=${m}>${displayName(m)}</option>`)}
                       </select>
                     <//>`
                   : html`<p class="ag-model-note">${displayName(models[0])}</p>`
               }
               <div class="rf-ui-actions">
-                <${ActionButton} label=${t('models.add_use')} busyLabel=${t('models.adding')} run=${connect} errorTo=${setError} />
+                <${ActionButton}
+                  label=${t('models.add_use')}
+                  busyLabel=${t('models.adding')}
+                  run=${connect}
+                  errorTo=${setError}
+                />
               </div>
             </div>`
       }
@@ -410,9 +423,19 @@ function CustomLocalServer({ onAdded }) {
       <${StatusLine} ...${testOut || {}} />
       <${ErrorLine} text=${error} />
       <div class="rf-ui-actions">
-        <${ActionButton} kind="secondary" label=${t('models.local_test')} busyLabel=${t('models.testing')}
-          run=${runTest} errorTo=${(m) => m && setTestOut({ state: 'error', text: m })} />
-        <${ActionButton} label=${t('models.add_use')} busyLabel=${t('models.adding')} run=${connect} errorTo=${setError} />
+        <${ActionButton}
+          kind="secondary"
+          label=${t('models.local_test')}
+          busyLabel=${t('models.testing')}
+          run=${runTest}
+          errorTo=${(m) => m && setTestOut({ state: 'error', text: m })}
+        />
+        <${ActionButton}
+          label=${t('models.add_use')}
+          busyLabel=${t('models.adding')}
+          run=${connect}
+          errorTo=${setError}
+        />
       </div>
     </div>`;
 }

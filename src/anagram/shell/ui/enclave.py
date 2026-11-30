@@ -536,6 +536,8 @@ class EnclaveUI:
                 published=published,
                 default_scope=default_scope,
             )
+            if view.errors > 0:
+                return None
             candidate = view.pack_payload()
             line_basis = view.line_basis()
             reading_basis = view.reading_basis()

@@ -78,6 +78,25 @@ class _UnavailableTransport:
         raise OSError("local model detection is off in this UI")
 
 
+def _local_label(label_raw: object, model_name: str) -> str:
+    if label_raw is not None and not isinstance(label_raw, str):
+        raise UIError(400, MESSAGES["invalid_profile"])
+    raw = label_raw.strip() if isinstance(label_raw, str) and label_raw.strip() else model_name
+    return raw[:80].strip() or model_name[:80]
+
+
+def _local_tasks(tasks_raw: object) -> list[str]:
+    if tasks_raw is None:
+        return list(profile.LOCAL_TASKS)
+    if (
+        isinstance(tasks_raw, list)
+        and tasks_raw
+        and all(isinstance(t, str) and t in profile.LOCAL_TASKS for t in tasks_raw)
+    ):
+        return list(dict.fromkeys(["draft", *tasks_raw]))
+    raise UIError(400, MESSAGES["invalid_use"])
+
+
 class ModelsUI:
     """`transport` and `clients` are for tests (a fake HTTP transport and fake
     provider clients). With no Ollama client in `ui` and none in
@@ -334,18 +353,25 @@ class ModelsUI:
             normalized = local_detect.check_loopback_url(raw_url, provider=provider)
         except ModelError as exc:
             raise UIError(400, sentence(exc.code) or FALLBACK) from None
-        ollama_client = (
-            self.ui.ollama
-            if provider == "ollama" and self.transport is None and self.ui.ollama is not None
-            else None
-        )
+        if self.transport is not None:
+            eff_transport: object | None = self.transport
+            ollama_client = None
+        elif self.ui.ollama is None:
+            eff_transport = _UnavailableTransport()
+            ollama_client = None
+        elif self.ui.ollama.transport is not None:
+            eff_transport = _UnavailableTransport()
+            ollama_client = self.ui.ollama if provider == "ollama" else None
+        else:
+            eff_transport = None
+            ollama_client = None
         try:
             result = local_detect.test_local_model(
                 provider,
                 normalized,
                 model,
                 api_key=api_key,
-                transport=self.transport,
+                transport=eff_transport,
                 ollama_client=ollama_client,
             )
         except ModelError as exc:
@@ -371,9 +397,7 @@ class ModelsUI:
         if provider == "ollama" and not raw_url:
             raw_url = OLLAMA_DEFAULT_URL
         model_raw = body.get("model")
-        label_raw = body.get("label")
         api_key = body.get("api_key")
-        tasks_raw = body.get("tasks")
         if not isinstance(provider, str) or not isinstance(model_raw, str):
             raise UIError(400, MESSAGES["invalid_profile"])
         model_name = model_raw.strip()
@@ -383,19 +407,8 @@ class ModelsUI:
             normalized = local_detect.check_loopback_url(raw_url, provider=provider)
         except ModelError as exc:
             raise UIError(400, sentence(exc.code) or FALLBACK) from None
-        if tasks_raw is None:
-            tasks = list(profile.LOCAL_TASKS)
-        elif (
-            isinstance(tasks_raw, list)
-            and tasks_raw
-            and all(isinstance(t, str) and t in profile.LOCAL_TASKS for t in tasks_raw)
-        ):
-            tasks = list(dict.fromkeys(["draft", *tasks_raw]))
-        else:
-            raise UIError(400, MESSAGES["invalid_use"])
-        label = (
-            label_raw.strip() if isinstance(label_raw, str) and label_raw.strip() else model_name
-        )
+        tasks = _local_tasks(body.get("tasks"))
+        label = _local_label(body.get("label"), model_name)
         profile_data: dict[str, Any] = {
             "label": label,
             "model": model_name,
@@ -413,8 +426,13 @@ class ModelsUI:
             existing = cfg.profiles.get(p.id)
             if existing is not None and existing.origin != "member":
                 raise UIError(409, "Your lab already defines a model with this name.")
-            if api_key is not None and (not isinstance(api_key, str) or api_key.strip()):
+            has_new_key = api_key is not None and (
+                not isinstance(api_key, str) or bool(api_key.strip())
+            )
+            if has_new_key:
                 profile.set_key(client.keystore, p.id, api_key)  # type: ignore[arg-type]
+            elif existing is not None and existing.base_url != p.base_url:
+                profile.delete_key(client.keystore, p.id)
             cfg = profile.put_profile(cfg, p)
             profile.forget_health(idx, p.id)
             for task in tasks:
@@ -481,11 +499,18 @@ class ModelsUI:
         return {**self._edit(change), "saved": saved[0]}
 
     def delete_profile(self, pid: str) -> dict:
+        draft_affected = False
+
         def change(client: Any, idx: Any, cfg: profile.ModelConfig) -> profile.ModelConfig:
+            nonlocal draft_affected
             self._member_profile(cfg, pid)
+            draft_affected = cfg.use.get("draft") == pid
             return profile.remove_profile(idx, client.keystore, cfg, pid)
 
-        return self._edit(change)
+        view = self._edit(change)
+        if draft_affected:
+            self.ui.publish("enclave.changed", {})
+        return view
 
     def put_key(self, pid: str, key: object) -> dict:
         with self.ui.session(index=True) as (client, idx):
@@ -573,7 +598,10 @@ class ModelsUI:
                     )
             return profile.set_use(cfg, task, pid)  # type: ignore[arg-type]
 
-        return self._edit(change)
+        view = self._edit(change)
+        if task == "draft":
+            self.ui.publish("enclave.changed", {})
+        return view
 
     def set_budget(self, budget_usd: object, expires: object) -> dict:
         """Set the spend limit. `budget_usd: null` removes it. A new limit or

@@ -55,6 +55,9 @@ SSRF_AND_BAD_URLS = (
     "ftp://127.0.0.1:1234",
     "http://127.0.0.1.evil.com:1234/v1",
     "http://localhost.evil.com:11434",
+    "http://127.0.0.1:1234/v1\x7f",
+    "http://127.0.0.1:1234/v1\n",
+    "http://127.0.0.1:1234/café",
 )
 
 
@@ -375,12 +378,19 @@ def test_deterministic_profile_model_classifies_offline() -> None:
     assert model.model_id == "builtin:deterministic-profile-v1"
     user = (
         "From a document or note of the owner:\n"
+        "0. We can offer a zero-indexed line that must be skipped.\n"
         "1. We can offer cryo-EM single-particle reconstruction pipelines for membrane proteins.\n"
         "2. We need access to a 300 kV transmission electron microscope for tilt series.\n"
         "3. Our detergent micelle stabilization assay failed to converge at low temperature.\n"
         "4. We solved graphene oxide preferred orientation artifacts with pre-irradiation.\n"
         "5. Protocol step 2: incubate the vitrified grids at liquid nitrogen temperature.\n"
         "6. Hello everyone, see you on Tuesday.\n"
+        "7. Fixed cells were washed three times in PBS buffer.\n"
+        "8. We used a fixed threshold of 0.05 across all experiments.\n"
+        "9. Time-resolved fluorescence spectroscopy measured lifetime decay.\n"
+        "10. We have not solved the ice thickness drift artifact yet.\n"
+        "11. The cryo-EM charging issue remains unsolved across grids.\n"
+        "12. We run 100 bootstrap replicates per dataset.\n"
     )
     reply = model.generate(
         TextRequest(
@@ -391,12 +401,19 @@ def test_deterministic_profile_model_classifies_offline() -> None:
     )
     data = json.loads(reply.text)
     by_idx = {row["index"]: row for row in data["items"]}
+    assert 0 not in by_idx
     assert by_idx[1]["kind"] == "offer"
     assert by_idx[2]["kind"] == "ask" and by_idx[2]["class"] == "instrument"
     assert by_idx[3]["kind"] == "stuck"
     assert by_idx[4]["kind"] == "solved"
     assert by_idx[5]["kind"] == "method"
     assert 6 not in by_idx
+    assert by_idx.get(7, {}).get("kind") not in ("solved", "offer")
+    assert by_idx.get(8, {}).get("kind") not in ("solved", "offer")
+    assert by_idx.get(9, {}).get("kind") not in ("solved", "offer")
+    assert by_idx[10]["kind"] == "stuck"
+    assert by_idx[11]["kind"] == "stuck"
+    assert by_idx.get(12, {}).get("kind") != "offer"
 
     topics_reply = model.generate(
         TextRequest(
@@ -569,6 +586,239 @@ def test_real_entrypoint_zero_setup_basic_fallback_and_seamless_upgrade(stack, t
     assert ui.svc.enclave.refresh_ambient() is None
 
 
+@pytest.mark.usefixtures("no_network")
+def test_transient_llm_failure_does_not_poison_ambient_fingerprint(stack, tmp_path) -> None:
+    """HIGH #1 regression: if a newly connected local LLM is temporarily down
+    during `refresh_ambient()`, `view.errors > 0` must abort BEFORE saving
+    `last_ambient_fp`, so the upgrade succeeds once the server recovers."""
+    ui = _T3UI(stack, "transient", embedder=FakeEmbedder())
+    notes = tmp_path / "transient-notes"
+    notes.mkdir()
+    (notes / "work.md").write_text(
+        "# Work\n\nWe can offer high-throughput cryo-EM single-particle grid screening pipelines.\n"
+    )
+    with ui.svc.session(index=True) as (_c, idx):
+        sid = idx.add_source(FolderConnector(notes))
+        idx.scan([sid], process=True)
+
+    ui.call("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": stack.pins.to_json()})
+    ui.call("POST", "/api/enclave/draft")
+    consent = ui.call("GET", "/api/enclave/consent")
+    ui.call(
+        "POST",
+        "/api/enclave/approve",
+        {"statement_hash": consent["statement_hash"], "ambient": True},
+    )
+    ui.call("POST", "/api/enclave/on", {"on": True})
+    ui.svc.enclave.refresh_ambient()
+    with ui.svc.session() as c:
+        basic_fp = c.enclave.ambient_fingerprint()
+    assert basic_fp is not None
+
+    server_up = False
+    upgraded_summary = "Cryo-EM grid screening pipelines upgraded after recovery"
+
+    class _FlakyTransport:
+        def request(self, method: str, url: str, headers: dict, body: bytes | None, timeout: float):
+            if not server_up:
+                raise OSError("connection refused")
+            req_json = json.loads((body or b"{}").decode("utf-8"))
+            sys_msg = req_json["messages"][0]["content"]
+            ans = (
+                json.dumps({"topics": []})
+                if "research topics" in sys_msg
+                else json.dumps(
+                    {
+                        "items": [
+                            {
+                                "index": 1,
+                                "kind": "offer",
+                                "class": "method",
+                                "summary": upgraded_summary,
+                            }
+                        ]
+                    }
+                )
+            )
+            return 200, {}, json.dumps(chat(ans)).encode("utf-8")
+
+        def lines(self, method: str, url: str, headers: dict, body: bytes | None, timeout: float):
+            return iter(())
+
+    ui.svc.models.transport = _FlakyTransport()
+    ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:1234",
+            "model": "qwen2.5-7b-instruct",
+        },
+    )
+
+    # First refresh while server is DOWN: must NOT poison last_ambient_fp!
+    assert ui.svc.enclave.refresh_ambient() is None
+    with ui.svc.session() as c:
+        assert c.enclave.ambient_fingerprint() == basic_fp
+
+    # Server comes back up (zero file edits): refresh MUST now upgrade!
+    server_up = True
+    upgraded = ui.svc.enclave.refresh_ambient()
+    assert upgraded is not None
+    st = ui.call("GET", "/api/enclave")
+    assert any(upgraded_summary in ln["text"] for ln in st["draft"]["offers"])
+
+
+@pytest.mark.usefixtures("no_network")
+def test_connect_local_clears_stale_key_on_port_change_truncates_long_labels_and_publishes_events(
+    stack,
+) -> None:
+    """MEDIUM #3, MEDIUM #5, and LOW #10 regressions:
+    - Changing loopback port/path on the same profile id without a new key clears
+      the old keystore token so port 1234's Bearer token never leaks to port 8080;
+    - Long >80-char GGUF/HF model IDs truncate cleanly to <= 80-char labels;
+    - Non-string labels are rejected with HTTP 400;
+    - Disconnecting via `PUT /api/models/use` (draft) or `DELETE /api/models/profiles/{id}`
+      publishes `enclave.changed` for live UI updates.
+    """
+    ui = _T3UI(stack, "hygiene")
+    secret = "port1234-" + NOT_A_KEY
+    first = ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:1234",
+            "model": "qwen2.5-7b-instruct",
+            "label": "Local Server",
+            "api_key": secret,
+        },
+    )
+    pid = first["saved"]
+    assert open_keystore(ui.home).get(f"model-key-{pid}") == secret.encode("utf-8")
+
+    # Reconnect same label on port 8080 with NO api_key -> stale key MUST be deleted!
+    second = ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:8080",
+            "model": "llama-3.2.gguf",
+            "label": "Local Server",
+        },
+    )
+    assert second["saved"] == pid
+    assert open_keystore(ui.home).get(f"model-key-{pid}") is None
+    prof = next(p for p in second["profiles"] if p["id"] == pid)
+    assert prof["base_url"] == "http://127.0.0.1:8080/v1" and prof["has_key"] is False
+
+    # Long >80-char HF/GGUF model name auto-derives and truncates cleanly to <= 80 chars.
+    long_model = (
+        "hf.co/bartowski/Qwen2.5-Coder-32B-Instruct-GGUF/Qwen2.5-Coder-32B-Instruct-Q4_K_M.gguf"
+    )
+    assert len(long_model) > 80
+    long_out = ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:1234",
+            "model": long_model,
+        },
+    )
+    long_prof = next(p for p in long_out["profiles"] if p["id"] == long_out["saved"])
+    assert 0 < len(long_prof["label"]) <= 80
+    long_labeled = ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:1234",
+            "model": long_model,
+            "label": f"LM Studio: {long_model}",
+        },
+    )
+    labeled_prof = next(p for p in long_labeled["profiles"] if p["id"] == long_labeled["saved"])
+    assert 0 < len(labeled_prof["label"]) <= 80
+    ui.call(
+        "POST",
+        "/api/models/local/connect",
+        {
+            "provider": "openai_compatible",
+            "base_url": "http://127.0.0.1:1234",
+            "model": "qwen2.5-7b",
+            "label": 12345,
+        },
+        status=400,
+    )
+
+    # Disconnecting draft via set_use and delete_profile publishes enclave.changed.
+    ui.bus.seen.clear()
+    ui.call("PUT", "/api/models/use", {"task": "draft", "profile": None})
+    assert ("enclave.changed", {}) in ui.bus.seen
+
+    ui.call("PUT", "/api/models/use", {"task": "draft", "profile": pid})
+    ui.bus.seen.clear()
+    ui.call("DELETE", f"/api/models/profiles/{pid}")
+    assert ("enclave.changed", {}) in ui.bus.seen
+
+
+@pytest.mark.usefixtures("no_network")
+def test_local_test_honors_offline_mode_and_bounded_ollama_transport(stack, monkeypatch) -> None:
+    """MEDIUM #4 regression:
+    - With `ollama=None` and `transport=None`, `POST /api/models/local/test`
+      uses `_UnavailableTransport` (zero sockets, returns `ok=False`).
+    - With a production `OllamaClient()` (`transport is None`), `test_local()`
+      does NOT pass `ollama_client` (unbounded urllib) so `local_detect` uses
+      its bounded 256 KiB `_LoopbackHttpxTransport`.
+    - Oversized >256 KiB responses on Ollama `/api/chat` are rejected cleanly.
+    """
+    from anagram.models.ollama_client import OllamaClient
+
+    ui = _T3UI(stack, "bounded")
+    assert ui.svc.ollama is None and ui.svc.models.transport is None
+    offline = ui.call(
+        "POST",
+        "/api/models/local/test",
+        {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen2.5:7b"},
+    )
+    assert offline["ok"] is False
+
+    # Production OllamaClient (transport is None): must NOT bypass bounded httpx transport.
+    seen_kwargs: dict[str, object] = {}
+
+    def spy_test(provider, base_url, model, **kwargs):
+        seen_kwargs.update(kwargs)
+        return {"detail": "ok", "latency_ms": 1, "ok": True}
+
+    ui.svc.ollama = OllamaClient()
+    monkeypatch.setattr(local_detect, "test_local_model", spy_test)
+    ok_res = ui.call(
+        "POST",
+        "/api/models/local/test",
+        {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen2.5:7b"},
+    )
+    assert ok_res["ok"] is True
+    assert seen_kwargs["ollama_client"] is None
+    assert seen_kwargs["transport"] is None
+
+    # Directly verify bounded 256 KiB read rejects oversized Ollama /api/chat payload.
+    monkeypatch.undo()
+    huge = "x" * (local_detect.MAX_RESPONSE_BYTES + 2048)
+
+    def huge_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=f'{{"message":{{"content":"{huge}"}}}}'.encode())
+
+    res = local_detect.test_local_model(
+        "ollama",
+        "http://127.0.0.1:11434",
+        "qwen2.5:7b",
+        transport=httpx.MockTransport(huge_handler),
+    )
+    assert res["ok"] is False
+
+
 # ---------------------------------------------------------------------------
 # 5. Browser verification: whereOf(), BYO Local Model UI, and Netmatch basic note
 # ---------------------------------------------------------------------------
@@ -631,16 +881,19 @@ def test_browser_whereof_byo_local_ui_and_basic_mode_note(browser, stack, tmp_pa
         expect(link).to_be_visible()
         expect(link).to_have_attribute("href", "#/account?section=models-title")
 
-        # 2. Verify `parts/model_form.js:whereOf()` directly in browser JS module.
+        # 2. Verify `parts/model_form.js:whereOf()` and `isLoopbackUrl()` directly in browser JS.
         where_results = page.evaluate(
             """async () => {
-              const { whereOf } = await import('/static/js/parts/model_form.js');
+              const { isLoopbackUrl, whereOf } = await import('/static/js/parts/model_form.js');
               return {
                 lm: whereOf({ provider: 'openai_compatible', base_url: 'http://127.0.0.1:1234/v1' }),
                 lh: whereOf({ provider: 'openai_compatible', base_url: 'http://localhost:8080/v1' }),
                 v6: whereOf({ provider: 'openai_compatible', base_url: 'http://[::1]:8000/v1' }),
                 uni: whereOf({ provider: 'openai_compatible', base_url: 'https://llm.example.edu/v1' }),
                 ol: whereOf({ provider: 'ollama' }),
+                userinfo: isLoopbackUrl('http://user@127.0.0.1:1234/v1'),
+                query: isLoopbackUrl('http://127.0.0.1:1234/v1?x=1'),
+                frag: isLoopbackUrl('http://127.0.0.1:1234/v1#frag'),
               };
             }"""
         )
@@ -650,6 +903,9 @@ def test_browser_whereof_byo_local_ui_and_basic_mode_note(browser, stack, tmp_pa
             "v6": "local",
             "uni": "university",
             "ol": "local",
+            "userinfo": False,
+            "query": False,
+            "frag": False,
         }
 
         # 3. Click the basic-mode link -> lands on Account -> Model, open "Choose a model",

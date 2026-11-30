@@ -19,7 +19,11 @@ const settingsPath = (id) => `/api/labs/${encodeURIComponent(id)}/settings`;
 function modelText(p) {
   if (!p) return t('models.lab_each');
   const where = whereOf(p);
-  if (where === 'local') return t('models.lab_each');
+  if (where === 'local') {
+    return p.provider === 'ollama'
+      ? t('models.lab_each')
+      : t('models.lab_local_server', { model: p.model, host: p.label });
+  }
   if (where === 'university') return t('models.lab_at', { model: p.model, host: p.label });
   return t('models.lab_cloud', { model: p.model, name: t(`models.cloud_${p.provider}`) });
 }

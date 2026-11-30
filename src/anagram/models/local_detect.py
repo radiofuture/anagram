@@ -96,8 +96,12 @@ def check_loopback_url(url: object, *, provider: str) -> str:
         raise ModelError("invalid_profile")
     if not isinstance(url, str):
         raise ModelError("invalid_url")
-    raw = url.strip()
-    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw) or "\\" in raw:
+    raw = url.strip(" ")
+    if (
+        not raw
+        or any(not ch.isascii() or ord(ch) <= 32 or ord(ch) == 127 for ch in raw)
+        or "\\" in raw
+    ):
         raise ModelError("invalid_url")
     if "?" in raw or "#" in raw:
         raise ModelError("invalid_url")

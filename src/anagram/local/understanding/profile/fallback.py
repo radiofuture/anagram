@@ -30,9 +30,18 @@ DETERMINISTIC_MODEL_ID = "builtin:deterministic-profile-v1"
 _NUMBERED_LINE = re.compile(r"^\s*(\d+)\.\s+(.+?)\s*$")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]{2,}")
 
+_UNSOLVED_RE = re.compile(
+    r"\b(?:not|n't|never|cannot|can't|unable to|yet to|still not|haven't|hasn't|didn't)\s+"
+    r"(?:yet\s+|been\s+)?(?:solved|fixed|resolved|overcome|eliminated|remedied)\b"
+    r"|\bun(?:solved|fixed|resolved)\b",
+    re.IGNORECASE,
+)
+
 _SOLVED_PATTERNS = (
     re.compile(
-        r"\b(?:we |i )?(?:solved|fixed|resolved|overcame|eliminated|remedied)\b", re.IGNORECASE
+        r"\b(?:we|i)\s+(?:have\s+|just\s+|finally\s+|recently\s+)?"
+        r"(?:solved|fixed|resolved|overcame|eliminated|remedied)\b",
+        re.IGNORECASE,
     ),
     re.compile(r"\b(?:is|are|was|were) now (?:fixed|solved|resolved|working|stable)\b", re.I),
     re.compile(r"\bworkaround (?:for|that fixes|eliminates|resolves)\b", re.IGNORECASE),
@@ -42,7 +51,11 @@ _SOLVED_PATTERNS = (
 _OFFER_PATTERNS = (
     re.compile(
         r"\bwe (?:can |could |are able to |are happy to |are ready to )?"
-        r"(?:offer|share|provide|supply|give|send|lend|run|teach|host|contribute)\b",
+        r"(?:offer|share|provide|supply|give|send|lend|teach|host|contribute)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bwe (?:can|could|are able to|are happy to|are ready to) run\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -51,7 +64,7 @@ _OFFER_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:our (?:lab|group|team)|we) (?:has|have|built|developed|maintain|operate|run) "
+        r"\b(?:our (?:lab|group|team)|we) (?:has|have|built|developed|maintain|operate) "
         r"(?:a |an |spare |established |validated |open[- ]source )?"
         r"(?:pipeline|protocol|dataset|microscope|rig|sequencer|spectrometer|tool|assay|"
         r"reagent|strain|cell line|platform|facility|capacity|workflow|package|codebase)\b",
@@ -192,14 +205,18 @@ def _classify_class(sentence: str, kind: str) -> str:
 
 
 def _classify_sentence(sentence: str) -> tuple[str, str] | None:
+    if (
+        _UNSOLVED_RE.search(sentence) is not None
+        or kind_rules.null_outcome(sentence)
+        or _any_match(_STUCK_PATTERNS, sentence)
+    ):
+        return "stuck", _classify_class(sentence, "stuck")
     if _any_match(_SOLVED_PATTERNS, sentence):
         return "solved", _classify_class(sentence, "solved")
     if _any_match(_OFFER_PATTERNS, sentence):
         return "offer", _classify_class(sentence, "offer")
     if _any_match(_ASK_PATTERNS, sentence):
         return "ask", _classify_class(sentence, "ask")
-    if kind_rules.null_outcome(sentence) or _any_match(_STUCK_PATTERNS, sentence):
-        return "stuck", _classify_class(sentence, "stuck")
     if _any_match(_METHOD_PATTERNS, sentence):
         return "method", _classify_class(sentence, "method")
     return None
@@ -212,6 +229,8 @@ def _classify_batch(user_text: str) -> dict[str, list[dict[str, object]]]:
         if match is None:
             continue
         idx = int(match.group(1))
+        if idx < 1:
+            continue
         sentence = match.group(2)
         hit = _classify_sentence(sentence)
         if hit is None:

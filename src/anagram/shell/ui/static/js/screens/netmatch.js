@@ -544,6 +544,9 @@ function MatchingPanel({ s }) {
         ? 'netmatch.ambient_on_status'
         : 'netmatch.on_status';
 
+  const basicLink = html`<a class="ag-nm-scope-link"
+    href=${href('account', {}, { section: 'models-title' })}>${t('netmatch.basic_mode_link')}</a>`;
+
   return html`
     <${Section} title=${t('netmatch.panel_title')}>
       ${s.reapproval_needed && html`<${StatusLine} state="pending" text=${t('netmatch.reapproval_needed')} />`}
@@ -561,9 +564,7 @@ function MatchingPanel({ s }) {
         s.draft_mode === 'basic' &&
         html`
         <p class="rf-ui-help ag-nm-basic-note">
-          ${tx('netmatch.basic_mode_note', {
-            link: html`<a class="ag-nm-scope-link" href=${href('account', {}, { section: 'models-title' })}>${t('netmatch.basic_mode_link')}</a>`,
-          })}
+          ${tx('netmatch.basic_mode_note', { link: basicLink })}
         </p>`
       }
       <${MatchingReach} value=${reach} busy=${scopeBusy} onChange=${onChangeScope} />

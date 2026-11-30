@@ -28,6 +28,7 @@ type Int8Array = NDArray[np.int8]
 type Float32Array = NDArray[np.float32]
 type Uint8Array = NDArray[np.uint8]
 type BoolArray = NDArray[np.bool_]
+type QueryVec = Sequence[int | float] | Int8Array | Float32Array
 
 _TYPE_BIT: dict[str, int] = {t: 1 << i for i, t in enumerate(packs.TYPES)}
 SCOPE_BOTH = 0
@@ -66,7 +67,7 @@ def _inv_norms(vectors: Int8Array) -> Float32Array:
     return out
 
 
-def _unit_query(vec: Sequence[int | float] | Int8Array) -> Float32Array | None:
+def _unit_query(vec: QueryVec) -> Float32Array | None:
     arr = np.asarray(vec, dtype=np.float32)
     if arr.ndim != 1 or arr.size == 0:
         return None
@@ -133,7 +134,7 @@ class VectorIndexView(Protocol):
 
     def query(
         self,
-        query_vec: Sequence[int | float] | Int8Array,
+        query_vec: QueryVec,
         *,
         top_k: int = 50,
         min_score: float = 0.0,
@@ -146,7 +147,7 @@ class VectorIndexView(Protocol):
     def score_subject(
         self,
         subject: str,
-        queries: Sequence[Sequence[int | float] | Int8Array],
+        queries: Sequence[QueryVec],
         *,
         kinds: Iterable[str] | None = None,
         same_node: bool | None = None,
@@ -336,7 +337,7 @@ def _select_top_k(
 
 def _query_packed(
     packed: _PackedIndex | None,
-    query_vec: Sequence[int | float] | Int8Array,
+    query_vec: QueryVec,
     *,
     top_k: int,
     min_score: float,
@@ -366,7 +367,7 @@ def _query_packed(
 
 def _score_subject_block(
     block: _SubjectBlock | None,
-    queries: Sequence[Sequence[int | float] | Int8Array],
+    queries: Sequence[QueryVec],
     *,
     kinds: Iterable[str] | None,
     same_node: bool | None,
@@ -456,7 +457,7 @@ class VectorIndexSnapshot:
 
     def query(
         self,
-        query_vec: Sequence[int | float] | Int8Array,
+        query_vec: QueryVec,
         *,
         top_k: int = 50,
         min_score: float = 0.0,
@@ -479,7 +480,7 @@ class VectorIndexSnapshot:
     def score_subject(
         self,
         subject: str,
-        queries: Sequence[Sequence[int | float] | Int8Array],
+        queries: Sequence[QueryVec],
         *,
         kinds: Iterable[str] | None = None,
         same_node: bool | None = None,
@@ -662,7 +663,7 @@ class VectorIndex:
 
     def query(
         self,
-        query_vec: Sequence[int | float] | Int8Array,
+        query_vec: QueryVec,
         *,
         top_k: int = 50,
         min_score: float = 0.0,
@@ -687,7 +688,7 @@ class VectorIndex:
     def score_subject(
         self,
         subject: str,
-        queries: Sequence[Sequence[int | float] | Int8Array],
+        queries: Sequence[QueryVec],
         *,
         kinds: Iterable[str] | None = None,
         same_node: bool | None = None,

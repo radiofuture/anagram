@@ -34,6 +34,7 @@ from anagram.core.files import atomic_write
 from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.real_engines import (
     DEFAULT_EMBED_MODEL,
+    check_screen_model,
     judge_descriptor_name,
 )
 from anagram.network.matching.enclave.simulated_engines import model_descriptors
@@ -172,6 +173,8 @@ def gcp_descriptors(
         raise ValueError(
             "screen_model and screen_digest must both be provided when configuring a screen reranker"
         )
+    if screen_model is not None:
+        check_screen_model(screen_model)
     if screen_digest is not None and not _IMAGE_DIGEST_RE.match(screen_digest):
         raise ValueError("screen_digest must be 'sha256:<64 lowercase hex chars>'")
     judge_name = judge_descriptor_name(judge_model)

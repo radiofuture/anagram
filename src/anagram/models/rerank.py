@@ -55,7 +55,7 @@ class FastReranker:
             try:
                 self._engine = TextCrossEncoder(model_name=self.model, **kw)
             except Exception as exc:
-                raise RerankerError(f"cannot load {self.model}: {exc}") from exc
+                raise RerankerError(f"cannot load {self.model} ({type(exc).__name__})") from None
         return self._engine
 
     def rerank_pairs(
@@ -68,7 +68,7 @@ class FastReranker:
         try:
             raw_scores = list(engine.rerank_pairs(list(pairs), batch_size=batch_size))
         except Exception as exc:
-            raise RerankerError(f"rerank failed for {self.model}: {exc}") from exc
+            raise RerankerError(f"rerank failed for {self.model} ({type(exc).__name__})") from None
         if len(raw_scores) != len(pairs):
             raise RerankerError(
                 f"{self.model} returned {len(raw_scores)} scores for {len(pairs)} pairs"

@@ -347,7 +347,7 @@ def _check_stage1_max_peers(stage1_max_peers: int | None) -> None:
         )
 
 
-def _check_screen_model(model: str) -> None:
+def check_screen_model(model: str) -> None:
     if (
         not isinstance(model, str)
         or not model
@@ -359,6 +359,9 @@ def _check_screen_model(model: str) -> None:
             f"screen_model must be a non-empty trimmed string (<= {MAX_SCREEN_MODEL_NAME} chars) "
             "without control chars"
         )
+
+
+_check_screen_model = check_screen_model
 
 
 def _check_screen_top_k(screen_top_k: int | None) -> None:
@@ -378,7 +381,9 @@ class OnnxReranker(Reranker):
 
     Always loads weights from the exact `model_path` directory that was
     fingerprinted (`digest == weights_sha256` per `spec/enclave-trust.md`
-    section 3.6). Thread-safe for off-lock sweeps.
+    section 3.6). Thread-safe for off-lock sweeps, with privacy-safe error
+    handling and counters (`stats()`) that never log input texts or raw
+    exception messages.
     """
 
     model: str = DEFAULT_SCREEN_MODEL
@@ -387,11 +392,13 @@ class OnnxReranker(Reranker):
     name: str = field(init=False)
     weights_sha256: str | None = field(init=False)
     digest: str = field(init=False)
+    batches: int = field(default=0, init=False)
+    errors: int = field(default=0, init=False)
     _backend: FastReranker | None = field(default=None, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        _check_screen_model(self.model)
+        check_screen_model(self.model)
         if self.rerank_fn is None:
             if self.model_path is None:
                 raise ValueError(
@@ -412,44 +419,62 @@ class OnnxReranker(Reranker):
             meta = canonical_json({"model": self.model, "role": "screen"})
             self.digest = "sha256:" + hashlib.sha256(meta).hexdigest()
 
+    def stats(self) -> dict[str, int]:
+        """Privacy-safe health counters for the Stage-1.5 reranker."""
+        with self._lock:
+            return {"batches": self.batches, "errors": self.errors}
+
+    def _record_error_locked(self, err_kind: str) -> ValueError:
+        self.errors += 1
+        log.warning(
+            "enclave reranker failed (%s, model=%s; %d/%d errors)",
+            err_kind,
+            self.model,
+            self.errors,
+            self.batches,
+        )
+        return ValueError(f"reranker {self.model!r} failed ({err_kind})")
+
+    def _ensure_backend_locked(self) -> FastReranker:
+        if self._backend is None:
+            offline_flag = os.environ.get("HF_HUB_OFFLINE", "").strip().lower()
+            if offline_flag and offline_flag not in ("1", "true", "yes"):
+                raise ValueError(
+                    "enclave reranker requires offline mode (HF_HUB_OFFLINE=1); downloads disabled"
+                )
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            if self.model_path is None or not self.model_path.is_dir():
+                raise ValueError(
+                    "OnnxReranker requires model_path pointing to a local model directory"
+                )
+            self._backend = FastReranker(
+                model=self.model,
+                cache_dir=self.model_path,
+                local_files_only=True,
+            )
+        return self._backend
+
     def score_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
         if not pairs:
             return []
         with self._lock:
-            if self.rerank_fn is not None:
-                raw = self.rerank_fn(pairs)
-            else:
-                if self._backend is None:
-                    offline_flag = os.environ.get("HF_HUB_OFFLINE", "").strip().lower()
-                    if offline_flag and offline_flag not in ("1", "true", "yes"):
-                        raise ValueError(
-                            "enclave reranker requires offline mode (HF_HUB_OFFLINE=1); "
-                            "downloads disabled"
-                        )
-                    os.environ.setdefault("HF_HUB_OFFLINE", "1")
-                    if self.model_path is None or not self.model_path.is_dir():
-                        raise ValueError(
-                            "OnnxReranker requires model_path pointing to a local model directory"
-                        )
-                    self._backend = FastReranker(
-                        model=self.model,
-                        cache_dir=self.model_path,
-                        local_files_only=True,
-                    )
-                try:
-                    raw = self._backend.rerank_pairs(pairs)
-                except RerankerError as exc:
-                    raise ValueError(f"reranker {self.model!r} failed: {exc}") from exc
-        if len(raw) != len(pairs):
-            raise ValueError(
-                f"reranker {self.model!r} returned {len(raw)} scores for {len(pairs)} pairs"
-            )
-        out: list[float] = []
-        for s in raw:
-            if isinstance(s, bool) or not isinstance(s, int | float) or not math.isfinite(s):
-                raise ValueError(f"reranker {self.model!r} returned non-finite score")
-            out.append(float(s))
-        return out
+            self.batches += 1
+            try:
+                if self.rerank_fn is not None:
+                    raw = self.rerank_fn(pairs)
+                else:
+                    backend = self._ensure_backend_locked()
+                    raw = backend.rerank_pairs(pairs)
+            except (RerankerError, ValueError, RuntimeError, OSError, TypeError) as exc:
+                raise self._record_error_locked(type(exc).__name__) from None
+            if len(raw) != len(pairs):
+                raise self._record_error_locked("length_mismatch") from None
+            out: list[float] = []
+            for s in raw:
+                if isinstance(s, bool) or not isinstance(s, int | float) or not math.isfinite(s):
+                    raise self._record_error_locked("non_finite_score") from None
+                out.append(float(s))
+            return out
 
 
 @dataclass
@@ -645,36 +670,42 @@ def build_judge_prompt(
     return f"{header}{side_a}\n\n{side_b}"
 
 
-def judge_response_format(kinds: Sequence[str]) -> JsonObject:
-    """Strict JSON-schema `response_format` constraining keys, enums, string
-    lengths, and integer score bounds for both `llama_cpp` and loopback
-    OpenAI-compatible servers."""
+def judge_json_schema(kinds: Sequence[str]) -> JsonObject:
+    """Raw JSON Schema for the `coffeehouse.v3` judge verdict, using an
+    explicit integer enum `[1, 2, 3, 4, 5]` for universal GBNF compatibility."""
     allowed = sorted(set(kinds)) if kinds else ["research_fit"]
-    schema: JsonObject = {
+    return {
         "additionalProperties": False,
         "properties": {
             "bridge_a": {"maxLength": MAX_JUDGE_BRIDGE_CHARS, "type": "string"},
             "bridge_b": {"maxLength": MAX_JUDGE_BRIDGE_CHARS, "type": "string"},
             "fit_a": {"enum": ["fit", "pass"], "type": "string"},
             "fit_b": {"enum": ["fit", "pass"], "type": "string"},
-            "score": {
-                "maximum": MAX_JUDGE_SCORE,
-                "minimum": MIN_JUDGE_SCORE,
-                "type": "integer",
-            },
+            "score": {"enum": [1, 2, 3, 4, 5], "type": "integer"},
             "type": {"enum": allowed, "type": "string"},
         },
         "required": ["bridge_a", "bridge_b", "fit_a", "fit_b", "score", "type"],
         "type": "object",
     }
+
+
+def judge_response_format(kinds: Sequence[str]) -> JsonObject:
+    """OpenAI-compatible `json_schema` `response_format` for loopback HTTP
+    `/v1/chat/completions` servers."""
     return {
         "json_schema": {
             "name": "anagram_judge_verdict",
-            "schema": schema,
+            "schema": judge_json_schema(kinds),
             "strict": True,
         },
         "type": "json_schema",
     }
+
+
+def judge_llama_cpp_response_format(kinds: Sequence[str]) -> JsonObject:
+    """`llama-cpp-python` `create_chat_completion` `response_format` that
+    compiles `judge_json_schema(kinds)` into a strict GBNF grammar."""
+    return {"schema": judge_json_schema(kinds), "type": "json_object"}
 
 
 def _fail_closed(kinds: Sequence[str]) -> JsonObject:
@@ -941,7 +972,7 @@ class LlmJointJudge(JointJudge):
                 {"content": JUDGE_SYSTEM_PROMPT, "role": "system"},
                 {"content": user_prompt, "role": "user"},
             ],
-            response_format=judge_response_format(kinds),
+            response_format=judge_llama_cpp_response_format(kinds),
             temperature=0.0,
         )
         return _extract_choice_content(body)

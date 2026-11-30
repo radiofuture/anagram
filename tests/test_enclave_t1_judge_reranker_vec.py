@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,6 +34,7 @@ from anagram.network.matching.enclave.funnel import (
     DEFAULT_JUDGE_SCORE,
     DEFAULT_SCREEN_TOP_K,
     SCORE_SCALE,
+    SCREEN_BATCH_SIZE,
     Embedder,
     Engines,
     MayProposeSnapshot,
@@ -58,6 +60,8 @@ from anagram.network.matching.enclave.real_engines import (
     OnnxReranker,
     engines_from_env,
     fingerprint_model_path,
+    judge_json_schema,
+    judge_llama_cpp_response_format,
     judge_response_format,
     parse_judge_reply,
     real_engines,
@@ -200,15 +204,25 @@ def test_judge_v3_json_schema_payload_for_http_and_llama_cpp(
     sa = Side(wants=(_line("w01", "Need cryo-EM", kinds=[T_MH, T_RF]),), offers=())
     sb = Side(wants=(), offers=(_line("o01", "Offer cryo-EM", kinds=[T_MH, T_RF]),))
     kinds = [T_RF, T_MH]
-    expected_fmt = judge_response_format(kinds)
-    assert expected_fmt["type"] == "json_schema"
-    schema = expected_fmt["json_schema"]["schema"]
-    assert expected_fmt["json_schema"]["strict"] is True
-    assert schema["additionalProperties"] is False
-    assert schema["required"] == ["bridge_a", "bridge_b", "fit_a", "fit_b", "score", "type"]
-    assert schema["properties"]["bridge_a"]["maxLength"] == MAX_JUDGE_BRIDGE_CHARS
-    assert schema["properties"]["score"] == {"maximum": 5, "minimum": 1, "type": "integer"}
-    assert schema["properties"]["type"]["enum"] == [T_MH, T_RF]
+    expected_schema = judge_json_schema(kinds)
+    expected_http_fmt = judge_response_format(kinds)
+    expected_llama_fmt = judge_llama_cpp_response_format(kinds)
+    assert expected_http_fmt["type"] == "json_schema"
+    assert expected_http_fmt["json_schema"]["strict"] is True
+    assert expected_http_fmt["json_schema"]["schema"] == expected_schema
+    assert expected_llama_fmt == {"schema": expected_schema, "type": "json_object"}
+    assert expected_schema["additionalProperties"] is False
+    assert expected_schema["required"] == [
+        "bridge_a",
+        "bridge_b",
+        "fit_a",
+        "fit_b",
+        "score",
+        "type",
+    ]
+    assert expected_schema["properties"]["bridge_a"]["maxLength"] == MAX_JUDGE_BRIDGE_CHARS
+    assert expected_schema["properties"]["score"] == {"enum": [1, 2, 3, 4, 5], "type": "integer"}
+    assert expected_schema["properties"]["type"]["enum"] == [T_MH, T_RF]
 
     # 1. Loopback OpenAI-compatible HTTP payload
     http_payloads: list[JsonObject] = []
@@ -239,10 +253,10 @@ def test_judge_v3_json_schema_payload_for_http_and_llama_cpp(
     finally:
         http_judge.close()
     assert out_http == {"fit_a": "fit", "fit_b": "fit", "score": 5, "type": T_MH}
-    assert http_payloads[0]["response_format"] == expected_fmt
+    assert http_payloads[0]["response_format"] == expected_http_fmt
     assert http_payloads[0]["max_tokens"] == 224
 
-    # 2. In-process llama_cpp payload
+    # 2. In-process llama_cpp payload (must use {"type": "json_object", "schema": ...} for GBNF!)
     llama_kwargs: list[dict[str, object]] = []
 
     class _FakeLlama:
@@ -280,7 +294,7 @@ def test_judge_v3_json_schema_payload_for_http_and_llama_cpp(
     local_judge = LlmJointJudge(model="qwen2.5:7b", model_path=judge_file)
     out_local = local_judge.decide(sa, sb, kinds)
     assert out_local == {"fit_a": "fit", "fit_b": "fit", "score": 4, "type": T_RF}
-    assert llama_kwargs[0]["response_format"] == expected_fmt
+    assert llama_kwargs[0]["response_format"] == expected_llama_fmt
     assert llama_kwargs[0]["max_tokens"] == 224
 
 
@@ -1174,6 +1188,8 @@ def test_dockerfile_enclave_screen_reranker_invariants() -> None:
     assert 'ANAGRAM_ENCLAVE_SCREEN_TOP_K="${SCREEN_TOP_K}"' in text
     assert "FastReranker" in text
     assert "OnnxReranker" in text
+    assert "LlamaGrammar.from_json_schema" in text
+    assert "judge_json_schema" in text
     assert "--screen-path /models/screen" in text
     assert '"tee.launch_policy.allow_env_override"=""' in text
 
@@ -1374,3 +1390,331 @@ def test_stage1_500_party_vectorized_speed_smoke() -> None:
     dt_50 = time.perf_counter() - t1
     assert cands_50
     assert dt_50 < 1.0, f"500-party Stage 1 (50 changed) took {dt_50:.3f}s (>= 1.0s)"
+
+
+# =============================================================================
+# 4. Review Fix Regressions (C1, H1, H2, M1, M2, L1-L3)
+# =============================================================================
+
+
+@pytest.mark.parametrize("failure_mode", ["exception", "nan", "length_mismatch"])
+def test_reranker_failure_fallback_preserves_liveness_sybil_cap_and_privacy(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failure_mode: str,
+) -> None:
+    """[H1] OnnxReranker & Stage-1.5 never crash the daily sweep and never leak
+    pack text to host logs on tokenizer/ONNX exception, NaN, or length mismatch;
+    Stage 1.5 gracefully falls back to Stage-1 score ordering under the same
+    per-node Sybil-fair `screen_top_k` cap."""
+    _, screen_dir, judge_file = _make_weights(tmp_path)
+    canary_text = "PRIVATE_RERANK_CANARY_424242"
+
+    # Verify OnnxReranker directly strips exception text & tracks privacy-safe counters.
+    def _leaky_fail(_pairs: Sequence[tuple[str, str]]) -> list[float]:
+        raise RuntimeError(f"onnx tokenizer crashed on {canary_text}")
+
+    onnx_rr = OnnxReranker(model=DEFAULT_SCREEN_MODEL, model_path=screen_dir, rerank_fn=_leaky_fail)
+    with caplog.at_level("WARNING"), pytest.raises(ValueError) as exc_info:
+        onnx_rr.score_pairs([(canary_text, "peer text")])
+    assert canary_text not in str(exc_info.value)
+    assert canary_text not in caplog.text
+    assert onnx_rr.stats() == {"batches": 1, "errors": 1}
+
+    # Build Sybil (node M, 15 peers) + honest (H1: 3 peers, H2: 3 peers) scenario.
+    alice = _party(
+        "0" * 64,
+        "a",
+        _pack(
+            offers=[_line("o01", f"{canary_text} Cryo-EM reconstruction pipeline")],
+            wants=[_line("w01", "Membrane protein biochemistry protocol")],
+        ),
+    )
+    parties: dict[str, Party] = {alice.subject: alice}
+    for i in range(15):
+        subj = f"1{i:063x}"
+        parties[subj] = _party(
+            subj,
+            "m",
+            _pack(
+                offers=[_line("o01", f"SYBIL_{i:02d} Membrane protein biochemistry protocol")],
+                wants=[_line("w01", f"SYBIL_{i:02d} Cryo-EM reconstruction pipeline")],
+            ),
+        )
+    for i in range(3):
+        s1 = f"2{i:063x}"
+        parties[s1] = _party(
+            s1,
+            "h1",
+            _pack(
+                offers=[_line("o01", f"HONEST_H1_{i:02d} Membrane protein biochemistry protocol")],
+                wants=[_line("w01", f"HONEST_H1_{i:02d} Cryo-EM reconstruction pipeline")],
+            ),
+        )
+        s2 = f"3{i:063x}"
+        parties[s2] = _party(
+            s2,
+            "h2",
+            _pack(
+                offers=[_line("o01", f"HONEST_H2_{i:02d} Membrane protein biochemistry protocol")],
+                wants=[_line("w01", f"HONEST_H2_{i:02d} Cryo-EM reconstruction pipeline")],
+            ),
+        )
+
+    class _FailingReranker(Reranker):
+        name = "failing-screen"
+        digest = "sha256:" + "9" * 64
+
+        def score_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+            if failure_mode == "exception":
+                raise RuntimeError(f"boom {canary_text}")
+            if failure_mode == "nan":
+                return [float("nan")] * len(pairs)
+            return [0.5]  # length mismatch when len(pairs) > 1
+
+    judged_tags: list[str] = []
+
+    def _judge(_sys: str, user: str) -> str:
+        for tag in ("SYBIL_", "HONEST_H1_", "HONEST_H2_"):
+            if tag in user:
+                judged_tags.append(tag)
+                break
+        return '{"fit_a": "pass", "fit_b": "pass", "type": "research_fit"}'
+
+    led = _ledger(*parties.values())
+    for s in parties:
+        led.subjects[s].changed = s == alice.subject
+    plan = SweepPlan(
+        day=1,
+        now=NOW,
+        journal_ref=object(),
+        ledger_ref=led,
+        state_gen=0,
+        parties=parties,
+        changed=frozenset({alice.subject}),
+        digests={s: line_digest(p.pack) for s, p in parties.items()},
+        decided={},
+        may_propose=MayProposeSnapshot.from_ledger(led),
+        vector_snapshot=VectorIndexSnapshot(None, {}, None),
+    )
+    pm = PackMatch(
+        Engines(
+            Vectors(FakeEmbedder()),
+            LlmJointJudge(model="qwen", model_path=judge_file, complete_fn=_judge),
+            stage1_max_peers=50,
+            screen=_FailingReranker(),
+            screen_top_k=6,
+        ),
+        Rules(1, 1, 3, 7),
+    )
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        computed = pm.compute_sweep(plan)
+
+    assert not computed.cancelled
+    assert len(computed.decided_updates) == 6  # Sybil-fair top_k cap preserved on fallback!
+    assert judged_tags.count("SYBIL_") == 2
+    assert judged_tags.count("HONEST_H1_") == 2
+    assert judged_tags.count("HONEST_H2_") == 2
+    assert canary_text not in caplog.text
+
+
+def test_stage1_5_chunked_cooperative_cancel_and_skip_when_within_top_k(tmp_path: Path) -> None:
+    """[M1 + L2] Stage 1.5 chunks calls at `SCREEN_BATCH_SIZE` with cooperative
+    `cancel` checks between chunks, and skips calling `screen.score_pairs()`
+    entirely when every changed user already has `<= screen_top_k` eligible pairs."""
+    _, _, judge_file = _make_weights(tmp_path)
+    alice = _party(
+        "0" * 64,
+        "a",
+        _pack(
+            offers=[_line("o01", "Cryo-EM single particle pipeline")],
+            wants=[_line("w01", "Membrane protein biochemistry protocol")],
+        ),
+    )
+
+    # Part A (M1): 40 eligible peers (> SCREEN_BATCH_SIZE=32); cancel set during chunk 1.
+    parties_40: dict[str, Party] = {alice.subject: alice}
+    for i in range(40):
+        subj = f"1{i:063x}"
+        parties_40[subj] = _party(
+            subj,
+            f"n{i}",
+            _pack(
+                offers=[_line("o01", f"PEER_{i:02d} Membrane protein biochemistry protocol")],
+                wants=[_line("w01", f"PEER_{i:02d} Cryo-EM single particle pipeline")],
+            ),
+        )
+    cancel_ev = threading.Event()
+    chunk_sizes: list[int] = []
+
+    class _CancellingReranker(Reranker):
+        name = "chunk-screen"
+        digest = "sha256:" + "7" * 64
+
+        def score_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+            chunk_sizes.append(len(pairs))
+            cancel_ev.set()  # trigger cancellation after chunk 1
+            return [1.0] * len(pairs)
+
+    judge_calls = 0
+
+    def _counting_judge(_sys: str, _usr: str) -> str:
+        nonlocal judge_calls
+        judge_calls += 1
+        return '{"fit_a": "pass", "fit_b": "pass", "type": "research_fit"}'
+
+    led40 = _ledger(*parties_40.values())
+    for s in parties_40:
+        led40.subjects[s].changed = s == alice.subject
+    plan40 = SweepPlan(
+        day=1,
+        now=NOW,
+        journal_ref=object(),
+        ledger_ref=led40,
+        state_gen=0,
+        parties=parties_40,
+        changed=frozenset({alice.subject}),
+        digests={s: line_digest(p.pack) for s, p in parties_40.items()},
+        decided={},
+        may_propose=MayProposeSnapshot.from_ledger(led40),
+        vector_snapshot=VectorIndexSnapshot(None, {}, None),
+    )
+    pm40 = PackMatch(
+        Engines(
+            Vectors(FakeEmbedder()),
+            LlmJointJudge(model="qwen", model_path=judge_file, complete_fn=_counting_judge),
+            stage1_max_peers=50,
+            screen=_CancellingReranker(),
+            screen_top_k=5,
+        ),
+        Rules(1, 1, 3, 7),
+    )
+    computed40 = pm40.compute_sweep(plan40, cancel=cancel_ev)
+    assert computed40.cancelled is True
+    assert chunk_sizes == [SCREEN_BATCH_SIZE]  # chunk 2 was never scored!
+    assert judge_calls == 0
+
+    # Part B (L2): 4 eligible peers <= screen_top_k=6 -> reranker is skipped completely!
+    parties_4 = {alice.subject: alice}
+    for i in range(4):
+        subj = f"2{i:063x}"
+        parties_4[subj] = _party(
+            subj,
+            f"h{i}",
+            _pack(
+                offers=[_line("o01", f"SMALL_{i:02d} Membrane protein biochemistry protocol")],
+                wants=[_line("w01", f"SMALL_{i:02d} Cryo-EM single particle pipeline")],
+            ),
+        )
+    rerank_calls = 0
+
+    class _NeverCalledReranker(Reranker):
+        name = "skip-screen"
+        digest = "sha256:" + "8" * 64
+
+        def score_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+            nonlocal rerank_calls
+            rerank_calls += 1
+            return [1.0] * len(pairs)
+
+    led4 = _ledger(*parties_4.values())
+    for s in parties_4:
+        led4.subjects[s].changed = s == alice.subject
+    plan4 = SweepPlan(
+        day=1,
+        now=NOW,
+        journal_ref=object(),
+        ledger_ref=led4,
+        state_gen=0,
+        parties=parties_4,
+        changed=frozenset({alice.subject}),
+        digests={s: line_digest(p.pack) for s, p in parties_4.items()},
+        decided={},
+        may_propose=MayProposeSnapshot.from_ledger(led4),
+        vector_snapshot=VectorIndexSnapshot(None, {}, None),
+    )
+    pm4 = PackMatch(
+        Engines(
+            Vectors(FakeEmbedder()),
+            LlmJointJudge(model="qwen", model_path=judge_file, complete_fn=_counting_judge),
+            stage1_max_peers=50,
+            screen=_NeverCalledReranker(),
+            screen_top_k=6,
+        ),
+        Rules(1, 1, 3, 7),
+    )
+    computed4 = pm4.compute_sweep(plan4)
+    assert rerank_calls == 0
+    assert len(computed4.decided_updates) == 4
+    assert judge_calls == 4
+
+
+def test_vectors_concurrent_purge_and_of_score_race_safety() -> None:
+    """[H2] Concurrent `purge_subject()`/`clear()` calling `arr.fill(0)` never
+    races with `of()`, `of_line()`, `score()`, or `score_text()`."""
+    emb = FakeEmbedder()
+    vecs = Vectors(emb)
+    text_a = "Cryo-EM single particle reconstruction beta"
+    text_b = "Cryo-EM single particle reconstruction beta"
+    line_a = _line("o01", text_a, cls="method")
+    subj = "a" * 64
+    stop = threading.Event()
+    failures: list[str] = []
+
+    def _purger() -> None:
+        while not stop.is_set():
+            vecs.purge_subject(subj)
+            vecs.clear()
+
+    def _reader() -> None:
+        for _ in range(400):
+            u = vecs.of(text_a, subject=subj)
+            norm = math.sqrt(sum(x * x for x in u))
+            if abs(norm - 1.0) > 1e-5:
+                failures.append(f"bad of() norm: {norm}")
+                break
+            v = vecs.of_line(line_a, subject=subj)
+            vnorm = math.sqrt(sum(x * x for x in v))
+            if abs(vnorm - 1.0) > 1e-5:
+                failures.append(f"bad of_line() norm: {vnorm}")
+                break
+            sc = vecs.score_text(text_a, text_b, subject_a=subj, subject_b=subj)
+            if abs(sc - 1.0) > 1e-5:
+                failures.append(f"bad score_text(): {sc}")
+                break
+            scl = vecs.score(line_a, line_a, subject_a=subj, subject_b=subj)
+            if abs(scl - 1.0) > 1e-5:
+                failures.append(f"bad score(): {scl}")
+                break
+
+    t_purge = threading.Thread(target=_purger)
+    t_r1 = threading.Thread(target=_reader)
+    t_r2 = threading.Thread(target=_reader)
+    t_purge.start()
+    t_r1.start()
+    t_r2.start()
+    t_r1.join(timeout=10.0)
+    t_r2.join(timeout=10.0)
+    stop.set()
+    t_purge.join(timeout=10.0)
+    assert failures == []
+
+
+def test_sweep_plan_omits_vectors_snapshot_and_gcp_descriptors_checks_screen_model() -> None:
+    """[M2 + L1] `SweepPlan` carries no dead lock-time `vectors_snapshot` field,
+    and `gcp_descriptors()` validates `screen_model` via `check_screen_model()`."""
+    assert not hasattr(SweepPlan, "vectors_snapshot")
+    embed_d = "sha256:" + "1" * 64
+    judge_d = "sha256:" + "2" * 64
+    screen_d = "sha256:" + "3" * 64
+    for bad_model in ("", "   ", "bad\nmodel", " leading", "x" * 129):
+        with pytest.raises(ValueError, match="screen_model"):
+            gcp_descriptors(
+                "net.example.org",
+                "aa" * 32,
+                embed_digest=embed_d,
+                judge_digest=judge_d,
+                screen_model=bad_model,
+                screen_digest=screen_d,
+            )

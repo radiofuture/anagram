@@ -141,7 +141,6 @@ class Matching:
             if self.vector_index is not None
             else VectorIndexSnapshot(None, {}, None)
         )
-        vectors_snapshot = self.match.engines.vectors.snapshot()
         return SweepPlan(
             day=day,
             now=now,
@@ -154,7 +153,6 @@ class Matching:
             decided=decided,
             may_propose=MayProposeSnapshot.from_ledger(ledger),
             vector_snapshot=vector_snapshot,
-            vectors_snapshot=vectors_snapshot,
         )
 
     def purge_erased_vectors(self, ledger: Ledger, plan: SweepPlan) -> None:

@@ -81,6 +81,16 @@ A **material change** is a change of the lines, the charter, the deny list
 or the block list. A new version with the same values is not a material
 change.
 
+When the release includes an optional cross-encoder screening model (`model`
+descriptor with role `screen`, [enclave-trust.md](enclave-trust.md) section
+3.6) and a changed party has more than `screen_top_k` eligible stage-1
+candidate pairs, an optional **stage 1.5** scores each eligible candidate
+pair inside the enclave using its highest-scoring triggering snippet per
+side and keeps up to `screen_top_k` pairs per changed party with per-node
+round-robin diversity before invoking the joint judge. If the screening
+model fails or returns invalid scores, stage 1.5 logs no pack text and falls
+back to stage-1 score ordering under the same per-node diversity cap.
+
 ### 3.3 Joint judge
 
 For each candidate pair, one judge call reads both people's visible lines

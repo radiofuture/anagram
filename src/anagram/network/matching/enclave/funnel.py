@@ -48,6 +48,7 @@ each judged pair, with no pack text and no score; the audit counts its rows.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import operator
 import threading
@@ -77,11 +78,14 @@ from anagram.network.matching.enclave.vector_index import (
     BoolArray,
     Float32Array,
     Int8Array,
+    QueryVec,
     Uint8Array,
     VectorIndex,
     VectorIndexSnapshot,
     VectorIndexView,
 )
+
+log = logging.getLogger(__name__)
 
 PROTOCOL_ID = "anagram_pack_match.v1"
 # The domain tag of the evidence hash of a decision row (spec/matching.md
@@ -90,6 +94,7 @@ TAG_EVIDENCE = "anagram/v1/room/evidence"
 INPUT_KEY = "pack"
 STAGE1_K = 50  # stage-1 default; the harness can override it
 DEFAULT_SCREEN_TOP_K = 12  # stage-1.5 cross-encoder default cap per changed user
+SCREEN_BATCH_SIZE = 32  # cooperative cancel chunk size for stage-1.5 reranking
 MAX_REASONS = 4  # spec/enclave-messages.md 6.4
 MAX_JUDGE_READINGS = 10  # constant-size Stage-2 prompt bound for visible readings
 MAX_JUDGE_ARCHIVE_CARDS = 5  # constant-size Stage-2 prompt bound for Tier-2 archive cards
@@ -450,17 +455,18 @@ class Vectors:
         self._track_locked(key, subject)
         return arr, inv_norm
 
-    def _get_entry(self, text: str, *, subject: str | None = None) -> tuple[Int8Array, float]:
+    def _get_entry_copy(self, text: str, *, subject: str | None = None) -> tuple[Int8Array, float]:
         with self._lock:
             arr = self._cache.get(text)
             if arr is not None:
                 self._track_locked(text, subject)
-                return arr, self._inv_norms[text]
+                return arr.copy(), self._inv_norms[text]
         computed_arr, computed_inv = _to_int8_and_inv_norm(self.embedder.embed(text))
         with self._lock:
-            return self._store_locked(text, computed_arr, computed_inv, subject)
+            stored_arr, stored_inv = self._store_locked(text, computed_arr, computed_inv, subject)
+            return stored_arr.copy(), stored_inv
 
-    def _get_line_entry(
+    def _get_line_entry_copy(
         self, line: JsonObject, *, subject: str | None = None
     ) -> tuple[Int8Array, float]:
         key = _line_cache_key(line)
@@ -468,18 +474,34 @@ class Vectors:
             arr = self._cache.get(key)
             if arr is not None:
                 self._track_locked(key, subject)
-                return arr, self._inv_norms[key]
+                return arr.copy(), self._inv_norms[key]
         computed_arr, computed_inv = _to_int8_and_inv_norm(self.embedder.embed_line(line))
         with self._lock:
-            return self._store_locked(key, computed_arr, computed_inv, subject)
+            stored_arr, stored_inv = self._store_locked(key, computed_arr, computed_inv, subject)
+            return stored_arr.copy(), stored_inv
 
     def of(self, text: str, *, subject: str | None = None) -> tuple[float, ...]:
-        arr, inv_norm = self._get_entry(text, subject=subject)
-        return _int8_to_unit_tuple(arr, inv_norm)
+        with self._lock:
+            arr = self._cache.get(text)
+            if arr is not None:
+                self._track_locked(text, subject)
+                return _int8_to_unit_tuple(arr, self._inv_norms[text])
+        computed_arr, computed_inv = _to_int8_and_inv_norm(self.embedder.embed(text))
+        with self._lock:
+            stored_arr, stored_inv = self._store_locked(text, computed_arr, computed_inv, subject)
+            return _int8_to_unit_tuple(stored_arr, stored_inv)
 
     def of_line(self, line: JsonObject, *, subject: str | None = None) -> tuple[float, ...]:
-        arr, inv_norm = self._get_line_entry(line, subject=subject)
-        return _int8_to_unit_tuple(arr, inv_norm)
+        key = _line_cache_key(line)
+        with self._lock:
+            arr = self._cache.get(key)
+            if arr is not None:
+                self._track_locked(key, subject)
+                return _int8_to_unit_tuple(arr, self._inv_norms[key])
+        computed_arr, computed_inv = _to_int8_and_inv_norm(self.embedder.embed_line(line))
+        with self._lock:
+            stored_arr, stored_inv = self._store_locked(key, computed_arr, computed_inv, subject)
+            return _int8_to_unit_tuple(stored_arr, stored_inv)
 
     def ensure_lines(self, lines: Sequence[JsonObject], *, subject: str | None = None) -> list[str]:
         """Ensure every line in `lines` is embedded and cached using batch
@@ -548,9 +570,13 @@ class Vectors:
         subject_a: str | None = None,
         subject_b: str | None = None,
     ) -> float:
-        arr_a, inv_a = self._get_line_entry(a, subject=subject_a)
-        arr_b, inv_b = self._get_line_entry(b, subject=subject_b)
-        return _int8_dot_unit(arr_a, inv_a, arr_b, inv_b)
+        arr_a, inv_a = self._get_line_entry_copy(a, subject=subject_a)
+        arr_b, inv_b = self._get_line_entry_copy(b, subject=subject_b)
+        try:
+            return _int8_dot_unit(arr_a, inv_a, arr_b, inv_b)
+        finally:
+            arr_a.fill(0)
+            arr_b.fill(0)
 
     def score_text(
         self,
@@ -560,9 +586,13 @@ class Vectors:
         subject_a: str | None = None,
         subject_b: str | None = None,
     ) -> float:
-        arr_a, inv_a = self._get_entry(first, subject=subject_a)
-        arr_b, inv_b = self._get_entry(second, subject=subject_b)
-        return _int8_dot_unit(arr_a, inv_a, arr_b, inv_b)
+        arr_a, inv_a = self._get_entry_copy(first, subject=subject_a)
+        arr_b, inv_b = self._get_entry_copy(second, subject=subject_b)
+        try:
+            return _int8_dot_unit(arr_a, inv_a, arr_b, inv_b)
+        finally:
+            arr_a.fill(0)
+            arr_b.fill(0)
 
     def score_matrix(self, keys_a: Sequence[str], keys_b: Sequence[str]) -> Float32Array:
         """Compute `(len(keys_a), len(keys_b))` BLAS `SGEMM` cosine matrix for cached keys."""
@@ -826,13 +856,10 @@ class SweepPlan:
     decided: dict[str, list[str]]
     may_propose: MayProposeSnapshot
     vector_snapshot: VectorIndexSnapshot
-    vectors_snapshot: VectorsSnapshot | None = None
 
     def wipe(self) -> None:
         """Zero all copied snapshot arrays once an off-lock sweep finishes."""
         self.vector_snapshot.wipe()
-        if self.vectors_snapshot is not None:
-            self.vectors_snapshot.wipe()
 
 
 @dataclass
@@ -1274,8 +1301,12 @@ class PackMatch:
                         peers=peers,
                         vec_snap=vec_snap,
                     )
-                    self._track_archive_from_active(me, parties, kind, user_hits, vector_index=vi)
-                    self._track_archive_to_active(me, parties, kind, user_hits, vector_index=vi)
+                    self._track_archive_from_active(
+                        me, parties, kind, user_hits, vector_index=vi, vec_snap=vec_snap
+                    )
+                    self._track_archive_to_active(
+                        me, parties, kind, user_hits, vector_index=vi, vec_snap=vec_snap
+                    )
                 valid_user_hits: Candidates = {}
                 for key, vals in user_hits.items():
                     a, b, _ = key
@@ -1695,18 +1726,47 @@ class PackMatch:
     def _archive_floor(self) -> float:
         return self.min_score if self.min_score > 0.0 else 1e-6
 
+    def _query_vec_for_line(
+        self, line: JsonObject, *, subject: str, vec_snap: VectorsSnapshot | None
+    ) -> QueryVec:
+        if vec_snap is not None:
+            row = vec_snap.unit_row(_line_cache_key(line))
+            if row is not None:
+                return row
+        return self.engines.vectors.of_line(line, subject=subject)
+
+    def _query_vec_for_text(
+        self, text: str, *, subject: str, vec_snap: VectorsSnapshot | None
+    ) -> QueryVec:
+        if vec_snap is not None:
+            row = vec_snap.unit_row(text)
+            if row is not None:
+                return row
+        return self.engines.vectors.of(text, subject=subject)
+
     def _active_query_items(
-        self, me: Party, peer: Party, kind: str
-    ) -> list[tuple[tuple[float, ...], str]]:
+        self,
+        me: Party,
+        peer: Party,
+        kind: str,
+        *,
+        vec_snap: VectorsSnapshot | None = None,
+    ) -> list[tuple[QueryVec, str]]:
         """Visible Tier-1 active wants/blockers of `me` toward `peer` for `kind`."""
         vis_wants = visible(me, peer, "wants", kind)
         vis_offers = visible(me, peer, "offers", kind)
-        out: list[tuple[tuple[float, ...], str]] = [
-            (self.engines.vectors.of_line(ln, subject=me.subject), str(ln["id"]))
+        out: list[tuple[QueryVec, str]] = [
+            (
+                self._query_vec_for_line(ln, subject=me.subject, vec_snap=vec_snap),
+                str(ln["id"]),
+            )
             for ln in vis_wants
         ]
         out += [
-            (self.engines.vectors.of_line(ln, subject=me.subject), str(ln["id"]))
+            (
+                self._query_vec_for_line(ln, subject=me.subject, vec_snap=vec_snap),
+                str(ln["id"]),
+            )
             for ln in vis_offers
             if ln.get("class") == "problem"
         ]
@@ -1717,8 +1777,10 @@ class PackMatch:
                     r_text = str(r["text"])
                     out.append(
                         (
-                            self.engines.vectors.of(r_text, subject=me.subject),
-                            self._anchor_line_id(r_text, me_vis, subject=me.subject),
+                            self._query_vec_for_text(r_text, subject=me.subject, vec_snap=vec_snap),
+                            self._anchor_line_id(
+                                r_text, me_vis, subject=me.subject, vec_snap=vec_snap
+                            ),
                         )
                     )
         return out
@@ -1734,13 +1796,14 @@ class PackMatch:
         hits: Candidates,
         *,
         vector_index: VectorIndexView | None,
+        vec_snap: VectorsSnapshot | None = None,
     ) -> None:
         if vector_index is None or kind not in line["types"]:
             return
         allowed = {s for s, p in archive_peers.items() if line in visible(me, p, side, kind)}
         if not allowed:
             return
-        q = self.engines.vectors.of_line(line, subject=me.subject)
+        q = self._query_vec_for_line(line, subject=me.subject, vec_snap=vec_snap)
         subject_nodes = (
             {s: archive_peers[s].node_id for s in allowed}
             if self.engines.stage1_max_peers is not None
@@ -1769,6 +1832,7 @@ class PackMatch:
         hits: Candidates,
         *,
         vector_index: VectorIndexView | None = None,
+        vec_snap: VectorsSnapshot | None = None,
     ) -> None:
         """Asymmetric sweep (active -> archive): changed `me`'s active wants and
         blockers query `VectorIndex` across eligible peers' evergreen archive cards."""
@@ -1788,7 +1852,15 @@ class PackMatch:
         same_node_peers = {s for s, p in archive_peers.items() if p.node_id == me.node_id}
         for line in me.pack["lines"]["wants"]:
             self._query_archive_for_line(
-                me, line, "wants", kind, archive_peers, same_node_peers, hits, vector_index=vi
+                me,
+                line,
+                "wants",
+                kind,
+                archive_peers,
+                same_node_peers,
+                hits,
+                vector_index=vi,
+                vec_snap=vec_snap,
             )
         for line in me.pack["lines"]["offers"]:
             if line.get("class") == "problem":
@@ -1801,9 +1873,10 @@ class PackMatch:
                     same_node_peers,
                     hits,
                     vector_index=vi,
+                    vec_snap=vec_snap,
                 )
         self._query_archive_for_blockers(
-            me, kind, archive_peers, same_node_peers, hits, vector_index=vi
+            me, kind, archive_peers, same_node_peers, hits, vector_index=vi, vec_snap=vec_snap
         )
 
     def _query_archive_for_blockers(
@@ -1815,6 +1888,7 @@ class PackMatch:
         hits: Candidates,
         *,
         vector_index: VectorIndexView | None,
+        vec_snap: VectorsSnapshot | None = None,
     ) -> None:
         if vector_index is None:
             return
@@ -1844,7 +1918,7 @@ class PackMatch:
         for reading in blockers:
             r_text = str(reading["text"])
             found = vector_index.query(
-                self.engines.vectors.of(r_text, subject=me.subject),
+                self._query_vec_for_text(r_text, subject=me.subject, vec_snap=vec_snap),
                 top_k=self.k,
                 min_score=floor,
                 kind=kind,
@@ -1855,7 +1929,7 @@ class PackMatch:
             for score, peer_subj, card_id in found:
                 peer_p = archive_peers[peer_subj]
                 me_vis = visible(me, peer_p, "wants", kind) + visible(me, peer_p, "offers", kind)
-                me_lid = self._anchor_line_id(r_text, me_vis, subject=me.subject)
+                me_lid = self._anchor_line_id(r_text, me_vis, subject=me.subject, vec_snap=vec_snap)
                 a, b = sorted((me.subject, peer_subj))
                 bucket = hits.setdefault((a, b, kind), [])
                 bucket.append((score, me.subject, me_lid))
@@ -1869,6 +1943,7 @@ class PackMatch:
         hits: Candidates,
         *,
         vector_index: VectorIndexView | None = None,
+        vec_snap: VectorsSnapshot | None = None,
     ) -> None:
         """Asymmetric sweep (archive -> active): changed `me`'s archive cards
         query eligible peers' Tier-1 active wants/blockers. Never cross-matches
@@ -1886,7 +1961,7 @@ class PackMatch:
         floor = self._archive_floor()
         found: list[tuple[float, str, str, str]] = []
         for p in peers:
-            active = self._active_query_items(p, me, kind)
+            active = self._active_query_items(p, me, kind, vec_snap=vec_snap)
             if not active:
                 continue
             q_vecs = [qv for qv, _ in active]
@@ -1933,7 +2008,7 @@ class PackMatch:
         if vi is None or not vi.has_subject(me.subject) or _has_hidden_line_for(me, peer):
             return ()
         ordered_kinds = sorted(kinds)
-        q_vecs: list[tuple[float, ...]] = []
+        q_vecs: list[QueryVec] = []
         for k in ordered_kinds:
             q_vecs.extend(qv for qv, _ in self._active_query_items(peer, me, k))
         if not q_vecs:
@@ -2201,6 +2276,49 @@ class PackMatch:
             round_idx += 1
         return kept
 
+    @staticmethod
+    def _score_rerank_chunks(
+        screen: Reranker,
+        pair_texts: Sequence[tuple[str, str]],
+        cancel: threading.Event | None,
+    ) -> tuple[list[float] | None, bool]:
+        """Score `pair_texts` in cooperative-cancel chunks of `SCREEN_BATCH_SIZE`.
+
+        Returns `(scores, cancelled)`. When `scores is None` and `cancelled is False`,
+        the reranker failed or returned malformed/non-finite scores (already logged
+        privacy-safely) and the caller falls back to Stage-1 score ranking.
+        """
+        out: list[float] = []
+        for start in range(0, len(pair_texts), SCREEN_BATCH_SIZE):
+            if cancel is not None and cancel.is_set():
+                return None, True
+            chunk = pair_texts[start : start + SCREEN_BATCH_SIZE]
+            try:
+                raw = screen.score_pairs(chunk)
+            except (ValueError, RuntimeError, OSError, TypeError) as exc:
+                log.warning(
+                    "enclave stage-1.5 reranker failed (%s); falling back to stage-1 scores",
+                    type(exc).__name__,
+                )
+                return None, False
+            if len(raw) != len(chunk):
+                log.warning(
+                    "enclave stage-1.5 reranker returned %d scores for %d pairs; "
+                    "falling back to stage-1 scores",
+                    len(raw),
+                    len(chunk),
+                )
+                return None, False
+            for sc in raw:
+                if isinstance(sc, bool) or not isinstance(sc, int | float) or not math.isfinite(sc):
+                    log.warning(
+                        "enclave stage-1.5 reranker returned non-finite score; "
+                        "falling back to stage-1 scores"
+                    )
+                    return None, False
+                out.append(float(sc))
+        return out, False
+
     def _stage1_5_rerank(
         self,
         candidates: Candidates,
@@ -2213,10 +2331,13 @@ class PackMatch:
     ) -> Candidates:
         """Optional Stage-1.5 CPU cross-encoder reranking (`engines.screen`).
 
-        Scores each eligible Stage-1 candidate pair `(a, b)` using the best
-        triggering snippet per side and keeps up to `screen_top_k` pairs per
-        changed user with per-node round-robin Sybil diversity before invoking
-        the Stage-2 LLM judge.
+        Scores each eligible Stage-1 candidate pair `(a, b)` in cooperative-cancel
+        chunks using the best triggering snippet per side and keeps up to
+        `screen_top_k` pairs per changed user with per-node round-robin Sybil
+        diversity before invoking the Stage-2 LLM judge. Skips reranker calls
+        when every changed user already has `<= screen_top_k` eligible pairs,
+        and gracefully falls back to Stage-1 score ordering under the same
+        Sybil-fair cap if the reranker raises or returns invalid scores.
         """
         screen = self.engines.screen
         if screen is None or not candidates or not eligible_pairs:
@@ -2236,6 +2357,15 @@ class PackMatch:
         ordered_pairs = sorted(pair_hits)
         if not ordered_pairs:
             return candidates
+        changed_ordered = sorted(changed & set(parties))
+        changed_pair_counts: Counter[str] = Counter()
+        for a, b in ordered_pairs:
+            if a in changed:
+                changed_pair_counts[a] += 1
+            if b in changed:
+                changed_pair_counts[b] += 1
+        if all(changed_pair_counts[x] <= top_k for x in changed_ordered):
+            return candidates
         stage1_best: dict[tuple[str, str], float] = {}
         pair_texts: list[tuple[str, str]] = []
         for a, b in ordered_pairs:
@@ -2247,16 +2377,15 @@ class PackMatch:
                     _best_trigger_snippet(parties[b], combined, vi),
                 )
             )
-        if cancel is not None and cancel.is_set():
+        ce_scores, cancelled = self._score_rerank_chunks(screen, pair_texts, cancel)
+        if cancelled:
             return {}
-        ce_scores = screen.score_pairs(pair_texts)
-        if len(ce_scores) != len(ordered_pairs):
-            raise ValueError(
-                f"screen reranker returned {len(ce_scores)} scores for {len(ordered_pairs)} pairs"
-            )
-        score_by_pair = {pair: float(sc) for pair, sc in zip(ordered_pairs, ce_scores, strict=True)}
+        if ce_scores is None:
+            score_by_pair = stage1_best
+        else:
+            score_by_pair = {pair: sc for pair, sc in zip(ordered_pairs, ce_scores, strict=True)}
         kept_pairs: set[tuple[str, str]] = set()
-        for x in sorted(changed & set(parties)):
+        for x in changed_ordered:
             user_peers = [
                 (score_by_pair[pair], stage1_best[pair], pair[1] if pair[0] == x else pair[0], pair)
                 for pair in ordered_pairs

@@ -520,13 +520,17 @@ class EnclaveUI:
                 reading_basis=reading_basis,
             )
             c.enclave.set_draft_archive_cards(cards, card_basis=card_basis)
-            if ui.state.get("persona_draft_stale"):
+            if (
+                ui.state.get("persona_draft_stale")
+                and normalize_persona(ui.state.get("persona")) == persona
+            ):
                 ui.state.update(persona_draft_stale=False)
+            stale_now = bool(ui.state.get("persona_draft_stale"))
             return {
                 **c.enclave.status(),
                 "draft_mode": draft_mode,
-                "persona": persona,
-                "persona_draft_stale": False,
+                "persona": normalize_persona(ui.state.get("persona")),
+                "persona_draft_stale": stale_now,
             }
 
     def _run_ambient_refresh_once(self) -> dict | None:
@@ -683,7 +687,9 @@ class EnclaveUI:
     def save_draft(self, body: dict) -> dict:
         with self._enclave_op_lock, self.ui.session() as c:
             c.enclave.set_draft(body)
-            return c.enclave.status()
+            if self.ui.state.get("persona_draft_stale"):
+                self.ui.state.update(persona_draft_stale=False)
+            return {**c.enclave.status(), "persona_draft_stale": False}
 
     def consent(self) -> dict:
         with self._enclave_op_lock, _map_ui_errors(self.ui), self.ui.open_client() as c:

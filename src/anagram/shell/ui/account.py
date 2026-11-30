@@ -95,7 +95,9 @@ class AccountUI:
                 validate_ror(clean_ror)
             except FormatError as exc:
                 raise UIError(400, "Choose your institution from the list.") from exc
-        prev_persona = normalize_persona(ui.state.get("persona"))
+        st_before = ui.state.load()
+        prev_persona = normalize_persona(st_before.get("persona"))
+        had_prior_setup = st_before.get("persona") is not None or bool(st_before.get("setup_done"))
         if persona is not None:
             try:
                 clean_persona = check_persona(persona.strip())
@@ -123,7 +125,7 @@ class AccountUI:
             "persona": clean_persona,
             "setup_done": True,
         }
-        if persona_changed:
+        if persona_changed and had_prior_setup:
             updates["persona_draft_stale"] = True
         ui.state.update(**updates)
         ui.people.forget()

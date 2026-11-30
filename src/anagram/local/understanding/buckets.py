@@ -208,16 +208,24 @@ SENSITIVE_FILE_PHRASES = (
     "deal_flow",
     "term-sheets",
     "term_sheets",
+    "term-sheet",
+    "term_sheet",
     "cap-table",
     "cap_table",
     "pitch-decks",
     "pitch_decks",
     "rfp-responses",
     "rfp_responses",
+    "rfp-response",
+    "rfp_response",
     "fellows-applications",
     "fellows_applications",
+    "fellows-application",
+    "fellows_application",
     "grantee-reports",
     "grantee_reports",
+    "grantee-report",
+    "grantee_report",
 )
 
 # Persona-scoped incoming-application / diligence screening for Program directors
@@ -242,17 +250,33 @@ FUNDER_SENSITIVE_FILE_TOKENS = frozenset(
     {
         "applications",
         "applicants",
+        "applicant",
         "submissions",
+        "submission",
         "diligence",
     }
 )
 FUNDER_SENSITIVE_FILE_PHRASES = (
     "letters-of-intent",
     "letters_of_intent",
+    "letter-of-intent",
+    "letter_of_intent",
+    "letter-of-inquiry",
+    "letter_of_inquiry",
     "progress-reports",
     "progress_reports",
+    "progress-report",
+    "progress_report",
     "board-decks",
     "board_decks",
+    "board-deck",
+    "board_deck",
+    "pitch-deck",
+    "pitch_deck",
+    "grant-application",
+    "grant_application",
+    "grant-proposal",
+    "grant_proposal",
 )
 
 # Strictly anchored, low-false-positive secret and confidential-document content screens.
@@ -274,12 +298,19 @@ _CONFIDENTIAL_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _FUNDER_SUBMISSION_HEADER_RE = re.compile(
-    r"\b(?:GRANT\s+APPLICATION|LETTER\s+OF\s+INQUIRY|PITCH\s+DECK)\b",
+    r"\b(?:GRANT\s+APPLICATION|GRANT\s+PROPOSAL|LETTER\s+OF\s+INQUIRY"
+    r"|LETTER\s+OF\s+INTENT|PITCH\s+DECK)\b",
     re.IGNORECASE,
 )
 _FUNDER_APPLICANT_FIELD_RE = re.compile(
-    r"(?im)^\s*(?:\*{1,2})?(APPLICANT|SUBMITTED\s+BY|PRINCIPAL\s+INVESTIGATOR"
+    r"(?im)^\s*(?:[-*+]\s+)?(?:\*{1,2})?(APPLICANT|SUBMITTED\s+BY|PRINCIPAL\s+INVESTIGATOR"
     r"|SUBMITTED\s+TO)(?:\*{1,2})?\s*:\s*(.+?)\s*$"
+)
+_FUNDER_RECIPIENT_LINE_RE = re.compile(
+    r"(?i)^\s*(?:[-*+]\s+)?(?:\*{1,2})?"
+    r"(?:(?:SUBMITTED\s+TO|PREPARED\s+FOR|ATTENTION|ATTN|TO)(?:\*{1,2})?\s*:"
+    r"|PREPARED\s+FOR\b"
+    r"|DEAR\b)"
 )
 
 READING_DIRS = frozenset(
@@ -443,23 +474,32 @@ def _name_matches_applicant_value(name: str, value: str) -> bool:
     return any(re.search(pat, value) is not None for pat in initial_patterns)
 
 
+def _strip_funder_recipient_lines(block: str) -> str:
+    """Remove recipient/salutation lines (`Submitted to:`, `Prepared for`,
+    `Attention:`, `Attn:`, `To:`, `Dear ...`) so an external proposal addressed
+    *to* the owner never matches `owner_names` as the author."""
+    return "\n".join(ln for ln in block.splitlines() if _FUNDER_RECIPIENT_LINE_RE.match(ln) is None)
+
+
 def _is_funder_incoming_content(
     markdown: str,
     title: str | None,
     *,
     owner_names: frozenset[str],
 ) -> bool:
-    """Persona-scoped screen for incoming grant applications, letters of
-    inquiry, pitch decks, and explicit Applicant/PI/Submitted-by/Submitted-to
-    headers.
+    """Persona-scoped screen for incoming grant applications/proposals, letters
+    of inquiry/intent, pitch decks, and explicit Applicant/PI/Submitted-by/
+    Submitted-to headers.
 
     - If an explicit applicant/author field (`APPLICANT:`, `SUBMITTED BY:`,
       `PRINCIPAL INVESTIGATOR:`) matches `owner_names`, allow `own_work`.
     - Otherwise (names someone else, or `owner_names` is empty), fail closed to
       `confidential`.
-    - If only `SUBMITTED TO:` is present, strip the recipient line before
-      checking `owner_names` against the author header so an application
-      addressed *to* the owner still fails closed to `confidential`.
+    - On `SUBMITTED TO:` or submission-header documents without an explicit
+      applicant line, strip recipient and salutation lines (`Submitted to:`,
+      `Prepared for`, `Attention:`, `Attn:`, `To:`, `Dear ...`) before checking
+      `owner_names` against the author header so an external proposal addressed
+      *to* the owner always fails closed to `confidential`.
     """
     if not markdown and not title:
         return False
@@ -482,20 +522,9 @@ def _is_funder_incoming_content(
         ):
             return False
         return True
-    if has_submitted_to:
-        if owner_names:
-            stripped_lines = [
-                ln
-                for ln in _author_block(_strip_bibliography(markdown)).splitlines()
-                if not re.match(r"^\s*(?:\*{1,2})?SUBMITTED\s+TO(?:\*{1,2})?\s*:", ln, re.I)
-            ]
-            block = "\n".join(stripped_lines)
-            if any(_name_matches_author_block(name, block) for name in owner_names):
-                return False
-        return True
-    if _FUNDER_SUBMISSION_HEADER_RE.search(header) is not None:
+    if has_submitted_to or _FUNDER_SUBMISSION_HEADER_RE.search(header) is not None:
         if owner_names and markdown:
-            block = _author_block(_strip_bibliography(markdown))
+            block = _strip_funder_recipient_lines(_author_block(_strip_bibliography(markdown)))
             if any(_name_matches_author_block(name, block) for name in owner_names):
                 return False
         return True

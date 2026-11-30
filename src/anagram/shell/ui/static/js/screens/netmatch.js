@@ -538,7 +538,7 @@ function MatchingPanel({ s }) {
   const persona = s.persona || store.overview.value?.persona || 'researcher';
   const showAmbientNudge =
     showToggle && !ambientChecked && (persona === 'program_director' || persona === 'field_strategist');
-  const showPersonaStale = Boolean(s.persona_draft_stale) && !isAmbient;
+  const showPersonaStale = Boolean(s.persona_draft_stale) && !isAmbient && Boolean(s.can_ambient);
   const statusKey =
     reach === 'inside'
       ? isAmbient

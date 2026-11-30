@@ -814,7 +814,20 @@ def test_identity_api_persona_mirror_manual_stale_banner_and_coalesced_ambient(
     bad = tc.put("/api/identity", json={"name": "Ada", "persona": "wizard"}, headers=origin)
     assert bad.status_code == 400
 
-    # Switch to program_director in manual mode via PUT /api/identity.
+    # First-time onboarding (setup_done was False, persona was None) choosing
+    # field_strategist MUST NOT set persona_draft_stale = True!
+    first = tc.put(
+        "/api/identity",
+        json={"name": "Ada", "persona": "field_strategist"},
+        headers=origin,
+    )
+    assert first.status_code == 200
+    assert first.json()["persona"] == "field_strategist"
+    assert svc.enclave.state()["persona_draft_stale"] is False
+
+    # Subsequent role switch (field_strategist -> program_director) in manual mode
+    # sets persona_draft_stale = True and re-classifies warm index immediately.
+    events.clear()
     res = tc.put(
         "/api/identity",
         json={"name": "Ada", "persona": "program_director"},
@@ -839,6 +852,22 @@ def test_identity_api_persona_mirror_manual_stale_banner_and_coalesced_ambient(
     drafted = svc.enclave.draft()
     assert drafted["persona_draft_stale"] is False
     assert svc.enclave.state()["persona_draft_stale"] is False
+
+    # Manual save_draft() also clears persona_draft_stale (e.g. without an embedder).
+    svc.account.set_identity("Ada", None, None, persona="researcher")
+    assert svc.enclave.state()["persona_draft_stale"] is True
+    saved = svc.enclave.save_draft(
+        {
+            "offers": [
+                {"class": "method", "match_types": ["T1"], "scope": "both", "text": "Open assays"}
+            ],
+            "wants": [],
+        }
+    )
+    assert saved["persona_draft_stale"] is False
+    assert svc.enclave.state()["persona_draft_stale"] is False
+    svc.account.set_identity("Ada", None, None, persona="program_director")
+    svc.enclave.draft()
 
     # Enable ambient mode and verify coalesced non-blocking refresh on persona switch!
     consent = svc.enclave.consent()
@@ -901,3 +930,347 @@ def test_identity_api_persona_mirror_manual_stale_banner_and_coalesced_ambient(
     finally:
         svc.settings.draft_model = orig_draft_model  # type: ignore[method-assign]
         svc.close()
+
+
+# -------------------------------------------------- Review regression tests
+
+
+def test_singular_filenames_and_grant_proposal_letter_of_intent_screening(tmp_path: Path):
+    """Singular filenames (`Term_Sheet`, `Pitch_Deck`, `Grant_Proposal`,
+    `Board_Deck`, `Progress_Report`, `RFP_Response`, `Letter_of_Intent`,
+    `Applicant`, `Submission`) and `GRANT PROPOSAL` / `LETTER OF INTENT`
+    headers are screened properly without false-positiving researcher grants
+    or code files like `web_application.py`."""
+    root = tmp_path / "docs"
+    root.mkdir(parents=True, exist_ok=True)
+    files = {
+        # Global singular deal-room/funder files -> confidential for ALL roles
+        "Acme_Term_Sheet.pdf": b"%PDF-1.4\n%%EOF",
+        "TeamA_RFP_Response.pdf": b"%PDF-1.4\n%%EOF",
+        "2026_Fellows_Application.md": "Candidate dossier.",
+        "Q2_Grantee_Report.md": "Grantee milestone review.",
+        # Persona-scoped singular filenames -> confidential for PD/FS, own_work for researcher
+        "Startup_Pitch_Deck.pptx": b"PK\x03\x04",
+        "AcmeBio_Grant_Proposal.pdf": b"%PDF-1.4\n%%EOF",
+        "NSF_Grant_Application.pdf": b"%PDF-1.4\n%%EOF",
+        "Grant_Proposal.pdf": b"%PDF-1.4\n%%EOF",
+        "Q3_Board_Deck.pptx": b"PK\x03\x04",
+        "Year1_Progress_Report.pdf": b"%PDF-1.4\n%%EOF",
+        "Letter_of_Intent.pdf": b"%PDF-1.4\n%%EOF",
+        "Letter_of_Inquiry.md": "Brief inquiry.",
+        "jane_applicant.md": "Applicant bio.",
+        "team_submission.md": "External submission.",
+        # Header-only GRANT PROPOSAL / LETTER OF INTENT without filename keywords
+        "memo_a.md": "# GRANT PROPOSAL\nWe seek $1.5M for cell-free enzyme design.\n",
+        "memo_b.md": "# LETTER OF INTENT\nOutline of proposed 2-year consortium.\n",
+        # Bare "application" in code must NOT false-positive under ANY role!
+        "web_application.py": "# FastAPI web application server\ndef main():\n    pass\n",
+    }
+    for rel, content in files.items():
+        p = root / rel
+        if isinstance(content, bytes):
+            p.write_bytes(content)
+        else:
+            p.write_text(content, encoding="utf-8")
+
+    idx = LocalIndex(tmp_path / "i.sqlite", KEY, owner_names=("Elena Vance",))
+    try:
+        sid = idx.add_source(FolderConnector(root))
+        idx.scan(process=True)
+
+        def b_of(key: str, *, persona: str) -> str:
+            vid = idx.current_version(sid, key)["id"]
+            return buckets.bucket_of(idx, vid, persona=persona).bucket
+
+        # Global singular secrecy files are confidential for all 3 roles.
+        for gkey in (
+            "Acme_Term_Sheet.pdf",
+            "TeamA_RFP_Response.pdf",
+            "2026_Fellows_Application.md",
+            "Q2_Grantee_Report.md",
+        ):
+            for p in personas.PERSONA_IDS:
+                assert b_of(gkey, persona=p) == "confidential", (gkey, p)
+
+        # Persona-scoped singular files & headers: confidential for PD/FS, own_work for researcher.
+        for fkey in (
+            "Startup_Pitch_Deck.pptx",
+            "AcmeBio_Grant_Proposal.pdf",
+            "NSF_Grant_Application.pdf",
+            "Grant_Proposal.pdf",
+            "Q3_Board_Deck.pptx",
+            "Year1_Progress_Report.pdf",
+            "Letter_of_Intent.pdf",
+            "Letter_of_Inquiry.md",
+            "jane_applicant.md",
+            "team_submission.md",
+            "memo_a.md",
+            "memo_b.md",
+        ):
+            assert b_of(fkey, persona="researcher") == "own_work", fkey
+            assert b_of(fkey, persona="program_director") == "confidential", fkey
+            assert b_of(fkey, persona="field_strategist") == "confidential", fkey
+
+        # `web_application.py` stays own_work under ALL roles!
+        for p in personas.PERSONA_IDS:
+            assert b_of("web_application.py", persona=p) == "own_work", p
+    finally:
+        idx.close()
+
+
+def test_external_proposal_addressed_to_owner_fails_closed_to_confidential(tmp_path: Path):
+    """External proposals addressed *to* the owner (`Prepared for Elena Vance`,
+    `Dear Elena Vance,`, `To: Elena Vance`, `- Submitted to: Elena Vance`,
+    `Attention: Elena Vance`) must NOT falsely match `owner_names` as the author
+    and must fail closed to `confidential` under PD and Field strategist."""
+    root = tmp_path / "incoming"
+    files = {
+        "prepared_for.md": (
+            "# GRANT PROPOSAL\n"
+            "Prepared for Elena Vance\n"
+            "Dear Elena Vance,\n\n"
+            "Acme Bio requests $2M for cryo-ET instrumentation.\n"
+        ),
+        "bullet_submitted_to.md": (
+            "# Research Proposal\n"
+            "- Submitted to: Elena Vance\n"
+            "- Organization: Helix Foundry\n\n"
+            "Summary of milestones.\n"
+        ),
+        "to_and_attn.md": (
+            "# LETTER OF INTENT\n"
+            "To: Elena Vance\n"
+            "Attention: Dr. Elena Vance\n\n"
+            "We are submitting an LOI for the autumn call.\n"
+        ),
+        "own_proposal_prepared_for_nsf.md": (
+            "# GRANT PROPOSAL\nElena Vance\nPrepared for NSF Bio\n\nOur own team's proposal.\n"
+        ),
+    }
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    idx = LocalIndex(tmp_path / "i.sqlite", KEY, owner_names=("Elena Vance",))
+    try:
+        sid = idx.add_source(FolderConnector(root))
+        idx.scan(process=True)
+
+        def b_of(key: str, *, persona: str) -> str:
+            vid = idx.current_version(sid, key)["id"]
+            return buckets.bucket_of(idx, vid, persona=persona).bucket
+
+        for p in ("program_director", "field_strategist"):
+            assert b_of("prepared_for.md", persona=p) == "confidential", p
+            assert b_of("bullet_submitted_to.md", persona=p) == "confidential", p
+            assert b_of("to_and_attn.md", persona=p) == "confidential", p
+            # Owner listed outside recipient line -> own_work still allowed!
+            assert b_of("own_proposal_prepared_for_nsf.md", persona=p) == "own_work", p
+    finally:
+        idx.close()
+
+
+def test_draft_preserves_stale_flag_when_persona_switches_mid_flight(tmp_path: Path, monkeypatch):
+    """If the user switches persona while `EnclaveUI.draft()` is computing
+    off-lock, `draft()` MUST NOT clear `persona_draft_stale`."""
+    stack = Stack(tmp_path / "stack-race")
+    monkeypatch.setattr(
+        "anagram.shell.client.EnclaveMatching",
+        functools.partial(EnclaveMatching, connect=stack.connect),
+    )
+    home = stack.root / "people" / "race"
+    stack.net.join(home, "fake-race", "Race Tester")
+    svc = UIService(
+        home,
+        transport=stack.net.transport,
+        clock=stack.clock,
+        embedder=_MapEmbedder(),
+    )
+    try:
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "memo.md").write_text(
+            "We can share our gap map for open synthetic biology assays.",
+            encoding="utf-8",
+        )
+        with svc.session(index=True) as (_, idx):
+            idx.add_source(FolderConnector(work))
+            idx.scan(process=True)
+        svc.enclave.setup(LOG_URL, stack.pins.to_json())
+        svc.account.set_identity("Race Tester", None, None, persona="researcher")
+        svc.account.set_identity("Race Tester", None, None, persona="program_director")
+        assert svc.enclave.state()["persona_draft_stale"] is True
+
+        # Switch persona to field_strategist while ProfileLens.view() runs off-lock!
+        class _SwitchMidFlightModel(TextModel):
+            external = False
+            paid = False
+            model_id = "ollama:race-test"
+            profile_id = "ollama:race-test"
+            recipient = "This computer (Ollama)"
+            switched = False
+
+            def capabilities(self) -> Capabilities:
+                return Capabilities(structured="schema", streaming=False, temperature=False)
+
+            def generate(self, request: TextRequest) -> TextReply:
+                if not self.switched:
+                    self.switched = True
+                    svc.state.update(persona="field_strategist", persona_draft_stale=True)
+                payload: dict[str, object] = (
+                    {"topics": []}
+                    if request.purpose == "profile.topics"
+                    else {"items": [{"index": 1, "kind": "offer", "class": "method"}]}
+                )
+                return checked_reply(
+                    TextReply(
+                        text=json.dumps(payload),
+                        data=None,
+                        input_tokens=0,
+                        output_tokens=0,
+                        model=self.model_id,
+                        stop="stop",
+                    ),
+                    request.schema,
+                )
+
+        orig_draft_model = svc.settings.draft_model
+        svc.settings.draft_model = lambda c, idx: (_SwitchMidFlightModel(), "local")  # type: ignore[method-assign]
+        try:
+            out = svc.enclave.draft()
+            assert out["persona"] == "field_strategist"
+            assert out["persona_draft_stale"] is True
+            assert svc.enclave.state()["persona_draft_stale"] is True
+        finally:
+            svc.settings.draft_model = orig_draft_model  # type: ignore[method-assign]
+    finally:
+        svc.close()
+
+
+def test_tier2_archive_excludes_superseded_and_non_evergreen_thesis_offers():
+    """For `field_strategist` and `program_director`, `plan_or_thesis` /
+    `synthesis_draft` offers (including superseded ones) MUST NOT enter Tier-2
+    `archive_candidates()`, while durable `tacit_skill`, `negative_result`, and
+    `working_asset` offers remain archived."""
+    today = date(2026, 11, 30)
+    thesis_sent = "We offer a scoped tiling tree on synthetic ribozymes."
+    superseded_sent = "We ruled out the synthetic ribozymes tiling tree branch."
+    asset_sent = "We maintain an open cryo-EM alignment calibration pipeline."
+    method_sent = "Calibrating cryo-EM grids with gold fiducials removes drift."
+    neg_sent = "Repeated thermal cycling failed to stabilize the membrane."
+
+    items = [
+        LensItem(
+            id="memo-oct",
+            role="doc",
+            date="2026-10-01",
+            text=thesis_sent,
+            artifact_class="plan_or_thesis",
+        ),
+        LensItem(
+            id="memo-nov",
+            role="doc",
+            date="2026-11-15",
+            text=superseded_sent,
+            artifact_class="plan_or_thesis",
+        ),
+        LensItem(
+            id="code-asset",
+            role="code",
+            date="2025-05-01",
+            text=f"# {asset_sent}",
+            artifact_class="working_asset",
+        ),
+        LensItem(
+            id="proto-1",
+            role="protocol",
+            date="2025-06-01",
+            text=method_sent,
+            artifact_class="working_asset",
+        ),
+        LensItem(
+            id="proto-2",
+            role="protocol",
+            date="2025-07-01",
+            text=method_sent,
+            artifact_class="working_asset",
+        ),
+        LensItem(
+            id="neg-1",
+            role="doc",
+            date="2025-08-01",
+            text=neg_sent,
+            artifact_class="atomic_finding",
+            polarity="negative",
+            claims=(neg_sent,),
+        ),
+    ]
+    emb = _MapEmbedder(
+        {
+            thesis_sent: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            superseded_sent: [0.96, 0.28, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            asset_sent: [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            method_sent: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            neg_sent: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        }
+    )
+
+    class _FixtureModel(TextModel):
+        external = False
+        paid = False
+        model_id = "ollama:archive-fixture"
+        profile_id = "ollama:archive-fixture"
+        recipient = "This computer (Ollama)"
+
+        def capabilities(self) -> Capabilities:
+            return Capabilities(structured="schema", streaming=False, temperature=False)
+
+        def generate(self, request: TextRequest) -> TextReply:
+            if request.purpose == "profile.topics":
+                payload: dict[str, object] = {"topics": []}
+            else:
+                out_items = []
+                for line in request.user.splitlines():
+                    if ". " not in line:
+                        continue
+                    head, _, sent = line.partition(". ")
+                    if not head.strip().isdigit():
+                        continue
+                    idx = int(head.strip())
+                    if "ruled out" in sent.lower():
+                        out_items.append({"index": idx, "kind": "superseded", "class": "problem"})
+                    elif "tiling tree" in sent.lower() or "maintain" in sent.lower():
+                        out_items.append({"index": idx, "kind": "offer", "class": "method"})
+                    elif "calibrating" in sent.lower():
+                        out_items.append({"index": idx, "kind": "method", "class": "skill"})
+                payload = {"items": out_items}
+            return checked_reply(
+                TextReply(
+                    text=json.dumps(payload),
+                    data=None,
+                    input_tokens=0,
+                    output_tokens=0,
+                    model=self.model_id,
+                    stop="stop",
+                ),
+                request.schema,
+            )
+
+    for p in ("program_director", "field_strategist"):
+        view = lens_mod.ProfileLens(_FixtureModel(), emb, persona=p).view(items, today=today)
+        cards = view.archive_candidates()
+        texts = [c["text"] for c in cards]
+        kinds = {c["kind"] for c in cards}
+        assert not any("synthetic ribozymes" in t for t in texts), (p, texts)
+        assert any("cryo-EM alignment" in t for t in texts), (p, texts)
+        assert "tacit_skill" in kinds, p
+        assert "negative_result" in kinds, p
+
+    # Researcher retains original evergreen archive behavior for offers.
+    res_cards = (
+        lens_mod.ProfileLens(_FixtureModel(), emb, persona="researcher")
+        .view(items, today=today)
+        .archive_candidates()
+    )
+    assert any("synthetic ribozymes" in c["text"] for c in res_cards)

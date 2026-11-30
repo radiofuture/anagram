@@ -33,5 +33,20 @@
   "first_propose": "Anagram reads it and proposes findings. You choose which to keep.",
   "first_people": "Turn on network matching, and Anagram looks for people whose work fits yours.",
   "title_ask": "Ask your library",
-  "title_search": "Search your library"
+  "title_search": "Search your library",
+  "enclave_label": "Network matching",
+  "enclave_reapproval_title": "Matching paused for a release update",
+  "enclave_reapproval_detail": "Review the updated release statement to resume daily matching.",
+  "enclave_reveals_title": {
+    "one": "1 new introduction ready",
+    "other": "{n} new introductions ready"
+  },
+  "enclave_reveals_detail": "Both sides said yes. Open Network matching to view contact details.",
+  "enclave_proposals_title": {
+    "one": "1 match proposal waiting",
+    "other": "{n} match proposals waiting"
+  },
+  "enclave_proposals_detail": "Review the matched lines and choose whether to be introduced.",
+  "enclave_review_release": "Review update",
+  "enclave_open": "Open matching"
 }

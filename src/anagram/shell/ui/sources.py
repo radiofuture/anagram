@@ -510,6 +510,8 @@ class SourcesUI:
                 idx.set_source_label(added[0], label)
             for sid in added:
                 publish("source.added", {"source": self._row(idx, sid, idx.source(sid))})
+        if added:
+            self.ui.notify_sources_changed()
         out = {"added": len(added), "found": describe_suggestions(found), "sources": added}
         if refresh:
             out["refresh"] = self.refresh(added)
@@ -650,6 +652,7 @@ class SourcesUI:
             if space is not None:
                 self._set_space(c, idx, sid, space)
         if again:  # a narrower choice removes its items now
+            self.ui.notify_sources_changed()
             self.refresh([sid])
         return self.get(sid)
 
@@ -706,6 +709,7 @@ class SourcesUI:
             self._editable(idx, sid)
             publish = self._publish(idx)
             out = remove_source(idx, sid, publish=publish)
+        self.ui.notify_sources_changed()
         return {
             "account_revoked": out["account_revoked"],
             "kept_for_findings": out["kept_for_findings"],

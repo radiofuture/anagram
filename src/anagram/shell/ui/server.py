@@ -318,17 +318,24 @@ def _watch(service: UIService, interval: float, stop: threading.Event) -> None:
             log.exception("source refresh failed; next try in %d s", int(interval))
 
 
-def run_ui(home: str | Path, *, port: int = 0, open_browser: bool = True) -> int:
+def run_ui(
+    home: str | Path,
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+    helper: bool = True,
+) -> int:
     """Start the UI for one data directory and open the browser. Blocks.
 
     One home has one UI: the UI takes the app lock and writes the runtime
-    file of the app (`AppRuntime` with no helper), so `anagram open` finds it.
-    If the app or a UI already runs for this home, open that one."""
+    file of the app (`AppRuntime`, with the background indexing helper enabled
+    by default unless `helper=False`), so `anagram open` finds it. If the app
+    or a UI already runs for this home, open that one."""
     from anagram.shell.app.launcher import LaunchError, live_runtime, open_link
     from anagram.shell.app.runtime import AlreadyRunning, AppRuntime
 
     # The embedder loads its model only when the lens drafts the matching lines.
-    runtime = AppRuntime(home, port=port or None, helper=False)
+    runtime = AppRuntime(home, port=port or None, helper=helper)
     runtime.handle_signals()  # before the server answers (AppRuntime.handle_signals)
     try:
         runtime.start()
@@ -348,8 +355,9 @@ def run_ui(home: str | Path, *, port: int = 0, open_browser: bool = True) -> int
             webbrowser.open(url)
         return 0
     stop = threading.Event()
-    service = runtime.service
-    threading.Thread(target=_watch, args=(service, WATCH_INTERVAL, stop), daemon=True).start()
+    if not helper:
+        service = runtime.service
+        threading.Thread(target=_watch, args=(service, WATCH_INTERVAL, stop), daemon=True).start()
     print("Anagram is running on this computer only.")
     # Flush: the link must be visible at once, also when stdout is a file.
     print(f"Open: {runtime.server.url}", flush=True)

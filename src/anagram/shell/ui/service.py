@@ -125,6 +125,7 @@ class UIService:
         self._index: LocalIndex | None = None
         self._index_sig: tuple | None = None
         self._index_depth = 0
+        self._sources_changed_hook: Callable[[], None] | None = None
         self.state = UIState(self.home, self.keystore)
         self.lock = threading.RLock()
         self.publish = Publisher()
@@ -207,6 +208,17 @@ class UIService:
         self._index = idx
         self._index_sig = self._index_signature(client)
         return idx
+
+    def set_sources_changed_hook(self, hook: Callable[[], None] | None) -> None:
+        """Register a hook invoked when sources are added, updated, or removed
+        (used by `AppRuntime` to trigger immediate `Indexer.request_watch_sync()`)."""
+        self._sources_changed_hook = hook
+
+    def notify_sources_changed(self) -> None:
+        hook = self._sources_changed_hook
+        if hook is not None:
+            with contextlib.suppress(Exception):
+                hook()
 
     def close(self) -> None:
         """Close the cached warm index connection, if open."""

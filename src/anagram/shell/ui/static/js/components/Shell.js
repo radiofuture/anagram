@@ -4,6 +4,7 @@
 import { html, useRef } from '../core/html.js';
 import { t } from '../core/copy.js';
 import { store } from '../core/store.js';
+import { optional, useResource } from '../core/resource.js';
 import { href, isCurrent, navItems, route, screenOf } from '../core/router.js';
 import { retryNow } from '../core/events.js';
 import { useSlideMark } from '../core/motion.js';
@@ -17,43 +18,52 @@ function Brand() {
     </a>`;
 }
 
-function NavItems({ items, className, current, onGo }) {
+function NavItems({ items, className, current, onGo, badges }) {
   void current;
   if (!items.length) return null;
   return html`
     <ul class=${className}>
-      ${items.map(
-        (s) => html`
+      ${items.map((s) => {
+        const badge = badges?.[s.id] || null;
+        return html`
         <li key=${s.id}>
-          <a href=${href(s.id)} aria-current=${isCurrent(s.id) ? 'page' : undefined} onClick=${onGo}>${t(`${s.id}.nav`)}</a>
-        </li>`,
-      )}
+          <a href=${href(s.id)} aria-current=${isCurrent(s.id) ? 'page' : undefined} onClick=${onGo}>
+            <span>${t(`${s.id}.nav`)}</span>
+            ${
+              badge &&
+              (badge.count > 0
+                ? html`<span class="ag-nav-badge" aria-label=${t('netmatch.nav_badge_count', { n: badge.count })}>${badge.count}</span>`
+                : html`<span class="ag-nav-dot" role="img" aria-label=${t('netmatch.nav_badge_action')}></span>`)
+            }
+          </a>
+        </li>`;
+      })}
     </ul>`;
 }
 
-function NavList({ group, current, onGo }) {
+function NavList({ group, current, onGo, badges }) {
   const items = navItems(group);
   if (!items.length) return null;
   if (group === 'main') {
     const personal = items.filter((s) => s.nav.order < 30);
     const network = items.filter((s) => s.nav.order >= 30);
     return html`
-      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" current=${current} onGo=${onGo} />
-      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" current=${current} onGo=${onGo} />`;
+      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" current=${current} onGo=${onGo} badges=${badges} />
+      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" current=${current} onGo=${onGo} badges=${badges} />`;
   }
-  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} current=${current} onGo=${onGo} />`;
+  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} current=${current} onGo=${onGo} badges=${badges} />`;
 }
 
 // Below 760 px the rail is one row: the mark, the product name, and "Menu".
 // The bar does not name the place: the title of the screen does that, and
 // the menu marks the current item. The menu is the one sheet, with the same
 // destinations in the same order.
-function MenuView({ close, open }) {
+function MenuView({ close, open, badges }) {
   return html`
     <${Sheet} title=${t('common.menu_title')}>
       <nav class="ag-menu" aria-label=${t('common.nav_main')}>
-        ${open && html`<${NavList} group="main" onGo=${() => close()} />`}
-        ${open && html`<${NavList} group="foot" onGo=${() => close()} />`}
+        ${open && html`<${NavList} group="main" onGo=${() => close()} badges=${badges} />`}
+        ${open && html`<${NavList} group="foot" onGo=${() => close()} badges=${badges} />`}
         ${
           !open &&
           html`
@@ -68,11 +78,11 @@ function MenuView({ close, open }) {
     <//>`;
 }
 
-function PhoneBar({ open }) {
+function PhoneBar({ open, badges }) {
   return html`
     <div class="ag-phonebar">
       <button type="button" class="rf-ui-button rf-ui-button--secondary ag-menu-button"
-        onClick=${() => openSheet(MenuView, { open })}>${t('common.menu')}</button>
+        onClick=${() => openSheet(MenuView, { open, badges })}>${t('common.menu')}</button>
     </div>`;
 }
 
@@ -98,6 +108,11 @@ export function Shell() {
   const markRef = useRef(null);
   useSlideMark(navRef, markRef, [at ? at.id : null, ov], { axis: 'rail' });
   const open = Boolean(ov?.joined && ov.setup_done);
+  const enclaveSummary = useResource(open ? '/api/enclave/summary' : null, { topics: ['enclave.changed'] });
+  const enclaveData = optional(enclaveSummary);
+  const enclaveCount = (enclaveData?.open_proposals || 0) + (enclaveData?.unread_reveals || 0);
+  const enclaveAlert = Boolean(enclaveData?.reapproval_needed || enclaveCount > 0);
+  const badges = enclaveAlert ? { netmatch: { count: enclaveCount } } : {};
   const View = screen ? screen.View : null;
   // The work area enters after boot and on screen changes (recipe T1).
   // With a title that moves from its row (T3, 'in'), the title stays out of
@@ -115,8 +130,8 @@ export function Shell() {
           <${Brand} />
           ${ov?.community && html`<p class="ag-community">${ov.community}</p>`}
           <nav class="ag-nav" aria-label=${t('common.nav_main')} ref=${navRef}>
-            ${open && html`<${NavList} group="main" current=${at ? at.id : null} />`}
-            ${open && html`<${NavList} group="foot" current=${at ? at.id : null} />`}
+            ${open && html`<${NavList} group="main" current=${at ? at.id : null} badges=${badges} />`}
+            ${open && html`<${NavList} group="foot" current=${at ? at.id : null} badges=${badges} />`}
             ${
               !open &&
               html`
@@ -126,7 +141,7 @@ export function Shell() {
             }
             <span class="ag-nav-mark" aria-hidden="true" ref=${markRef}></span>
           </nav>
-          <${PhoneBar} open=${open} />
+          <${PhoneBar} open=${open} badges=${badges} />
           <${Connection} />
           <div class="ag-rail-brand" role="img" aria-label=${t('common.by_radiofuture')}>
             <${RadiofutureWordmark} class="ag-rf-wordmark" />

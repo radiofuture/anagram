@@ -18,6 +18,7 @@ from anagram.network.formats.lab import (
 from anagram.network.formats.labitem import MAX_TITLE as MAX_ITEM_TITLE
 from anagram.network.formats.labkey import invite_recipient
 from anagram.network.formats.labsettings import OAUTH_PROVIDERS
+from anagram.network.formats.pack import email_id, known_tag, person_id
 from anagram.network.formats.vault import PUBLIC
 from anagram.network.groups.app.labcontext import AppLabs
 from anagram.network.groups.app.labkeys import LabKeys, invite_device
@@ -30,7 +31,11 @@ from anagram.network.groups.app.labspace import sync_index as sync_lab_index
 from anagram.network.groups.node.labdirectory import LabDirectory
 from anagram.network.groups.node.labs import LabService, lab_policy_from_env
 from anagram.network.groups.node.routes import lab_router
-from anagram.network.matching.app.enclave_matching import EnclaveMatching, typed_draft
+from anagram.network.matching.app.enclave_matching import (
+    EnclaveMatching,
+    materialize_archive_cards,
+    typed_draft,
+)
 from anagram.network.matching.enclave.real_engines import fingerprint_model_path
 from anagram.network.matching.hosting.clients import HttpFeed, HttpLog
 from anagram.network.matching.hosting.enclave import EnclaveHost, EphemeralSeal, enclave_app
@@ -159,9 +164,13 @@ __all__ = [
     "EnclaveMatching",
     "control_router",
     "credential_router",
+    "email_id",
     "enclave_config",
+    "known_tag",
+    "materialize_archive_cards",
     "member_session",
     "node_record",
     "enclave_router",
+    "person_id",
     "typed_draft",
 ]

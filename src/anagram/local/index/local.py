@@ -31,6 +31,7 @@ of old versions stays. Meaning is never committed and never leaves the device.
 
 from __future__ import annotations
 
+import email.utils
 import logging
 import os
 import secrets
@@ -155,6 +156,46 @@ def _source_dict(row) -> dict:
 
 
 _GIT_ID_CACHE: tuple[tuple[object, ...], tuple[frozenset[str], frozenset[str]]] | None = None
+
+
+_COLLAB_EMAIL_KEYS = (
+    "author_email",
+    "from",
+    "to",
+    "cc",
+    "sender",
+    "recipients",
+    "email",
+    "emails",
+)
+
+
+def _collect_emails_from_json(raw: str, own: frozenset[str], found: set[str]) -> None:
+    try:
+        doc = loads(raw)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(doc, dict):
+        return
+    values: list[str] = []
+    for key in _COLLAB_EMAIL_KEYS:
+        val = doc.get(key)
+        if isinstance(val, str):
+            values.append(val)
+        elif isinstance(val, list):
+            values.extend(v for v in val if isinstance(v, str))
+    if not values:
+        return
+    for _, addr in email.utils.getaddresses(values):
+        clean = addr.strip().lower()
+        if (
+            clean
+            and "@" in clean
+            and len(clean) <= 254
+            and not any(ch.isspace() for ch in clean)
+            and clean not in own
+        ):
+            found.add(clean)
 
 
 def _git_config_fingerprint(git_bin: str) -> tuple[object, ...]:
@@ -830,6 +871,25 @@ class LocalIndex:
     def reindex_status(self) -> dict:
         """Current app version, stage epochs, pending counts, and last reindex."""
         return versioning.status(self)
+
+    def collaborator_emails(self, *, limit: int = 5_000) -> list[str]:
+        """Collect normalized collaborator email addresses from indexed version
+        extras (git commits) and document metadata (mail headers), excluding the
+        owner's own addresses."""
+        found: set[str] = set()
+        own = self.owner_emails
+        queries = (
+            "SELECT v.extra AS payload FROM version v JOIN item i ON i.id = v.item_id"
+            " WHERE i.present = 1 AND v.extra IS NOT NULL",
+            "SELECT d.meta AS payload FROM document d JOIN version v ON v.id = d.version_id"
+            " JOIN item i ON i.id = v.item_id WHERE i.present = 1 AND d.meta IS NOT NULL",
+        )
+        for sql in queries:
+            for row in self.store.q(sql):
+                _collect_emails_from_json(row["payload"], own, found)
+                if len(found) >= limit:
+                    return sorted(found)[:limit]
+        return sorted(found)[:limit]
 
 
 __all__ = [

@@ -34,6 +34,10 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     def state() -> dict:
         return part.state()
 
+    @app.get("/api/enclave/summary")
+    def summary() -> dict:
+        return part.summary()
+
     @app.get("/api/enclave/discover")
     def discover() -> dict:
         return part.discover()

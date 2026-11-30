@@ -85,6 +85,20 @@
   font-size: 0.875rem;
 }
 
+/* Matching reach segmented control: across network vs institution only. */
+.ag-nm-reach {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+}
+.ag-nm-reach-label {
+  font-size: 0.875rem;
+  color: var(--ag-muted);
+}
+
 /* Inline consent / approval bar for draft edits and ambient opt-in. */
 .ag-nm-approve-bar {
   margin: 12px 0 16px;

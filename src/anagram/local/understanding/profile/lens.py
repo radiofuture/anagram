@@ -38,6 +38,7 @@ from anagram.core.canonical import canonical_json
 from anagram.core.timefmt import format_time
 from anagram.local.understanding import understand_schema
 from anagram.local.understanding.profile.combine import (
+    VALID_DEFAULT_SCOPES,
     combine,
     draft,
     parse_openalex_topic_id,
@@ -398,7 +399,12 @@ class ProfileLens:
         self._views: dict[str, ProfileView] = {}
 
     def cache_key(
-        self, items: Sequence[LensItem], today: date, published: Iterable[str] | None = None
+        self,
+        items: Sequence[LensItem],
+        today: date,
+        published: Iterable[str] | None = None,
+        *,
+        default_scope: str = "inside",
     ) -> str:
         inputs = _digest(*sorted(_item_key(i) + i.tier for i in items))
         pub = _digest(*sorted(published or ()))
@@ -411,6 +417,7 @@ class ProfileLens:
             str(today),
             pub,
             str(self.max_llm_items),
+            default_scope,
         )
 
     def view(
@@ -420,7 +427,10 @@ class ProfileLens:
         today: date,
         grant: Iterable[str] = ("discoverable", "shared"),
         published: set[str] | None = None,
+        default_scope: str = "inside",
     ) -> ProfileView:
+        if default_scope not in VALID_DEFAULT_SCOPES:
+            raise ValueError(f"default_scope must be one of {sorted(VALID_DEFAULT_SCOPES)}")
         grant = frozenset(grant)
         if not self.tiers <= grant:
             raise TierRefused(f"the {self.name} lens reads {sorted(self.tiers)}")
@@ -429,7 +439,7 @@ class ProfileLens:
             for i in items
             if i.tier in self.tiers and i.role != "received" and i.bucket in ("own_work", "reading")
         ]
-        key = self.cache_key(usable, today, published)
+        key = self.cache_key(usable, today, published, default_scope=default_scope)
         if key in self._views:
             return self._views[key]
         own_work = [i for i in usable if i.bucket == "own_work" and i.role != "reading"]
@@ -457,7 +467,7 @@ class ProfileLens:
                 s = self._signals[k]
             got[item.id] = s
         readings = combine(usable, got, self.embedder, today)
-        offers, wants = draft(readings, published, today=today)
+        offers, wants = draft(readings, published, today=today, default_scope=default_scope)
         topics = extract_openalex_topics(usable, today=today)
         facts = _format_pack_facts(readings)
         out = ProfileView(readings, offers, wants, read, calls, errors, got, topics, facts)

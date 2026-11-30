@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import shutil
+import subprocess
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -151,6 +153,37 @@ def _source_dict(row) -> dict:
     }
 
 
+def _git_user_identity() -> tuple[frozenset[str], frozenset[str]]:
+    """Read optional global `git config` `user.email` / `user.name` on the
+    host when binding a real client. Never called from bare `LocalIndex.__init__`
+    so unit tests remain isolated from host `~/.gitconfig`."""
+    git = shutil.which("git")
+    if git is None:
+        return frozenset(), frozenset()
+    emails: set[str] = set()
+    names: set[str] = set()
+    for key, dest in (("user.email", emails), ("user.name", names)):
+        try:
+            res = subprocess.run(  # noqa: S603 - fixed program and args, no shell
+                [git, "config", "--global", "--get", key],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        val = (res.stdout or "").strip()
+        if res.returncode == 0 and val:
+            if key == "user.email":
+                if "@" in val:
+                    dest.add(val.lower())
+            else:
+                dest.add(val)
+    return frozenset(emails), frozenset(names)
+
+
 class LocalIndex:
     def __init__(
         self,
@@ -159,6 +192,7 @@ class LocalIndex:
         *,
         vocab: Vocabulary | None = None,
         owner_emails: Iterable[str] = (),
+        owner_names: Iterable[str] = (),
         secret: SecretFn | None = None,
         transport: Transport | None = None,
         http: HttpTransport | None = None,
@@ -179,9 +213,14 @@ class LocalIndex:
         self.retrieval: RetrievalStore = SqliteVecStore(self.store)
         source_labels.migrate(self.store)  # no source label is a path
         self.vocab = vocab or default_vocabulary()
-        self._base_owner_emails = frozenset(e.lower() for e in owner_emails)
+        self._base_owner_emails = frozenset(
+            e.strip().lower() for e in owner_emails if e and e.strip()
+        )
         self._bound_account_emails: frozenset[str] = frozenset()
         self.owner_emails = self._base_owner_emails
+        self._base_owner_names = frozenset(n.strip() for n in owner_names if n and n.strip())
+        self._bound_account_names: frozenset[str] = frozenset()
+        self.owner_names = self._base_owner_names
         self.secret = secret
         self.transport = transport
         self.http = http
@@ -233,16 +272,28 @@ class LocalIndex:
         self.credentials = credentials
         # Drop cached connectors so none retain a closed client's CredentialStore.
         self.connectors.clear()
-        # The address of each connected Google account is the member's own:
-        # a received message from another sender is third-party text, and a
-        # Drive file of another owner is marked.
-        # Preserve any addresses set directly on `owner_emails` (e.g. by tests
-        # or callers) while refreshing connected-account addresses dynamically.
-        extra_explicit = self.owner_emails - self._bound_account_emails
-        self._base_owner_emails = self._base_owner_emails | extra_explicit
-        mine = frozenset(a.label.lower() for a in credentials.accounts() if "@" in a.label)
-        self._bound_account_emails = mine
-        self.owner_emails = self._base_owner_emails | mine
+        # The address of each connected Google account, the client's account
+        # identity, and optional host git config user.email are the member's
+        # own: a received message from another sender is third-party text, a
+        # Drive file of another owner is marked, and foreign Git repos classify
+        # as reading. Preserve any addresses/names set directly on the index
+        # (e.g. by tests or callers) while refreshing bound identity dynamically.
+        extra_explicit_emails = self.owner_emails - self._bound_account_emails
+        self._base_owner_emails = self._base_owner_emails | extra_explicit_emails
+        extra_explicit_names = self.owner_names - self._bound_account_names
+        self._base_owner_names = self._base_owner_names | extra_explicit_names
+        oauth_emails = frozenset(
+            a.label.strip().lower() for a in credentials.accounts() if "@" in a.label
+        )
+        client_emails = frozenset(e.strip().lower() for e in client.owner_emails if "@" in e)
+        client_names = frozenset(n.strip() for n in client.owner_names if n and n.strip())
+        git_emails, git_names = _git_user_identity()
+        bound_emails = oauth_emails | client_emails | git_emails
+        bound_names = client_names | git_names
+        self._bound_account_emails = bound_emails
+        self._bound_account_names = bound_names
+        self.owner_emails = self._base_owner_emails | bound_emails
+        self.owner_names = self._base_owner_names | bound_names
 
     @classmethod
     def for_client(cls, client: LocalClient, **kwargs) -> LocalIndex:

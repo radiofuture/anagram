@@ -160,10 +160,10 @@ function Setup() {
 
 // ------------------------------------------------------------ unified matching panel
 
-const makeLine = (text, side) => ({
+const makeLine = (text, side, scope = 'both') => ({
   class: side === 'wants' ? 'skill' : 'method',
   match_types: ['T1'],
-  scope: 'both',
+  scope,
   text,
 });
 
@@ -219,6 +219,25 @@ function ScopeStrip({ scope, showToggle, ambientChecked, ambientBusy, onToggle, 
               checked=${ambientChecked} disabled=${ambientBusy} onChange=${onToggle} />
           </div>`
         }
+      </div>
+    </div>`;
+}
+
+/** Matching reach toggle: across network (`both`) vs institution only (`inside`). */
+function MatchingReach({ value, busy, onChange }) {
+  const reach = value === 'inside' ? 'inside' : 'both';
+  return html`
+    <div class="ag-nm-reach">
+      <span class="ag-nm-reach-label">${t('netmatch.reach_label')}</span>
+      <div class="ag-nm-side-toggle" role="group" aria-label=${t('netmatch.reach_label')}>
+        <button type="button" class="ag-nm-side-btn"
+          aria-pressed=${reach === 'both' ? 'true' : 'false'}
+          disabled=${busy}
+          onClick=${() => reach !== 'both' && onChange('both')}>${t('netmatch.reach_both')}</button>
+        <button type="button" class="ag-nm-side-btn"
+          aria-pressed=${reach === 'inside' ? 'true' : 'false'}
+          disabled=${busy}
+          onClick=${() => reach !== 'inside' && onChange('inside')}>${t('netmatch.reach_inside')}</button>
       </div>
     </div>`;
 }
@@ -321,6 +340,7 @@ function MatchingPanel({ s }) {
   const [wantAmbient, setWantAmbient] = useState(() => s.mode === 'ambient' && Boolean(s.can_ambient));
   const [pendingAmbient, setPendingAmbient] = useState(false);
   const [ambientBusy, setAmbientBusy] = useState(false);
+  const [scopeBusy, setScopeBusy] = useState(false);
   const [draftBusy, setDraftBusy] = useState(false);
   const [busyRow, setBusyRow] = useState('');
   const [error, setError] = useState('');
@@ -335,6 +355,7 @@ function MatchingPanel({ s }) {
   }, [serverDraftKey, s.draft]);
 
   const isAmbient = s.mode === 'ambient';
+  const reach = s.default_scope === 'inside' ? 'inside' : 'both';
   const showToggle = Boolean(s.can_ambient) || isAmbient;
   const c = consent.data.value;
   const cleanedLines = normalizeDraft(lines);
@@ -402,13 +423,26 @@ function MatchingPanel({ s }) {
     e.preventDefault();
     const cleaned = text.trim().slice(0, 140);
     if (!cleaned || (lines[side] || []).length >= 10) return;
-    const next = { ...lines, [side]: [...(lines[side] || []), makeLine(cleaned, side)] };
+    const next = { ...lines, [side]: [...(lines[side] || []), makeLine(cleaned, side, reach)] };
     setLines(next);
     setText('');
     if (s.on) {
       await persistDraft(next);
     } else {
       setDirty(true);
+    }
+  };
+
+  const onChangeScope = async (nextScope) => {
+    setScopeBusy(true);
+    setError('');
+    try {
+      await call('PUT', '/api/enclave/scope', { scope: nextScope });
+      announce(t(nextScope === 'inside' ? 'netmatch.reach_changed_inside' : 'netmatch.reach_changed_both'));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setScopeBusy(false);
     }
   };
 
@@ -506,6 +540,7 @@ function MatchingPanel({ s }) {
         showRefresh=${!s.on}
         refreshBusy=${draftBusy}
         onRefresh=${draftFromWork} />
+      <${MatchingReach} value=${reach} busy=${scopeBusy} onChange=${onChangeScope} />
       ${
         pendingAmbient &&
         html`

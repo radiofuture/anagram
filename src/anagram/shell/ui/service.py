@@ -245,7 +245,12 @@ class UIService:
             if index:
                 idx = self._warm_index(client)
                 if self._index_depth > 0:
-                    prev_binding = (idx.secret, idx.credentials, idx.owner_emails)
+                    prev_binding = (
+                        idx.secret,
+                        idx.credentials,
+                        idx.owner_emails,
+                        idx.owner_names,
+                    )
                 idx.bind_client(client)
                 self._index_depth += 1
                 entered_index = True
@@ -281,7 +286,12 @@ class UIService:
                 if entered_index:
                     self._index_depth -= 1
                     if prev_binding is not None and self._index is idx and idx is not None:
-                        idx.secret, idx.credentials, idx.owner_emails = prev_binding
+                        (
+                            idx.secret,
+                            idx.credentials,
+                            idx.owner_emails,
+                            idx.owner_names,
+                        ) = prev_binding
                         idx.connectors.clear()
                 client.close()
 

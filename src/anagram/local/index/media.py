@@ -46,6 +46,11 @@ MEDIA_TYPES = {
     ".rmd": "text/markdown",
     ".txt": "text/plain",
     ".rst": "text/plain",
+    ".bib": "text/plain",
+    ".org": "text/plain",
+    ".typ": "text/plain",
+    ".adoc": "text/plain",
+    ".do": "text/plain",
     ".tex": "text/x-tex",
     ".csv": "text/csv",
     ".tsv": "text/tab-separated-values",
@@ -83,7 +88,62 @@ MEDIA_TYPES = {
     ".html": "text/html",
     ".htm": "text/html",
 }
-CODE_SUFFIXES = {".py", ".r", ".sh", ".js", ".ts", ".c", ".h", ".cpp", ".rs", ".go", ".jl", ".m"}
+CODE_SUFFIXES = {
+    ".py",
+    ".r",
+    ".sh",
+    ".js",
+    ".ts",
+    ".c",
+    ".h",
+    ".hpp",
+    ".hh",
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".rs",
+    ".go",
+    ".jl",
+    ".m",
+    ".stan",
+    ".nf",
+    ".smk",
+    ".f90",
+    ".java",
+    ".rb",
+    ".pl",
+}
+DENIED_SUFFIXES = frozenset(
+    {
+        ".env",
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".crt",
+        ".cfg",
+        ".ini",
+        ".conf",
+        ".log",
+        ".lock",
+        ".sql",
+        ".db",
+        ".sqlite",
+    }
+)
+SAFE_EXTENSIONLESS_TEXT = frozenset(
+    {
+        "readme",
+        "notes",
+        "changelog",
+        "license",
+        "authors",
+        "citation",
+        "makefile",
+        "dockerfile",
+    }
+)
 OLE_TYPES = {
     ".doc": "application/msword",
     ".xls": "application/vnd.ms-excel",
@@ -97,8 +157,22 @@ ODF_TYPES = {
 }
 
 
+def _is_denied_name(name: str) -> bool:
+    base = Path(name).name.lower()
+    suffix = Path(name).suffix.lower()
+    if suffix in DENIED_SUFFIXES:
+        return True
+    if base == ".env" or base.startswith(".env."):
+        return True
+    if base in ("id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"):
+        return True
+    return base.startswith(("id_rsa.", "id_ed25519."))
+
+
 def media_type_for(name: str) -> str:
     """Media type from the file extension only."""
+    if _is_denied_name(name):
+        return OCTET
     suffix = Path(name).suffix.lower()
     if suffix in MEDIA_TYPES:
         return MEDIA_TYPES[suffix]
@@ -142,6 +216,8 @@ def sniff(head: bytes, name: str, zip_source: object | None = None) -> str:
 
     `zip_source` is a path or a file object for the whole file. The sniffer
     needs it only to tell OOXML and EPUB apart from a plain ZIP file."""
+    if _is_denied_name(name):
+        return OCTET
     by_ext = media_type_for(name)
     for magic, media_type in _MAGIC:
         if head.startswith(magic):
@@ -155,7 +231,7 @@ def sniff(head: bytes, name: str, zip_source: object | None = None) -> str:
     if b"\x00" in head:
         # Binary with no known magic: trust a binary extension only.
         return by_ext if not by_ext.startswith("text/") else OCTET
-    return _text_type(head, by_ext)
+    return _text_type(head, by_ext, name)
 
 
 # Magic prefixes (they do not overlap) and their media types.
@@ -183,12 +259,17 @@ def _zip_sniff(by_ext: str, zip_source: object | None) -> str:
         return ZIP
 
 
-def _text_type(head: bytes, by_ext: str) -> str:
+def _text_type(head: bytes, by_ext: str, name: str = "") -> str:
     """The media type of a file with no binary magic and no zero byte."""
+    if name and _is_denied_name(name):
+        return OCTET
     lead = head.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
     if lead.startswith((b"<!doctype html", b"<html")):
         return "text/html"
     if by_ext == OCTET and head:
+        p = Path(name)
+        if p.suffix or p.name.lower() not in SAFE_EXTENSIONLESS_TEXT:
+            return OCTET
         try:
             head.decode("utf-8")
         except UnicodeDecodeError as exc:

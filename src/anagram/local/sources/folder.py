@@ -42,13 +42,64 @@ IGNORED_DIRS = frozenset(
         ".dropbox.cache",
         "$RECYCLE.BIN",
         "System Volume Information",
+        # Development dependencies, virtual environments, build outputs, and caches.
+        # Note: bare "env" is intentionally omitted here and skipped only when
+        # `env/pyvenv.cfg` exists so RL / environmental research `env/` folders survive.
+        "node_modules",
+        ".venv",
+        "venv",
+        ".env",
+        ".conda",
+        "site-packages",
+        "build",
+        "dist",
+        "target",
+        ".next",
+        ".nuxt",
+        ".tox",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".cache",
+        "vendor",
+        "Pods",
+        ".gradle",
+        ".idea",
     }
 )
-IGNORED_FILES = ("*.DS_Store", "Thumbs.db", "desktop.ini", "._*", "~$*", ".~lock.*#", "Icon\r")
+IGNORED_FILES = (
+    "*.DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "._*",
+    "~$*",
+    ".~lock.*#",
+    "Icon\r",
+    # Secret / credential / private-key files.
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "id_rsa",
+    "id_rsa.*",
+    "id_ed25519",
+    "id_ed25519.*",
+    "credentials.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+)
 
 
 def ignored_file(name: str) -> bool:
-    return any(fnmatch.fnmatchcase(name, pat) for pat in IGNORED_FILES)
+    low = name.lower()
+    return any(
+        fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(low, pat.lower())
+        for pat in IGNORED_FILES
+    )
 
 
 class FolderConnector(Connector):
@@ -88,10 +139,16 @@ class FolderConnector(Connector):
 
     def _keep_dirs(self, dirpath: str, dirnames: list[str]) -> list[str]:
         """The folders of one walk step that this source reads, sorted."""
-        keep = sorted(d for d in dirnames if d not in self.ignored_dirs)
+        base = Path(dirpath)
+        keep = sorted(
+            d
+            for d in dirnames
+            if d not in self.ignored_dirs
+            and not (d == "env" and (base / d / "pyvenv.cfg").is_file())
+        )
         if not self.exclude:
             return keep
-        here = Path(dirpath).relative_to(self.root)
+        here = base.relative_to(self.root)
         return [d for d in keep if (here / d).as_posix() not in self.exclude]
 
     def describe(self) -> str:

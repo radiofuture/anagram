@@ -14,7 +14,9 @@ from __future__ import annotations
 import email.utils
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from anagram.local.index.store import placeholders
@@ -26,10 +28,41 @@ if TYPE_CHECKING:
     from anagram.local.index.local import ItemView, LocalIndex
     from anagram.local.trust.policy import TrustPolicy
 
-CODE = (".py", ".r", ".jl", ".m", ".c", ".cpp", ".rs", ".go", ".js", ".ts", ".sh", ".do")
+CODE = (
+    ".py",
+    ".r",
+    ".jl",
+    ".m",
+    ".c",
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".h",
+    ".hpp",
+    ".hh",
+    ".rs",
+    ".go",
+    ".js",
+    ".ts",
+    ".sh",
+    ".do",
+    ".stan",
+    ".nf",
+    ".smk",
+    ".f90",
+    ".java",
+    ".rb",
+    ".pl",
+)
 PUBLICATION_KINDS = frozenset({"orcid_work"})
 CODE_KINDS = frozenset({"git_commit", "github_commit"})
 _ISO_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_VERSION_SUFFIX_RE = re.compile(
+    r"[\s._-]+(?:(?P<v>v(?:er)?|rev)(?P<vnum>\d+)"
+    r"|(?P<draft>draft|wip)(?P<dnum>\d*)"
+    r"|(?P<final>final|revised)(?P<fnum>\d*))$",
+    re.IGNORECASE,
+)
 
 
 def _parse_date(value: str | None) -> str:
@@ -111,10 +144,171 @@ def _item_date(doc_meta: dict | None, view_time: str | None) -> str:
     return _parse_date(meta_date) or _parse_date(view_time)
 
 
+@dataclass(frozen=True)
+class _OwnCandidate:
+    item_id: int
+    digest_hex: str
+    source_id: str
+    key: str
+    kind: str
+    day: str
+    time: str
+    lens_item: LensItem
+
+
+def _day_ordinal(day: str) -> int:
+    parsed = _parse_day(day)
+    return parsed.toordinal() if parsed is not None else 0
+
+
+def _duplicate_root_map(index: LocalIndex) -> dict[int, int]:
+    """Return union-find component root for every item ID participating in a
+    `duplicate_of` relation."""
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for _, src, dst in index.relations("duplicate_of"):
+        if not (src.startswith("item:") and dst.startswith("item:")):
+            continue
+        try:
+            a, b = int(src[5:]), int(dst[5:])
+        except ValueError:
+            continue
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    return {iid: find(iid) for iid in parent}
+
+
+def _dedup_exact_duplicates(
+    index: LocalIndex, candidates: list[_OwnCandidate]
+) -> list[_OwnCandidate]:
+    """Deduplicate exact duplicates using `duplicate_of` connected components
+    evaluated ONLY over surviving candidate `own_work` items (so an item is
+    never dropped if its duplicate target was deleted or classified as
+    `confidential`/`clutter`, and stale relations after edits are ignored).
+    Retains one canonical item per component (preferring newest, then shortest
+    path)."""
+    if len(candidates) <= 1:
+        return candidates
+    comp_root = _duplicate_root_map(index)
+    if not comp_root:
+        return candidates
+
+    grouped: dict[tuple[int, str], list[_OwnCandidate]] = {}
+    keep_ids: set[int] = set()
+    for cand in candidates:
+        root_id = comp_root.get(cand.item_id)
+        if root_id is None:
+            keep_ids.add(cand.item_id)
+        else:
+            grouped.setdefault((root_id, cand.digest_hex), []).append(cand)
+
+    for members in grouped.values():
+        if len(members) == 1:
+            keep_ids.add(members[0].item_id)
+            continue
+        max_date = max((_day_ordinal(c.day), c.time) for c in members)
+        newest = [c for c in members if (_day_ordinal(c.day), c.time) == max_date]
+        best = min(newest, key=lambda c: (len(c.key), c.key, c.item_id))
+        keep_ids.add(best.item_id)
+    return [c for c in candidates if c.item_id in keep_ids]
+
+
+def _parse_version_stem(stem: str) -> tuple[str, bool, int, int]:
+    """Strip trailing `_vN`/`_draft`/`_final` markers from a filename stem.
+
+    Returns `(base_stem, has_marker, tier, version_num)` where:
+    - `tier`: draft=0 < plain=1 < v/ver/rev=2 < final/revised=3
+    - `version_num`: highest numeric revision found (0 if none)
+    """
+    cur = stem
+    saw_draft = False
+    saw_final = False
+    saw_v = False
+    vnum = 0
+    while True:
+        m = _VERSION_SUFFIX_RE.search(cur)
+        if m is None:
+            break
+        prefix = cur[: m.start()].rstrip(" ._-")
+        if not prefix:
+            break
+        if m.group("v"):
+            saw_v = True
+            vnum = max(vnum, int(m.group("vnum")))
+        elif m.group("draft"):
+            saw_draft = True
+            if m.group("dnum"):
+                vnum = max(vnum, int(m.group("dnum")))
+        elif m.group("final"):
+            saw_final = True
+            if m.group("fnum"):
+                vnum = max(vnum, int(m.group("fnum")))
+        cur = prefix
+    has_marker = saw_draft or saw_final or saw_v
+    if saw_final:
+        tier = 3
+    elif saw_draft:
+        tier = 0
+    elif saw_v:
+        tier = 2
+    else:
+        tier = 1
+    return cur, has_marker, tier, vnum
+
+
+def _dedup_version_families(candidates: list[_OwnCandidate]) -> list[_OwnCandidate]:
+    """Group sibling versioned draft files in the same parent folder (same
+    source, parent directory, extension, and base stem where at least one file
+    carries a `_vN`/`_draft`/`_final` marker) and keep only the latest revision."""
+    if len(candidates) <= 1:
+        return candidates
+    families: dict[tuple[str, str, str, str], list[tuple[_OwnCandidate, bool, int, int]]] = {}
+    for cand in candidates:
+        if cand.kind != "file":
+            continue
+        p = PurePosixPath(cand.key.replace("\\", "/"))
+        parent = "" if str(p.parent) == "." else str(p.parent)
+        ext = p.suffix.casefold()
+        base_stem, has_marker, tier, vnum = _parse_version_stem(p.stem)
+        fam_key = (cand.source_id, parent, base_stem.casefold(), ext)
+        families.setdefault(fam_key, []).append((cand, has_marker, tier, vnum))
+
+    dropped: set[int] = set()
+    for members in families.values():
+        if len(members) < 2 or not any(has_marker for _, has_marker, _, _ in members):
+            continue
+        winner = max(
+            members,
+            key=lambda row: (
+                _day_ordinal(row[0].day),
+                row[2],  # version tier (draft < plain < vN < final)
+                row[3],  # version number (v2 > v1, v10 > v2)
+                row[0].time,
+                row[0].key,
+            ),
+        )[0]
+        for cand, _, _, _ in members:
+            if cand.item_id != winner.item_id:
+                dropped.add(cand.item_id)
+    if not dropped:
+        return candidates
+    return [c for c in candidates if c.item_id not in dropped]
+
+
 def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[LensItem]:
     """Build `LensItem`s from the local index:
     - `own_work` items enter fully with bucket metadata, `understand` polarity
-      and claims, and `chips` OpenAlex topics.
+      and claims, and `chips` OpenAlex topics (skipping non-prose tables/data
+      where `doc.prose` is False, deduplicating surviving exact duplicates, and
+      keeping only the latest revision of sibling versioned draft families).
     - `reading` items with OpenAlex topic facts enter ONLY as topic-context
       items (`role='reading'`, empty prose) so they enrich weighted topics
       without ever contributing offers, wants, tacit skills, or readings.
@@ -130,7 +324,8 @@ def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[Len
     bm = buckets.buckets_of(index, vids)
     km = kinds.kinds_of(index, vids)
     topics_by_vid, claims_by_vid = _load_item_facts(index, vids)
-    out = []
+    reading_items: list[LensItem] = []
+    own_candidates: list[_OwnCandidate] = []
     for view, version in versions:
         vid = version["id"]
         ib = bm[vid]
@@ -147,7 +342,7 @@ def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[Len
         if ib.bucket == "reading":
             if not item_topics:
                 continue
-            out.append(
+            reading_items.append(
                 LensItem(
                     id=f"{view.source_id}:{view.key}",
                     role="reading",
@@ -164,26 +359,41 @@ def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[Len
                 )
             )
             continue
+        role = role_of(view)
         if doc is None or not doc.markdown.strip():
             continue
+        if not doc.prose and role not in ("code", "publication"):
+            continue
         ik = km.get(vid)
-        out.append(
-            LensItem(
-                id=f"{view.source_id}:{view.key}",
-                role=role_of(view),
-                date=day,
-                text=doc.markdown,
-                tier=tier,
-                published=view.kind in PUBLICATION_KINDS,
-                bucket="own_work",
-                origin=ib.origin,
-                artifact_class=ib.artifact_class,
-                polarity=ik.polarity if ik is not None else None,
-                topics=item_topics,
-                claims=tuple(claims_by_vid.get(vid, ())),
+        lens_item = LensItem(
+            id=f"{view.source_id}:{view.key}",
+            role=role,
+            date=day,
+            text=doc.markdown,
+            tier=tier,
+            published=view.kind in PUBLICATION_KINDS,
+            bucket="own_work",
+            origin=ib.origin,
+            artifact_class=ib.artifact_class,
+            polarity=ik.polarity if ik is not None else None,
+            topics=item_topics,
+            claims=tuple(claims_by_vid.get(vid, ())),
+        )
+        own_candidates.append(
+            _OwnCandidate(
+                item_id=int(version["item_id"]),
+                digest_hex=str(version["digest_hex"] or ""),
+                source_id=view.source_id,
+                key=view.key,
+                kind=view.kind,
+                day=day,
+                time=view.time or "",
+                lens_item=lens_item,
             )
         )
-    return out
+    own_candidates = _dedup_exact_duplicates(index, own_candidates)
+    own_candidates = _dedup_version_families(own_candidates)
+    return [c.lens_item for c in own_candidates] + reading_items
 
 
 FAST_LIMIT = 400  # items of the fast pass (first profile in ~15 min)

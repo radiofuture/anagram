@@ -695,21 +695,29 @@ def _mmr_select(pool: Sequence[Line], limit: int, *, already: Sequence[Line] = (
     return selected
 
 
+VALID_DEFAULT_SCOPES = frozenset({"inside", "both"})
+
+
 def draft(
     readings: Sequence[Reading],
     published: set[str] | None = None,
     *,
     today: date | None = None,
+    default_scope: str = "inside",
 ) -> tuple[list[Line], list[Line]]:
     """The beacon draft: (offers, wants), each at most `MAX_LINES` lines.
-    `published`: IDs of published items; a line with any other basis item
-    defaults to scope `inside`. `offers` reserves up to `ACTIVE_OFFER_SLOTS`
-    active/recent slots and `EVERGREEN_OFFER_SLOTS` evergreen/diverse slots
-    (backfilling unused slots up to `MAX_LINES`); `wants` selects active
-    blockers/asks with MMR deduplication across projects. Also includes active
-    `problem` lines from `negative_result`, `stage`, and active `trajectory`
-    readings when distinct from existing lines so symmetric complementarity
-    pairs have valid backing line IDs."""
+    `published`: IDs of published items; when `default_scope == "inside"`, a
+    line with any non-published basis item defaults to scope `inside`. When
+    `default_scope == "both"`, drafted lines default to scope `both`. `offers`
+    reserves up to `ACTIVE_OFFER_SLOTS` active/recent slots and
+    `EVERGREEN_OFFER_SLOTS` evergreen/diverse slots (backfilling unused slots
+    up to `MAX_LINES`); `wants` selects active blockers/asks with MMR
+    deduplication across projects. Also includes active `problem` lines from
+    `negative_result`, `stage`, and active `trajectory` readings when distinct
+    from existing lines so symmetric complementarity pairs have valid backing
+    line IDs."""
+    if default_scope not in VALID_DEFAULT_SCOPES:
+        raise ValueError(f"default_scope must be one of {sorted(VALID_DEFAULT_SCOPES)}")
     published = published or set()
     side_of = {"asks": "want", "stuck_on": "want", "offers": "offer", "tacit_skill": "offer"}
     lines: dict[str, list[Line]] = {"offer": [], "want": []}
@@ -720,7 +728,11 @@ def draft(
         if side is None:
             continue
         cls = "problem" if r.kind == "stuck_on" else r.cls
-        scope = "both" if set(r.items) <= published else "inside"
+        scope = (
+            "both"
+            if default_scope == "both" or (bool(r.items) and set(r.items) <= published)
+            else "inside"
+        )
         text = cut(r.text)
         key = text.casefold()
         if key in seen_text:
@@ -738,7 +750,11 @@ def draft(
         if len(text) < 15 or text.casefold() in seen_text:
             continue
         seen_text.add(text.casefold())
-        scope = "both" if set(r.items) <= published else "inside"
+        scope = (
+            "both"
+            if default_scope == "both" or (bool(r.items) and set(r.items) <= published)
+            else "inside"
+        )
         lines["want"].append(
             Line(
                 "want",

@@ -21,14 +21,18 @@ populate `document` and `kind` facts.
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from anagram.core.timefmt import iso_seconds
 from anagram.local.index.store import loads, placeholders
+from anagram.local.sources.git import git_env
 from anagram.local.understanding import kind_rules, kinds, third_party, understand_schema
 
 if TYPE_CHECKING:
@@ -92,6 +96,8 @@ SENSITIVE_DIRS = frozenset(
         "peer_reviews",
         "grants-under-review",
         "grants_under_review",
+        "grant-review",
+        "grant_review",
         "confidential",
         "private-notes",
         "private_notes",
@@ -99,6 +105,23 @@ SENSITIVE_DIRS = frozenset(
         "1-on-1",
         "patient-data",
         "patient_data",
+        "hr",
+        "salary",
+        "salaries",
+        "compensation",
+        "legal",
+        "patent",
+        "patents",
+        "finance",
+        "medical-records",
+        "medical_records",
+        "phi",
+        "offer-letter",
+        "offer_letter",
+        "tax",
+        "taxes",
+        "passport",
+        "ssn",
     }
 )
 SENSITIVE_FILE_TOKENS = frozenset(
@@ -113,6 +136,19 @@ SENSITIVE_FILE_TOKENS = frozenset(
         "grants_under_review",
         "1on1",
         "1-on-1",
+        "hr",
+        "salary",
+        "salaries",
+        "compensation",
+        "legal",
+        "patent",
+        "patents",
+        "finance",
+        "phi",
+        "tax",
+        "taxes",
+        "passport",
+        "ssn",
     }
 )
 SENSITIVE_FILE_PHRASES = (
@@ -120,8 +156,29 @@ SENSITIVE_FILE_PHRASES = (
     "peer_review",
     "grants-under-review",
     "grants_under_review",
+    "grant-review",
+    "grant_review",
     "interview-transcript",
     "interview_transcript",
+    "medical-records",
+    "medical_records",
+    "offer-letter",
+    "offer_letter",
+)
+
+# Strictly anchored, low-false-positive secret and confidential-document content screens.
+_SECRET_CONTENT_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b"
+    r"|\bghp_[A-Za-z0-9]{36}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{22,}\b"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}\b"
+)
+_CONFIDENTIAL_HEADER_RE = re.compile(
+    r"\b(?:NON-DISCLOSURE AGREEMENT|MUTUAL NDA|STRICTLY CONFIDENTIAL"
+    r"|ATTORNEY-CLIENT PRIVILEGED|PEER REVIEW REPORT)\b",
+    re.IGNORECASE,
 )
 
 READING_DIRS = frozenset(
@@ -158,10 +215,17 @@ _ARXIV_HEADER_RE = re.compile(r"\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?\b", re.IGN
 _DOI_HEADER_RE = re.compile(
     r"(?:\bdoi\s*[:=]\s*|\bhttps?://(?:dx\.)?doi\.org/)10\.\d{4,9}/\S+", re.I
 )
+_DOI_VALUE_RE = re.compile(
+    r"(?:\bdoi\s*[:=]\s*|\bhttps?://(?:dx\.)?doi\.org/)(10\.\d{4,9}/[^\s,;)\]>\"']+)",
+    re.IGNORECASE,
+)
 _PAPER_HEADER_RE = re.compile(
     r"\b(?:abstract|preprint|published in|proceedings of|journal of|issn|copyright|©)\b",
     re.IGNORECASE,
 )
+_ABSTRACT_RE = re.compile(r"\babstract\b", re.IGNORECASE)
+_NAME_TITLES = frozenset({"dr", "prof", "professor", "mr", "ms", "mrs"})
+_NAME_TOKEN_RE = re.compile(r"[a-z]{2,}", re.IGNORECASE)
 _PLAN_PATH_WORDS = frozenset({"plan", "plans", "proposal", "grant", "aims", "roadmap", "thesis"})
 _DRAFT_EXT = frozenset({"pptx", "ppt", "odp", "tex"})
 
@@ -237,20 +301,133 @@ def _is_sensitive_path(dirs: list[str], fname: str) -> bool:
     return bool(tokens & SENSITIVE_FILE_TOKENS)
 
 
+def has_sensitive_content(markdown: str, title: str | None = None) -> bool:
+    """True when text contains an anchored secret credential/private key or
+    a confidential document header (NDA, attorney-client, peer review report)."""
+    if not markdown and not title:
+        return False
+    if markdown and _SECRET_CONTENT_RE.search(markdown):
+        return True
+    if title and _SECRET_CONTENT_RE.search(title):
+        return True
+    header = f"{title or ''}\n{markdown[:4000]}"
+    return _CONFIDENTIAL_HEADER_RE.search(header) is not None
+
+
 def _is_reading_path(dirs: list[str], fname: str) -> bool:
     if any(d in READING_DIRS for d in dirs):
         return True
     return _ARXIV_NAME_RE.search(fname) is not None
 
 
+def _paper_edges(markdown: str) -> str:
+    """First 2,000 and last 1,500 chars so both header and footer DOIs/markers
+    are scanned."""
+    if len(markdown) <= 2000:
+        return markdown
+    return f"{markdown[:2000]}\n{markdown[-1500:]}"
+
+
 def _is_paper_header(markdown: str) -> bool:
-    """True when the opening of a document looks like a published paper / preprint."""
+    """True when the opening or footer of a document looks like a published
+    paper / preprint."""
     if not markdown:
         return False
-    head = markdown[:1500]
-    if _ARXIV_HEADER_RE.search(head):
+    edges = _paper_edges(markdown)
+    if _ARXIV_HEADER_RE.search(edges):
         return True
-    return bool(_DOI_HEADER_RE.search(head) and _PAPER_HEADER_RE.search(head))
+    return bool(_DOI_HEADER_RE.search(edges) and _PAPER_HEADER_RE.search(edges))
+
+
+def _normalize_doi(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    for prefix in (
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi:",
+    ):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+    return cleaned.rstrip(".,;)]>\"'")
+
+
+def _extract_dois(text: str) -> set[str]:
+    return {_normalize_doi(m.group(1)) for m in _DOI_VALUE_RE.finditer(text) if m.group(1)}
+
+
+def _owner_orcid_dois(index: LocalIndex) -> frozenset[str]:
+    """Collect normalized DOIs from the researcher's own indexed `orcid_work` items."""
+    rows = index.store.q(
+        "SELECT v.blob FROM version v JOIN item i ON i.id = v.item_id"
+        " WHERE i.kind = 'orcid_work' AND i.present = 1 AND v.blob IS NOT NULL"
+        " AND v.n = (SELECT max(n) FROM version WHERE item_id = i.id)"
+    )
+    dois: set[str] = set()
+    for r in rows:
+        raw = r["blob"]
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        rec = obj.get("record") if isinstance(obj, dict) else None
+        if not isinstance(rec, dict):
+            continue
+        for ext in rec.get("external_ids") or ():
+            if isinstance(ext, dict) and str(ext.get("type", "")).lower() == "doi":
+                val = ext.get("value")
+                if isinstance(val, str) and val.strip():
+                    norm = _normalize_doi(val)
+                    if norm:
+                        dois.add(norm)
+    return frozenset(dois)
+
+
+def _author_block(markdown: str) -> str:
+    """Header region where paper authors appear (before Abstract, never References)."""
+    head = markdown[:2000]
+    m = _ABSTRACT_RE.search(head)
+    return head[: m.start()] if m is not None else head[:1200]
+
+
+def _name_matches_author_block(name: str, block: str) -> bool:
+    tokens = [
+        t.casefold() for t in _NAME_TOKEN_RE.findall(name) if t.casefold() not in _NAME_TITLES
+    ]
+    if len(tokens) < 2:
+        return False
+    first, last = re.escape(tokens[0]), re.escape(tokens[-1])
+    initial = re.escape(tokens[0][0])
+    patterns = (
+        rf"\b{first}\b[^.\n]{{0,25}}\b{last}\b",
+        rf"\b{initial}\.?\s*(?:[a-z]\.?\s*)?\b{last}\b",
+        rf"\b{last}\b,\s*(?:\b{first}\b|\b{initial}\.?)",
+    )
+    return any(re.search(pat, block, re.IGNORECASE) is not None for pat in patterns)
+
+
+def _is_own_publication(
+    markdown: str,
+    *,
+    owner_names: frozenset[str],
+    orcid_dois: frozenset[str],
+) -> bool:
+    """True when a paper's DOI matches the researcher's ORCID works or its
+    author header matches one of `owner_names`."""
+    if not markdown:
+        return False
+    if orcid_dois:
+        doc_dois = _extract_dois(_paper_edges(markdown))
+        if doc_dois & orcid_dois:
+            return True
+    if owner_names:
+        block = _author_block(markdown)
+        if any(_name_matches_author_block(name, block) for name in owner_names):
+            return True
+    return False
 
 
 def _agent_external_path(name: str | None, ref: str | None = None, path: str | None = None) -> bool:
@@ -298,6 +475,88 @@ def repo_is_foreign(index: LocalIndex, source_id: str) -> bool:
     if not emails:
         return False
     return not bool(emails & index.owner_emails)
+
+
+def _git_sources_by_repo(index: LocalIndex) -> dict[str, str]:
+    """Map resolved repo path -> source_id for indexed local `git` sources."""
+    rows = index.store.q("SELECT id, config FROM source WHERE kind = 'git'")
+    out: dict[str, str] = {}
+    for r in rows:
+        cfg = loads(r["config"]) or {}
+        repo = cfg.get("repo")
+        if isinstance(repo, str) and repo:
+            try:
+                norm = str(Path(repo).resolve())
+            except OSError:
+                norm = repo
+            out[norm] = r["id"]
+    return out
+
+
+def _git_dir_is_foreign(repo_path: str, owner_emails: frozenset[str]) -> bool:
+    """Safely check whether a local `.git` directory on disk has commits with
+    zero matches against `owner_emails` (using hardened `git_env()`)."""
+    if not owner_emails:
+        return False
+    repo = Path(repo_path)
+    if not repo.is_dir() or not (repo / ".git").exists():
+        return False
+    git = shutil.which("git")
+    if git is None:
+        return False
+    try:
+        res = subprocess.run(  # noqa: S603 - fixed binary and args, hardened git_env
+            [git, "-C", str(repo), "log", "-n", "200", "--no-show-signature", "--format=%ae"],
+            env=git_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if res.returncode != 0:
+        return False
+    emails = {line.strip().lower() for line in res.stdout.splitlines() if line.strip()}
+    if not emails:
+        return False
+    return not bool(emails & owner_emails)
+
+
+def _folder_in_foreign_repo(
+    row: dict,
+    *,
+    index: LocalIndex,
+    foreign_cache: dict[str, bool],
+    git_sources_by_repo: dict[str, str],
+    foreign_path_cache: dict[str, bool],
+) -> bool:
+    """True when a folder item lives inside a foreign Git repository (identified
+    via its `same_project` `project:git:...` relation or enclosing `.git` dir)."""
+    if row["skind"] != "folder" or not index.owner_emails:
+        return False
+    project = row.get("project") or ""
+    if not project.startswith("project:git:"):
+        return False
+    raw_repo = project[len("project:git:") :]
+    if not raw_repo:
+        return False
+    try:
+        norm_repo = str(Path(raw_repo).resolve())
+    except OSError:
+        norm_repo = raw_repo
+    if norm_repo in foreign_path_cache:
+        return foreign_path_cache[norm_repo]
+    git_sid = git_sources_by_repo.get(norm_repo)
+    if git_sid is not None:
+        if git_sid not in foreign_cache:
+            foreign_cache[git_sid] = repo_is_foreign(index, git_sid)
+        is_foreign = foreign_cache[git_sid]
+    else:
+        is_foreign = _git_dir_is_foreign(norm_repo, index.owner_emails)
+    foreign_path_cache[norm_repo] = is_foreign
+    return is_foreign
 
 
 def _artifact_class(
@@ -412,6 +671,9 @@ def _classify_base(
     *,
     index: LocalIndex,
     foreign_cache: dict[str, bool],
+    git_sources_by_repo: dict[str, str],
+    foreign_path_cache: dict[str, bool],
+    orcid_dois: frozenset[str],
 ) -> tuple[str, str, str, str]:
     """Return `(bucket, origin, reason, by)` before applying user overrides."""
     extra = row["extra"]
@@ -426,13 +688,53 @@ def _classify_base(
         return ("confidential", "agent_external", "web-scraped AI research dump", "rules")
     if third_party.marked(extra) or third_party.marked(doc_meta):
         return ("confidential", "received", "third-party text", "connector")
+    if has_sensitive_content(markdown, row["doc_title"]):
+        return (
+            "confidential",
+            "confidential_notes",
+            "sensitive credential or confidential header",
+            "rules",
+        )
     preset_hit = _classify_preset(row)
     if preset_hit is not None:
         return preset_hit
     conn_hit = _classify_connector(row, index=index, foreign_cache=foreign_cache)
     if conn_hit is not None:
         return conn_hit
-    return _classify_rules(row, dirs=row["dirs"], fname=row["fname"], ext=row["ext"])
+    return _classify_rules(
+        row,
+        dirs=row["dirs"],
+        fname=row["fname"],
+        ext=row["ext"],
+        index=index,
+        foreign_cache=foreign_cache,
+        git_sources_by_repo=git_sources_by_repo,
+        foreign_path_cache=foreign_path_cache,
+        orcid_dois=orcid_dois,
+    )
+
+
+def _classify_paper_or_reading(
+    row: dict,
+    *,
+    dirs: list[str],
+    fname: str,
+    owner_names: frozenset[str],
+    orcid_dois: frozenset[str],
+) -> tuple[str, str, str, str] | None:
+    if any(d in READING_DIRS for d in dirs):
+        return ("reading", "literature", "reading folder or paper identifier", "rules")
+    is_arxiv_name = _ARXIV_NAME_RE.search(fname) is not None
+    if is_arxiv_name or (row["markdown"] and _is_paper_header(row["markdown"])):
+        if row["markdown"] and _is_own_publication(
+            row["markdown"], owner_names=owner_names, orcid_dois=orcid_dois
+        ):
+            return ("own_work", "self", "own published paper", "rules")
+        reason = (
+            "reading folder or paper identifier" if is_arxiv_name else "paper DOI or arXiv header"
+        )
+        return ("reading", "literature", reason, "rules")
+    return None
 
 
 def _classify_rules(
@@ -441,16 +743,30 @@ def _classify_rules(
     dirs: list[str],
     fname: str,
     ext: str,
+    index: LocalIndex,
+    foreign_cache: dict[str, bool],
+    git_sources_by_repo: dict[str, str],
+    foreign_path_cache: dict[str, bool],
+    orcid_dois: frozenset[str],
 ) -> tuple[str, str, str, str]:
     """Path, filename, and post-enrich heuristics (when connectors did not decide)."""
     if _is_noise_name(fname, ext):
         return ("clutter", "utility", "system or temporary file", "rules")
     if _is_sensitive_path(dirs, fname):
         return ("confidential", "confidential_notes", "sensitive folder or file name", "rules")
-    if _is_reading_path(dirs, fname):
-        return ("reading", "literature", "reading folder or paper identifier", "rules")
-    if row["markdown"] and _is_paper_header(row["markdown"]):
-        return ("reading", "literature", "paper DOI or arXiv header", "rules")
+    if _folder_in_foreign_repo(
+        row,
+        index=index,
+        foreign_cache=foreign_cache,
+        git_sources_by_repo=git_sources_by_repo,
+        foreign_path_cache=foreign_path_cache,
+    ):
+        return ("reading", "literature", "cloned repository file", "rules")
+    paper_hit = _classify_paper_or_reading(
+        row, dirs=dirs, fname=fname, owner_names=index.owner_names, orcid_dois=orcid_dois
+    )
+    if paper_hit is not None:
+        return paper_hit
     if row["rule_kind"] == "admin":
         return ("clutter", "utility", "administrative item", "rules")
     extra_origin = row["extra"].get("origin")
@@ -476,6 +792,23 @@ def _load_batch(index: LocalIndex, part: list[int]) -> list[dict]:
         part,
     )
     kind_map = kinds.kinds_of(index, part)
+    item_srcs = sorted({f"item:{r['item_id']}" for r in rows})
+    project_map: dict[int, str] = {}
+    if item_srcs:
+        pmarks = placeholders(len(item_srcs))
+        prows = index.store.q(
+            f"SELECT src, dst FROM relation WHERE kind = 'same_project' AND src IN ({pmarks})"  # noqa: S608
+            " ORDER BY id",
+            item_srcs,
+        )
+        for pr in prows:
+            src_str = str(pr["src"])
+            if src_str.startswith("item:"):
+                try:
+                    iid = int(src_str[5:])
+                except ValueError:
+                    continue
+                project_map[iid] = str(pr["dst"])
     out = []
     for r in rows:
         dirs, fname = _split_path(r["ref"], r["name"], r["path"])
@@ -498,6 +831,7 @@ def _load_batch(index: LocalIndex, part: list[int]) -> list[dict]:
                 "override_bucket": r["override_bucket"],
                 "path": r["path"],
                 "prefs": loads(r["prefs"]) or {},
+                "project": project_map.get(r["item_id"], ""),
                 "ref": r["ref"] or "",
                 "rule_kind": rule_kind,
                 "skind": r["skind"] or "",
@@ -518,11 +852,19 @@ def buckets_of(index: LocalIndex, vids: Iterable[int]) -> dict[int, ItemBucket]:
     understand_schema.ensure(index.store)
     out: dict[int, ItemBucket] = {}
     foreign_cache: dict[str, bool] = {}
+    git_sources_by_repo = _git_sources_by_repo(index) if index.owner_emails else {}
+    foreign_path_cache: dict[str, bool] = {}
+    orcid_dois = _owner_orcid_dois(index)
     for start in range(0, len(unique), 500):
         part = unique[start : start + 500]
         for row in _load_batch(index, part):
             bucket, origin, reason, by = _classify_base(
-                row, index=index, foreign_cache=foreign_cache
+                row,
+                index=index,
+                foreign_cache=foreign_cache,
+                git_sources_by_repo=git_sources_by_repo,
+                foreign_path_cache=foreign_path_cache,
+                orcid_dois=orcid_dois,
             )
             ac = _artifact_class(
                 origin=origin,

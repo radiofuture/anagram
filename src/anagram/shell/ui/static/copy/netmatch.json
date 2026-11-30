@@ -38,6 +38,11 @@
     "other": "{n} sources"
   },
   "manage_sources": "Manage sources",
+  "reach_label": "Matching reach",
+  "reach_both": "Across network",
+  "reach_inside": "My institution only",
+  "reach_changed_both": "Matching reach set to across the network.",
+  "reach_changed_inside": "Matching reach set to your institution only.",
   "ambient_toggle": "Also match from my indexed work",
   "ambient_confirm": "Approve and turn on",
   "ambient_cancel": "Cancel",

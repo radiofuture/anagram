@@ -4,12 +4,15 @@
                                  [--profile gcp-cs|simulated] [--keys DIR]
     anagram enclave fingerprint  --embed-path DIR --judge-path FILE [--json]
     anagram enclave release      --network-dir DIR --log-url URL --out release.json
-                                 [--profile gcp-cs|simulated] ...
+                                 [--profile gcp-cs|simulated] [--successor-of FILE|HEX]
+                                 [--line-id HEX16] [--max-instances N] ...
+    anagram enclave upgrade-check --network-dir DIR --log-url URL --release FILE [--json]
     anagram enclave line         --network-dir DIR --log-url URL --release FILE
                                  --witness URL --witness URL
     anagram enclave failover     --network-dir DIR --log-url URL --release FILE
                                  --witness URL --witness URL --writer INSTANCE_ID
-    anagram enclave serve        --profile gcp-cs|simulated ...
+    anagram enclave serve        --profile gcp-cs|simulated [--first-line | --standby-of URL |
+                                 --upgrade-from URL] ...
     anagram log serve            --network-dir DIR --state DIR --witness URL (3 times)
     anagram witness serve        --network-dir DIR --number N --state DIR --log-url URL
     anagram roster serve         --network-dir DIR --state DIR --log-url URL
@@ -43,6 +46,12 @@ _DEFAULT_GCP_SWVERSION = 251100
 _DEFAULT_GCP_TCB_EVAL_NUMBER = 19
 _DEFAULT_GCP_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 _DEFAULT_GCP_JUDGE_MODEL = "Qwen2.5-3B-Instruct-Q4_K_M"
+_GCP_MIN_PEOPLE = 15
+_GCP_MIN_NODES = 3
+_GCP_DEFAULT_MAX_INSTANCES = 4
+_SIM_MIN_PEOPLE = 2
+_SIM_MIN_NODES = 1
+_SIM_DEFAULT_MAX_INSTANCES = 2
 
 
 def _network_dir(args):
@@ -58,7 +67,7 @@ def _network_dir(args):
 def _client(url: str):
     import httpx
 
-    return httpx.Client(base_url=url, timeout=TIMEOUT)
+    return httpx.Client(base_url=url, timeout=TIMEOUT, follow_redirects=False)
 
 
 def _gcp_client(url: str):
@@ -126,8 +135,43 @@ def cmd_fingerprint(args) -> int:
     return 0
 
 
-def _release_gcp(args, op):
-    from anagram.network.api import parse_image_config, parse_strict_json
+def _resolve_release_policy(args, profile: str) -> tuple[int, int, int]:
+    if profile == "gcp-cs":
+        min_people = _GCP_MIN_PEOPLE if args.min_people is None else args.min_people
+        min_nodes = _GCP_MIN_NODES if args.min_nodes is None else args.min_nodes
+        max_instances = (
+            _GCP_DEFAULT_MAX_INSTANCES if args.max_instances is None else args.max_instances
+        )
+        allow_small = bool(getattr(args, "allow_small_anonymity_set", False))
+        if (min_people < _GCP_MIN_PEOPLE or min_nodes < _GCP_MIN_NODES) and not allow_small:
+            raise ClientError(
+                f"gcp-cs refuses --min-people {min_people} / --min-nodes {min_nodes} "
+                f"(production minimums are {_GCP_MIN_PEOPLE} people and {_GCP_MIN_NODES} nodes); "
+                "pass --allow-small-anonymity-set to override for staging/pilot only"
+            )
+    else:
+        min_people = _SIM_MIN_PEOPLE if args.min_people is None else args.min_people
+        min_nodes = _SIM_MIN_NODES if args.min_nodes is None else args.min_nodes
+        max_instances = (
+            _SIM_DEFAULT_MAX_INSTANCES if args.max_instances is None else args.max_instances
+        )
+    if not (1 <= max_instances <= 64):
+        raise ClientError("--max-instances must be between 1 and 64")
+    return min_people, min_nodes, max_instances
+
+
+def _release_gcp(
+    args,
+    op,
+    *,
+    min_people: int,
+    min_nodes: int,
+    max_instances: int,
+    successor_of: str | None,
+    line_id: str | None,
+    prior_release,
+):
+    from anagram.network.api import Refused, parse_image_config, parse_strict_json
 
     missing = [
         flag
@@ -173,32 +217,120 @@ def _release_gcp(args, op):
             gpu_driver=args.gpu_driver,
             gpu_vbios=args.gpu_vbios,
             answer_day=args.answer_day,
-            min_people=args.min_people,
-            min_nodes=args.min_nodes,
+            min_people=min_people,
+            min_nodes=min_nodes,
             commit=args.commit,
+            successor_of=successor_of,
+            line_id=line_id,
+            max_instances=max_instances,
+            prior_release=prior_release.release if prior_release is not None else None,
             **extra,
         )
-    except ValueError as exc:
+    except (ValueError, Refused) as exc:
         raise ClientError(str(exc)) from exc
 
 
 def cmd_release(args) -> int:
+    from anagram.network.api import Refused, resolve_successor
+
     op = _operator(args)
-    pins_profile = op.net.pins().profile
+    pins = op.net.pins()
+    pins_profile = pins.profile
     profile = args.profile or pins_profile
     if profile != pins_profile:
         raise ClientError(
             f"--profile {profile!r} does not match network pins profile {pins_profile!r}"
         )
+    min_people, min_nodes, max_instances = _resolve_release_policy(args, profile)
+    successor_arg = getattr(args, "successor_of", None)
+    line_id_arg = getattr(args, "line_id", None)
+    successor_of: str | None = None
+    line_id: str | None = line_id_arg
+    prior_release = None
+    if successor_arg:
+        try:
+            successor_of, line_id, prior_release = resolve_successor(
+                successor_arg, line_id_arg, pins.roots, profile=profile
+            )
+        except (OSError, ValueError, Refused) as exc:
+            raise ClientError(str(exc)) from exc
     if profile == "simulated":
-        rel = op.release(args.answer_day, args.min_people, args.min_nodes)
+        try:
+            rel = op.release(
+                args.answer_day,
+                min_people,
+                min_nodes,
+                successor_of=successor_of,
+                line_id=line_id,
+                max_instances=max_instances,
+                commit=args.commit,
+                prior_release=prior_release.release if prior_release is not None else None,
+            )
+        except (ValueError, Refused) as exc:
+            raise ClientError(str(exc)) from exc
     elif profile == "gcp-cs":
-        rel = _release_gcp(args, op)
+        rel = _release_gcp(
+            args,
+            op,
+            min_people=min_people,
+            min_nodes=min_nodes,
+            max_instances=max_instances,
+            successor_of=successor_of,
+            line_id=line_id,
+            prior_release=prior_release,
+        )
     else:
         raise ClientError(f"unsupported release profile {profile!r}")
     rel.write(args.out)
     print(f"Release logged; not before {rel.release['not_before']}. Line ID: {rel.line_id}")
+    if successor_of is not None:
+        print(f"Successor of: {successor_of} (max_instances={rel.release['max_instances']})")
     print(f"Release file: {args.out}")
+    return 0
+
+
+def cmd_upgrade_check(args) -> int:
+    from anagram.core.devclock import clock_from_env
+    from anagram.network.api import (
+        Refused,
+        check_upgrade_readiness,
+        parse_strict_json,
+        verify_release_file,
+    )
+
+    net = _network_dir(args)
+    pins = net.pins()
+    try:
+        raw_release = parse_strict_json(Path(args.release).read_bytes(), "release.json")
+        rel_file = verify_release_file(raw_release, pins.roots, profile=pins.profile)
+    except (OSError, ValueError, Refused) as exc:
+        raise ClientError(f"--release: {exc}") from exc
+    log_client = _log(net, args.log_url)
+    try:
+        view = log_client.view()
+        status = check_upgrade_readiness(
+            rel_file,
+            pins.roots,
+            view,
+            clock_from_env()(),
+            profile=pins.profile,
+        )
+    except (OSError, ValueError, Refused) as exc:
+        raise ClientError(str(exc)) from exc
+    finally:
+        log_client.http.close()
+    if args.json:
+        print(json.dumps(status, indent=2, sort_keys=True))
+    else:
+        print(f"Upgrade ready: {status['release']}")
+        print(f"Successor of:  {status['successor_of']}")
+        print(f"Line ID:       {status['line_id']}")
+        print(f"Not before:    {status['not_before']}")
+        print(f"Rebuilders:    {status['rebuilders_verified']} verified")
+        print(
+            f"Instances:     {len(status['current_holders'])}/{status['max_instances']} "
+            f"(writer: {status['current_writer'] or 'none'})"
+        )
     return 0
 
 
@@ -261,9 +393,24 @@ def _load_gcp_pins(args):
     return pins
 
 
+def _check_serve_mode(first_line: bool, standby_of: str | None, upgrade_from: str | None) -> None:
+    active = [
+        flag
+        for flag, enabled in (
+            ("--first-line", bool(first_line)),
+            ("--standby-of", bool(standby_of)),
+            ("--upgrade-from", bool(upgrade_from)),
+        )
+        if enabled
+    ]
+    if len(active) > 1:
+        raise ClientError(f"{' and '.join(active)} are mutually exclusive")
+
+
 def _resolve_gcp_wiring(args, pins):
     from anagram.network.api import load_gce_runtime_config, parse_strict_json, verify_release_file
 
+    upgrade_from = getattr(args, "upgrade_from", None)
     if args.config_from_gce_metadata:
         conflicts = [
             flag
@@ -274,6 +421,7 @@ def _resolve_gcp_wiring(args, pins):
                 ("--roster-url", args.roster_url),
                 ("--first-line", args.first_line),
                 ("--standby-of", args.standby_of),
+                ("--upgrade-from", upgrade_from),
                 ("--feed-rewrite", args.feed_rewrite),
             )
             if val
@@ -284,8 +432,7 @@ def _resolve_gcp_wiring(args, pins):
             )
         return load_gce_runtime_config(pins.roots)
 
-    if args.first_line and args.standby_of:
-        raise ClientError("an instance starts the line or is a standby, not both")
+    _check_serve_mode(args.first_line, args.standby_of, upgrade_from)
     _require_flags(
         args,
         (
@@ -308,6 +455,7 @@ def _resolve_gcp_wiring(args, pins):
         release=release,
         first_line=bool(args.first_line),
         standby_of=args.standby_of,
+        upgrade_from=upgrade_from,
         feed_rewrites=_rewrites(args.feed_rewrite),
     )
 
@@ -351,6 +499,8 @@ def _open_gcp_host(args, *, engines=None):
     )
     if wiring.standby_of:
         host.standby_of = _gcp_client(wiring.standby_of)
+    if getattr(wiring, "upgrade_from", None):
+        host.upgrade_from = _gcp_client(wiring.upgrade_from)
     return host, bool(wiring.first_line)
 
 
@@ -358,10 +508,10 @@ def _open_simulated_host(args, *, engines=None):
     from anagram.core.devclock import clock_from_env
     from anagram.network.api import EnclaveHost, HttpFeed, ReleaseFile
 
+    upgrade_from = getattr(args, "upgrade_from", None)
     if args.config_from_gce_metadata or args.pins:
         raise ClientError("--config-from-gce-metadata and --pins are only for --profile gcp-cs")
-    if args.first_line and args.standby_of:
-        raise ClientError("an instance starts the line or is a standby, not both")
+    _check_serve_mode(args.first_line, args.standby_of, upgrade_from)
     _require_flags(
         args,
         (
@@ -390,6 +540,8 @@ def _open_simulated_host(args, *, engines=None):
     )
     if args.standby_of:
         host.standby_of = _client(args.standby_of)
+    if upgrade_from:
+        host.upgrade_from = _client(upgrade_from)
     return host, bool(args.first_line)
 
 
@@ -537,8 +689,37 @@ def _register_release_args(s) -> None:
     s.add_argument("--out", required=True)
     s.add_argument("--profile", choices=["simulated", "gcp-cs"], default=None)
     s.add_argument("--answer-day", type=int, default=2)
-    s.add_argument("--min-people", type=int, default=2)
-    s.add_argument("--min-nodes", type=int, default=1)
+    s.add_argument(
+        "--min-people",
+        type=int,
+        default=None,
+        help="minimum people in an anonymity bucket (default: 15 for gcp-cs, 2 for simulated)",
+    )
+    s.add_argument(
+        "--min-nodes",
+        type=int,
+        default=None,
+        help="minimum nodes in an anonymity bucket (default: 3 for gcp-cs, 1 for simulated)",
+    )
+    s.add_argument(
+        "--allow-small-anonymity-set",
+        action="store_true",
+        help="allow --min-people < 15 or --min-nodes < 3 on gcp-cs (staging/pilot only)",
+    )
+    s.add_argument(
+        "--max-instances",
+        type=int,
+        default=None,
+        help="maximum concurrent enclave instances on the line (default: 4 for gcp-cs, 2 for simulated)",
+    )
+    s.add_argument(
+        "--successor-of",
+        help="prior release.json path (inherits line_id) or 64-hex digest for rolling upgrade",
+    )
+    s.add_argument(
+        "--line-id",
+        help="32-hex line ID (required when --successor-of is a raw 64-hex digest)",
+    )
     s.add_argument("--image-digest", help="container image digest (sha256:...) for gcp-cs")
     s.add_argument("--image-config", help="docker image inspect / OCI config JSON file (gcp-cs)")
     s.add_argument("--project-number", action="append", help="GCP project number pin (repeatable)")
@@ -571,6 +752,10 @@ def _register_serve_args(s) -> None:
     s.add_argument("--roster-url", help="URL of the network roster")
     s.add_argument("--first-line", action="store_true", help="the first instance of the line")
     s.add_argument("--standby-of", help="URL of the writer: become a standby")
+    s.add_argument(
+        "--upgrade-from",
+        help="URL of the old writer: perform rolling upgrade state-key handoff",
+    )
     s.add_argument("--feed-rewrite", action="append", help="PREFIX=URL: read node chains here")
     s.add_argument(
         "--config-from-gce-metadata",
@@ -609,6 +794,16 @@ def _register_enclave(sub) -> None:
     fp.add_argument("--judge-path", required=True, help="GGUF judge model file")
     fp.add_argument("--json", action="store_true", help="output JSON")
     fp.set_defaults(func=cmd_fingerprint)
+
+    uc = esub.add_parser(
+        "upgrade-check",
+        help="read-only pre-flight verifying 14-day NOTICE, rebuilds, and successor_of readiness",
+    )
+    uc.add_argument("--network-dir", required=True, help="network directory containing pins.json")
+    uc.add_argument("--log-url", required=True, help="URL of the enclave transparency log")
+    uc.add_argument("--release", required=True, help="successor release.json file")
+    uc.add_argument("--json", action="store_true", help="output JSON")
+    uc.set_defaults(func=cmd_upgrade_check)
 
     for name, func, text in (
         ("release", cmd_release, "log a release (release key)"),

@@ -235,14 +235,27 @@ swap models or weaken thresholds without publishing a new measured release.
 | `CPU_SIMD` | `avx2` | Compile-time `llama-cpp-python` x86-64 SIMD target (`portable`, `avx2`, or `avx512`). Use `avx512` on Intel TDX C3 (Sapphire Rapids) VMs to enable AVX-512 + AVX-512 VNNI; `portable` is the conservative fallback. |
 | VM shape / `ACCEL` | `c3-standard-*` / `cpu` | Swap freely between Intel TDX CPU shapes (`c3-standard-4`, `c3-standard-8`, `c3-standard-22`, `c3-standard-44`) using the **same image digest with zero rebuild or release change**. For Confidential GPU, rebuild with `--build-arg ACCEL=cuda` (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1`) and launch Intel TDX + Confidential H100 (`cc_mode="ON"`, not L4) with `--gpu`, `--gpu-driver`, and `--gpu-vbios` (`submods.nvidia_gpu` is verified inside the same Google PKI token; unit-tested against Google's token schema, so smoke-test your target GPU zone, driver, and VBIOS before going live). |
 
-- **Upgrading baked knobs or moving to GPU later:** Rolling successor-release
-  state-key handoff (`--successor-of` + upgrade handoff) is not yet wired into
-  the CLI/HTTP host. Until then, changing any baked `--build-arg` (models,
-  `JUDGE_CTX`, `MIN_SCORE`, `STAGE1_MAX_PEERS`, `JUDGE_TIMEOUT`, `CPU_SIMD`, or
-  `ACCEL`) requires logging a new release, waiting out the 14-day `NOTICE`
-  period with independent rebuilds, and authorising a fresh line. Scaling
-  between Intel TDX CPU VM shapes (e.g., `c3-standard-8` → `c3-standard-22`)
-  with the same image requires no new release.
+- **Rolling upgrades for baked knobs, code, or Confidential GPU (zero state loss):**
+  To change any baked `--build-arg` (models, `JUDGE_CTX`, `MIN_SCORE`,
+  `STAGE1_MAX_PEERS`, `JUDGE_TIMEOUT`, `CPU_SIMD`, or `ACCEL`) or deploy a new
+  enclave build without resetting active proposals, decline history, or Tier-2
+  archives:
+  1. Log the V2 release with `--successor-of ./network/release.json` (which
+     inherits the live `line_id` and defaults to `--max-instances 4` and safe
+     production anonymity minimums `--min-people 15 --min-nodes 3`; pass
+     `--allow-small-anonymity-set` only for small staging/pilot networks).
+  2. Wait out the 14-day `NOTICE` window and collect both independent
+     rebuilder records.
+  3. Run `anagram enclave upgrade-check --network-dir ./network --log-url ... --release ./network/release-v2.json`
+     to verify readiness.
+  4. Boot the V2 VM with GCE metadata `anagram-upgrade-from=<V1_WRITER_URL>`
+     (or `--upgrade-from` on the CLI). V1 verifies V2's attestation and
+     `successor_of`, seals the final `next_writer=V2` state epoch, and retires
+     cleanly while V2 takes over as `writer` with zero state loss.
+  See the full step-by-step playbook in
+  [network-operator-gcp.md](network-operator-gcp.md#b8-rolling-enclave-upgrade-playbook-zero-state-loss).
+  Scaling between Intel TDX CPU VM shapes (e.g., `c3-standard-8` →
+  `c3-standard-22`) with the same image still requires no new release.
 - **Non-GCP confidential hardware:** [spec/enclave-trust.md](../spec/enclave-trust.md)
   and `trust/profiles/` also implement verifiers for cloud VLEK-bound AMD
   SEV-SNP (`raw-snp`, where on-prem VCEK attestation is refused by Rule 9) and

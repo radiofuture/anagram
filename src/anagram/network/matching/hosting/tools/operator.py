@@ -31,7 +31,7 @@ import httpx
 
 from anagram.core.canonical import JsonObject
 from anagram.core.files import atomic_write
-from anagram.network.formats.strict import Refused
+from anagram.network.formats.strict import HEX16, HEX32, Refused
 from anagram.network.matching.enclave.real_engines import (
     DEFAULT_EMBED_MODEL,
     judge_descriptor_name,
@@ -48,8 +48,18 @@ from anagram.network.matching.trust.devtrust import (
     release_entry,
     writer_entry,
 )
+from anagram.network.matching.trust.entries import entry_digest
+from anagram.network.matching.trust.lines import latest_epoch, line_writer
+from anagram.network.matching.trust.logview import LogView
 from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
-from anagram.network.matching.trust.release import NOTICE, version_key
+from anagram.network.matching.trust.release import (
+    APP_VERSION,
+    NOTICE,
+    accept_release,
+    check_successor,
+    version_key,
+)
+from anagram.network.matching.trust.roots import Roots
 from anagram.network.matching.trust.translog import check_failover
 
 HOUR = 3_600
@@ -331,6 +341,162 @@ class ReleaseFile:
         atomic_write(path, text.encode(), mode=0o644)  # public: a release
 
 
+def _validate_line_id(line_id: str | None) -> str:
+    if line_id is None:
+        return secrets.token_hex(16)
+    cleaned = line_id.strip()
+    if not HEX16.match(cleaned):
+        raise ValueError("line_id must be 32 lowercase hex characters")
+    return cleaned
+
+
+def _validate_successor_of(successor_of: str | None) -> str | None:
+    if successor_of is None:
+        return None
+    cleaned = successor_of.strip()
+    if not HEX32.match(cleaned):
+        raise ValueError("successor_of must be 64 lowercase hex characters")
+    return cleaned
+
+
+def _validate_max_instances(max_instances: int) -> int:
+    if type(max_instances) is not int or not (1 <= max_instances <= 64):
+        raise ValueError("max_instances must be an integer between 1 and 64")
+    return max_instances
+
+
+def resolve_successor(
+    value: str,
+    line_id: str | None,
+    roots: Roots,
+    *,
+    profile: str,
+) -> tuple[str, str, ReleaseFile | None]:
+    """Resolve `--successor-of <prior-release-json-or-hex>` and `--line-id`.
+
+    When `value` points to a prior `release.json`, strictly parses and verifies
+    it against `roots`, extracting both `successor_of` (entry digest) and
+    `line_id`. When `value` is a raw 64-hex digest, requires an explicit valid
+    32-hex `--line-id` fail-closed.
+    """
+    from anagram.network.matching.hosting.gce_config import (
+        parse_strict_json,
+        verify_release_file,
+    )
+
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("--successor-of must be a prior release.json path or 64-hex digest")
+    path = Path(cleaned)
+    if HEX32.match(cleaned) and not path.exists():
+        if not line_id:
+            raise ValueError(
+                "--successor-of with a raw 64-hex digest requires explicit --line-id <32-hex>"
+            )
+        return cleaned, _validate_line_id(line_id), None
+    if not path.is_file():
+        raise ValueError(
+            f"--successor-of {value!r} is neither an existing release.json file nor a 64-hex digest"
+        )
+    raw = parse_strict_json(path.read_bytes(), "prior release.json")
+    prior = verify_release_file(raw, roots, profile=profile)
+    digest = entry_digest(prior.release).hex()
+    if line_id is not None:
+        explicit = _validate_line_id(line_id)
+        if explicit != prior.line_id:
+            raise ValueError(
+                f"--line-id {explicit!r} does not match prior release line_id {prior.line_id!r}"
+            )
+    return digest, prior.line_id, prior
+
+
+def check_upgrade_readiness(
+    release_file: ReleaseFile,
+    roots: Roots,
+    view: LogView,
+    now: int,
+    *,
+    profile: str | None = None,
+) -> JsonObject:
+    """Read-only operator pre-flight before booting a successor-release VM.
+
+    Verifies:
+    - `release_file` is cryptographically valid against `roots`;
+    - `successor_of` names a logged prior release signed by `roots.release_key`
+      and passes `check_successor()`;
+    - `accept_release()` passes at `now` (14-day `NOTICE`, independent rebuilds,
+      not revoked, `not_before <= now`);
+    - if the line already has a cosigned state epoch, adding a successor fits
+      within `max_instances` and the current writer runs `successor_of`.
+    """
+    from anagram.network.matching.hosting.gce_config import verify_release_file
+
+    resolved_profile = profile or next(iter(release_file.release.get("profiles", {})), "")
+    verified = verify_release_file(release_file.to_json(), roots, profile=resolved_profile)
+    rel = verified.release
+    successor_of = rel.get("successor_of")
+    if not isinstance(successor_of, str) or not HEX32.match(successor_of):
+        raise Refused(
+            "handoff_not_successor",
+            "release does not declare successor_of (not a rolling upgrade release)",
+        )
+    prior_idx = view.find(bytes.fromhex(successor_of))
+    if prior_idx is None:
+        raise Refused(
+            "handoff_not_successor",
+            f"prior release {successor_of} is not in the transparency log",
+        )
+    prior_entry = view.entries[prior_idx]
+    if (
+        prior_entry.get("kind") != "enclave_release"
+        or prior_entry.get("signer") != roots.release_key
+    ):
+        raise Refused(
+            "handoff_not_successor",
+            "successor_of does not point to an enclave_release signed by the release key",
+        )
+    check_successor(prior_entry, rel)
+    accept_release(rel, view, roots, APP_VERSION, now)
+
+    latest = latest_epoch(view, verified.line_id)
+    current_writer: str | None = None
+    current_holders: list[str] = []
+    writer_release: str | None = None
+    if latest is not None:
+        current_holders = list(latest["holders"])
+        current_writer = line_writer(view, verified.line_id, roots)
+        if len(set(current_holders)) + 1 > rel["max_instances"]:
+            raise Refused(
+                "instance_limit",
+                f"line already has {len(current_holders)} holder(s); adding successor exceeds "
+                f"max_instances={rel['max_instances']}",
+            )
+        if current_writer is not None:
+            for _, entry in reversed(view.of_kind("enclave_instance_key")):
+                if entry["instance_id"] == current_writer and entry["line_id"] == verified.line_id:
+                    writer_release = entry["release"]
+                    break
+            if writer_release is not None and writer_release != successor_of:
+                raise Refused(
+                    "handoff_not_successor",
+                    f"current writer {current_writer} runs release {writer_release}, "
+                    f"expected {successor_of}",
+                )
+
+    return {
+        "current_holders": current_holders,
+        "current_writer": current_writer,
+        "line_id": verified.line_id,
+        "max_instances": rel["max_instances"],
+        "not_before": rel["not_before"],
+        "ready": True,
+        "rebuilders_verified": len(roots.rebuilders),
+        "release": entry_digest(rel).hex(),
+        "successor_of": successor_of,
+        "writer_release": writer_release,
+    }
+
+
 @dataclass
 class Operator:
     net: NetworkDir
@@ -346,9 +512,21 @@ class Operator:
         *,
         statement: str = STATEMENT,
         accepted_schemas: Sequence[str] | None = None,
+        successor_of: str | None = None,
+        line_id: str | None = None,
+        max_instances: int = 2,
+        not_before: int | None = None,
+        commit: str = "0" * 40,
+        reference: JsonObject | None = None,
+        prior_release: JsonObject | None = None,
     ) -> ReleaseFile:
         """Log a release that apps accept after the notice period (2.5),
-        and both rebuild records. The line ID is new."""
+        and both rebuild records. Mints a new line ID unless `line_id` is given."""
+        if not _COMMIT_RE.match(commit):
+            raise ValueError("commit must be a 40-character lowercase hex git SHA")
+        resolved_successor = _validate_successor_of(successor_of)
+        resolved_line = _validate_line_id(line_id)
+        resolved_max = _validate_max_instances(max_instances)
         pins = self.net.pins()
         descriptors = simulated_descriptors(
             pins.network,
@@ -360,16 +538,25 @@ class Operator:
             accepted_schemas=accepted_schemas,
         )
         hashes = sorted(dsc.descriptor_hash(d).hex() for d in descriptors)
-        not_before = self.clock() + NOTICE + HOUR
+        nb = not_before if not_before is not None else self.clock() + NOTICE + HOUR
         plan = ReleasePlan(
-            hashes, REFERENCE, TCB_FLOOR, not_before, weights=model_weights(descriptors)
+            hashes,
+            reference if reference is not None else REFERENCE,
+            TCB_FLOOR,
+            nb,
+            successor_of=resolved_successor,
+            max_instances=resolved_max,
+            weights=model_weights(descriptors),
+            commit=commit,
         )
         rel = release_entry(self.net.key("release"), plan)
+        if prior_release is not None:
+            check_successor(prior_release, rel)
         self.log.append(rel)
         rebuilders = (self.net.key("rebuild-ci"), self.net.key("rebuild-ext"))
         for entry in rebuild_entries(rel, rebuilders):
             self.log.append(entry)
-        return ReleaseFile(rel, descriptors, secrets.token_hex(16))
+        return ReleaseFile(rel, descriptors, resolved_line)
 
     def release_gcp(
         self,
@@ -398,15 +585,21 @@ class Operator:
         commit: str = "0" * 40,
         not_before: int | None = None,
         successor_of: str | None = None,
+        line_id: str | None = None,
         max_instances: int = 2,
+        prior_release: JsonObject | None = None,
     ) -> ReleaseFile:
         """Log a spec-compliant `gcp-cs` (Intel TDX) release and both rebuild
-        records. Returns a new `ReleaseFile` with a fresh line ID."""
+        records. Returns a `ReleaseFile` with `line_id` (or a fresh random line
+        ID when `line_id` is omitted)."""
         pins = self.net.pins()
         if pins.profile != GCP_PROFILE:
             raise ValueError(f"network pins profile is {pins.profile!r}, expected {GCP_PROFILE!r}")
         if not _COMMIT_RE.match(commit):
             raise ValueError("commit must be a 40-character lowercase hex git SHA")
+        resolved_successor = _validate_successor_of(successor_of)
+        resolved_line = _validate_line_id(line_id)
+        resolved_max = _validate_max_instances(max_instances)
         if not project_numbers or any(
             not isinstance(p, str) or not p.strip() for p in project_numbers
         ):
@@ -466,8 +659,8 @@ class Operator:
             reference=reference,
             tcb_floor=tcb_floor,
             not_before=nb,
-            successor_of=successor_of,
-            max_instances=max_instances,
+            successor_of=resolved_successor,
+            max_instances=resolved_max,
             weights=model_weights(descriptors),
             commit=commit,
             profile=GCP_PROFILE,
@@ -475,11 +668,13 @@ class Operator:
             image_digest=image_digest,
         )
         rel = release_entry(self.net.key("release"), plan)
+        if prior_release is not None:
+            check_successor(prior_release, rel)
         self.log.append(rel)
         rebuilders = (self.net.key("rebuild-ci"), self.net.key("rebuild-ext"))
         for entry in rebuild_entries(rel, rebuilders):
             self.log.append(entry)
-        return ReleaseFile(rel, descriptors, secrets.token_hex(16))
+        return ReleaseFile(rel, descriptors, resolved_line)
 
     def authorise_line(self, release: ReleaseFile) -> JsonObject:
         entry = line_entry(self.net.key("release"), release.release, release.line_id)

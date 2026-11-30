@@ -50,6 +50,7 @@ ATTR_LOG_URL = "anagram-log-url"
 ATTR_ROSTER_URL = "anagram-roster-url"
 ATTR_FIRST_LINE = "anagram-first-line"
 ATTR_STANDBY_OF = "anagram-standby-of"
+ATTR_UPGRADE_FROM = "anagram-upgrade-from"
 ATTR_FEED_REWRITES = "anagram-feed-rewrites"
 ATTR_RELEASE_URL = "anagram-release-url"
 ATTR_RELEASE_JSON = "anagram-release-json"
@@ -346,6 +347,7 @@ class GceRuntimeConfig:
     release: ReleaseFile
     first_line: bool = False
     standby_of: str | None = None
+    upgrade_from: str | None = None
     feed_rewrites: dict[str, str] = field(default_factory=dict)
 
 
@@ -365,6 +367,9 @@ def _read_metadata_bundle(client: httpx.Client, base_url: str) -> dict[str, str 
         ),
         ATTR_STANDBY_OF: _fetch_metadata_attr(
             client, base_url, ATTR_STANDBY_OF, max_bytes=MAX_ATTR_BYTES, required=False
+        ),
+        ATTR_UPGRADE_FROM: _fetch_metadata_attr(
+            client, base_url, ATTR_UPGRADE_FROM, max_bytes=MAX_ATTR_BYTES, required=False
         ),
         ATTR_FEED_REWRITES: _fetch_metadata_attr(
             client, base_url, ATTR_FEED_REWRITES, max_bytes=MAX_ATTR_BYTES, required=False
@@ -416,8 +421,19 @@ def load_gce_runtime_config(
     first_line = _parse_bool_attr(attrs[ATTR_FIRST_LINE], ATTR_FIRST_LINE)
     standby_raw = (attrs[ATTR_STANDBY_OF] or "").strip()
     standby_of = _validate_http_url(standby_raw, ATTR_STANDBY_OF) if standby_raw else None
-    if first_line and standby_of is not None:
-        raise ValueError("anagram-first-line and anagram-standby-of cannot both be set")
+    upgrade_raw = (attrs[ATTR_UPGRADE_FROM] or "").strip()
+    upgrade_from = _validate_http_url(upgrade_raw, ATTR_UPGRADE_FROM) if upgrade_raw else None
+    active_modes = [
+        name
+        for name, active in (
+            (ATTR_FIRST_LINE, first_line),
+            (ATTR_STANDBY_OF, standby_of is not None),
+            (ATTR_UPGRADE_FROM, upgrade_from is not None),
+        )
+        if active
+    ]
+    if len(active_modes) > 1:
+        raise ValueError(f"{' and '.join(active_modes)} are mutually exclusive")
     feed_rewrites = _parse_feed_rewrites(attrs[ATTR_FEED_REWRITES])
 
     release_url = (attrs[ATTR_RELEASE_URL] or "").strip()
@@ -442,5 +458,6 @@ def load_gce_runtime_config(
         release=release,
         first_line=first_line,
         standby_of=standby_of,
+        upgrade_from=upgrade_from,
         feed_rewrites=feed_rewrites,
     )

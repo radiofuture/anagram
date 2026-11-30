@@ -18,6 +18,7 @@ boundary (`shell/ui/server.py`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
@@ -227,7 +228,8 @@ class AgentsUI:
         action = body.get("action")
         if action not in ("approve", "decline"):
             raise UIError(400, "Bad request.")
-        with self.ui.session(index=True) as (client, idx):
+        lock_cm = self.ui.enclave.op_lock() if action == "approve" else contextlib.nullcontext()
+        with lock_cm, self.ui.session(index=True) as (client, idx):
             try:
                 done = acts.decide(
                     idx, act_id, action == "approve", self._now(),

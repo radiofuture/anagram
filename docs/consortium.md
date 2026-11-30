@@ -252,20 +252,29 @@ swap models or weaken thresholds without publishing a new measured release.
 ### Living performance buckets (CPU-first, daily 23:00 UTC sweep)
 
 > **Living benchmark:** The estimates below reflect current CPU-first Intel TDX
-> behavior and will be updated as matching, indexing, and scaling improvements
-> land.
+> behavior (Sapphire Rapids C3 VMs, ~10% daily profile churn, 1 daily sweep at
+> 23:00 UTC) and will be updated as matching, indexing, and scaling improvements
+> land. Run a short timed sweep on your target VM shape before going live to
+> confirm local numbers.
 
 Most consortia do **not** need a Confidential GPU. Because matching runs once
 per day at the 23:00 UTC cut and sweeps execute off the HTTP state lock, Intel
 TDX CPU VMs handle hundreds of active researchers comfortably while keeping
 member uploads and slot fetches responsive throughout.
 
-| Scale bucket | Active researchers | Recommended hardware (`gcp-cs`) | Models & tuning | Expected daily sweep & notes |
-| --- | --- | --- | --- | --- |
-| **Small Pilot** | 20–100 | `c3-standard-4` or `c3-standard-8` Intel TDX CPU (`CPU_SIMD=avx512`) | Default `BAAI/bge-small-en-v1.5` + `Qwen2.5-3B-Instruct-Q4_K_M`, default thresholds | Steady-state daily sweep **~5–15 min**; Day-1 cold start **~30–60 min** on `c3-standard-8`. |
-| **Medium Consortium** | 100–400 | `c3-standard-8` or `c3-standard-22` Intel TDX CPU (`CPU_SIMD=avx512`) | `Qwen2.5-3B-Instruct-Q4_K_M` or 7B GGUF judge | Steady-state daily sweep **~10–35 min**; relay HTTP traffic stays responsive throughout (lock-free sweep). |
-| **Large Consortium / Higher-Accuracy Models** | 400–1,500 | `c3-standard-22` / `c3-standard-44` Intel TDX CPU (`CPU_SIMD=avx512`) **or** optional Confidential H100 (`ACCEL=cuda`) | CPU: tighter `STAGE1_MAX_PEERS` (e.g., `15`–`20`); Confidential H100: `Qwen2.5-14B` or `32B` GGUF | Comfortably fits the daily window on large TDX CPU shapes or a single Confidential H100 (judge evaluates candidate pairs sequentially via `llama.cpp`). |
-| **Scale-Out *(upcoming)*** | 1,500+ | Multi-shard / indexed scale-out *(planned)* | — | Current single-line ceiling is roughly **1,500–2,500 active researchers**, bounded by the 64 MiB hot-snapshot cap and pure-Python Tier-1 Stage-1 scoring. This row will be updated as future scaling PRs land. |
+**Recommended Intel TDX CPU baseline settings** (Docker `--build-arg`s):
+`EMBED_MODEL=BAAI/bge-small-en-v1.5`, `EMBED_DIM=384`,
+`JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M`, `JUDGE_CTX=8192`, `MIN_SCORE=0.30`,
+`STAGE1_MAX_PEERS=30`, `JUDGE_TIMEOUT=60.0`, `CPU_SIMD=avx512`, `ACCEL=cpu`.
+
+| Scale bucket | Active researchers | Recommended hardware (`gcp-cs`) | Effective pair latency / 45-min capacity* | Models & tuning | Expected daily sweep & notes |
+| --- | --- | --- | --- | --- | --- |
+| **Small Pilot** | 20–100 | `c3-standard-4` (4 vCPU / 16 GB) or `c3-standard-8` (8 vCPU / 32 GB) Intel TDX (`CPU_SIMD=avx512`) | `c3-std-4`: ~18–25 s/pair (~110–150 pairs / 45 min)<br>`c3-std-8`: ~10–14 s/pair (~200–270 pairs / 45 min) | Baseline `bge-small` + `Qwen2.5-3B`, `STAGE1_MAX_PEERS=30` | Steady-state daily sweep **~5–15 min**; Day-1 cold start **~30–60 min** on `c3-standard-8`. |
+| **Medium Consortium** | 100–400 | `c3-standard-8` (8 vCPU / 32 GB) or `c3-standard-22` (22 vCPU / 88 GB) Intel TDX (`CPU_SIMD=avx512`) | `c3-std-22`: ~4–6 s/pair (~450–675 pairs / 45 min) | `Qwen2.5-3B` (or 7B GGUF on `c3-std-22`), `STAGE1_MAX_PEERS=30` | Steady-state daily sweep **~10–35 min**; relay HTTP traffic stays responsive throughout (lock-free sweep). |
+| **Large Consortium / Higher-Accuracy Models** | 400–1,500 | `c3-standard-22` / `c3-standard-44` Intel TDX (`CPU_SIMD=avx512`) **or** optional Confidential H100 (`ACCEL=cuda`) | H100 seq (`3B`): ~0.64 s/pair (~4,200 pairs / 45 min)<br>H100 seq (`14B`–`32B`): ~1.8–3.6 s/pair (~750–1,500 pairs / 45 min) | CPU: tighter `STAGE1_MAX_PEERS` (e.g., `15`–`20`); Confidential H100: `Qwen2.5-14B` or `32B` GGUF | Comfortably fits the daily window on large TDX CPU shapes or a single Confidential H100 (judge evaluates candidate pairs sequentially via `llama.cpp`). |
+| **Scale-Out *(upcoming)*** | 1,500+ | Indexed / batched GPU & multi-shard *(planned)* | — | — | Current single-line ceiling is roughly **1,500–2,500 active researchers**, bounded by the 64 MiB hot-snapshot cap and pure-Python Tier-1 Stage-1 scoring. This row will be updated as future scaling PRs land. |
+
+*\*45-minute window reflects the comfortable SLA between the 23:00 UTC cut and 00:00 UTC slot delivery (GCP PKI token renewal and 10-minute state epochs continue uninterrupted during longer Day-1 sweeps because sweeps run off the HTTP lock).*
 
 ### Why matching runs on a daily cadence (23:00 UTC)
 

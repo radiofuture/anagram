@@ -811,16 +811,16 @@ def test_judge_descriptor_name_and_llama_cpp_cpu_and_gpu_kwargs(
         offers=({"class": "method", "text": "Offer cryo-EM", "types": ["research_fit"]},),
     )
 
-    # 1. CPU-first default: n_gpu_layers=0, n_ctx=4096, n_threads omitted.
+    # 1. CPU-first default: n_gpu_layers=0, n_ctx=8192, n_threads omitted.
     cpu_judge = LlmJointJudge(model="qwen2.5:7b", model_path=judge_file)
     assert cpu_judge.name == judge_descriptor_name("qwen2.5:7b")
     assert cpu_judge.n_gpu_layers == DEFAULT_JUDGE_GPU_LAYERS == 0
-    assert cpu_judge.n_ctx == DEFAULT_JUDGE_CTX == 4096
+    assert cpu_judge.n_ctx == DEFAULT_JUDGE_CTX == 8192
     assert cpu_judge.n_threads is None
     assert cpu_judge.decide(sa, sb, ["research_fit"])["fit_a"] == "fit"
     assert captured_calls[-1] == {
         "model_path": str(judge_file),
-        "n_ctx": 4096,
+        "n_ctx": 8192,
         "n_gpu_layers": 0,
         "verbose": False,
     }

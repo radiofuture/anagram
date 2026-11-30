@@ -196,6 +196,7 @@ class Stack:
         for host in self.hosts:
             if host is not None:
                 host.tick()
+                host.wait_for_sweep()
         if any(u in self.clients for u in ENCLAVE_URLS):
             self.parts.relay.tick()
 

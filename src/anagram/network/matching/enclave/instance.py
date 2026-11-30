@@ -46,7 +46,13 @@ from anagram.network.formats.strict import (
 )
 from anagram.network.matching.enclave import intake
 from anagram.network.matching.enclave.archive import ArchiveStore
-from anagram.network.matching.enclave.funnel import EngineFactory, PackMatch, Rules
+from anagram.network.matching.enclave.funnel import (
+    ComputedSweep,
+    EngineFactory,
+    PackMatch,
+    Rules,
+    SweepPlan,
+)
 from anagram.network.matching.enclave.handoff_steps import Handoff, HandoffSteps
 from anagram.network.matching.enclave.instance_keys import InstanceKeys
 from anagram.network.matching.enclave.journal import Journal
@@ -216,6 +222,7 @@ class EnclaveInstance(HandoffSteps):
         rebuild the in-RAM archive vector index from sealed Tier-2 blobs."""
         self.matching.removals_at = -1
         self.vector_index.clear()
+        self.matching.match.engines.vectors.clear()
         if self.journal is None:
             return
         for subject, s in sorted(self.journal.ledger.subjects.items()):
@@ -225,8 +232,9 @@ class EnclaveInstance(HandoffSteps):
                     self.vector_index.upsert_subject(subject, cards, vecs)
 
     def _retire(self) -> None:
-        """Stop for good: purge in-RAM archive vectors and drop line state."""
+        """Stop for good: purge in-RAM archive and Tier-1 vectors and drop line state."""
         self.vector_index.clear()
+        self.matching.match.engines.vectors.clear()
         super()._retire()
 
     # ---- signed time, the log and the network ----------------------------
@@ -331,23 +339,35 @@ class EnclaveInstance(HandoffSteps):
         except Refused:
             self._count("register_failed")
 
-    def tick(self) -> None:
-        """The work that time drives: lease and token renewal, expiry, waiting
-        reveals, the cut (sweep and day batch) and the 10-minute epoch."""
+    def _tick_step(self, *, run_sweep: bool) -> int | None:
         now = self.observe()
         if now is None:
-            return
+            return None
         writer = line_writer(self.log.view(), self.line_id, self.roots)
         if self.role == Role.WRITER and writer not in (self.instance_id, None):
             self._retire()  # a failover named another holder (5.7)
-            return
+            return None
         self._maybe_renew(now)
         if self.role == Role.HOLDER:
             self._take_over()
         elif self.role == Role.WRITER:
-            self._writer_tick(now)
+            self._writer_tick(now, run_sweep=run_sweep)
+            return now
+        return None
 
-    def _writer_tick(self, now: int) -> None:
+    def tick(self) -> None:
+        """The work that time drives: lease and token renewal, expiry, waiting
+        reveals, the cut (sweep and day batch) and the 10-minute epoch.
+        Runs synchronously and deterministically for direct callers and tests."""
+        self._tick_step(run_sweep=True)
+
+    def tick_host(self) -> int | None:
+        """Host-managed tick step: runs observe, failover check, lease/token
+        renewal, expiry, reveals, and 10-minute epochs without blocking on a
+        matching sweep. Returns the signed time when ready to check `prepare_sweep`."""
+        return self._tick_step(run_sweep=False)
+
+    def _writer_tick(self, now: int, *, run_sweep: bool = True) -> None:
         if self.journal is None:
             raise Refused("unavailable", "no line state")
         ledger = self.journal.ledger
@@ -357,17 +377,64 @@ class EnclaveInstance(HandoffSteps):
             s = ledger.subjects.get(subject)
             if s is None or s.archive_id is None:
                 self.vector_index.purge_subject(subject)
+        vectors = self.matching.match.engines.vectors
+        for subject in list(vectors.tracked_subjects()):
+            s = ledger.subjects.get(subject)
+            if s is None or s.pack is None:
+                vectors.purge_subject(subject)
         for pair_id in ledger.ready_pairs(now):
             self.matching.try_reveal(ledger, pair_id, now)
-        day = now // DAY + 1
-        if now >= cut(day) and str(day) not in ledger.batches:
-            self.matching.sweep(ledger, now)
-            self.matching.make_batch(ledger, day, self.journal.counter, self.keys.output)
+        if run_sweep:
+            day = now // DAY + 1
+            if now >= cut(day) and str(day) not in ledger.batches:
+                self.matching.sweep(ledger, now)
+                self.matching.make_batch(ledger, day, self.journal.counter, self.keys.output)
         if now // EPOCH > self.last_epoch:
             try:
                 self._write_epoch(next_writer=None)
             except Refused:
                 self._count("pending_epoch_conflict")
+
+    def prepare_sweep(self, now: int) -> SweepPlan | None:
+        """Capture an immutable `SweepPlan` under `EnclaveHost.lock` when a day
+        cut is due and no batch exists yet for that day."""
+        if self.role != Role.WRITER or self.journal is None:
+            return None
+        ledger = self.journal.ledger
+        day = now // DAY + 1
+        if now < cut(day) or str(day) in ledger.batches:
+            return None
+        return self.matching.prepare_sweep(ledger, now, day, self.journal)
+
+    def purge_erased_vectors(self, plan: SweepPlan) -> None:
+        """Purge any subject in `plan` that was erased/withdrawn/expired mid-sweep."""
+        if self.journal is None:
+            self.matching.match.engines.vectors.clear()
+            return
+        self.matching.purge_erased_vectors(self.journal.ledger, plan)
+
+    def commit_sweep(self, plan: SweepPlan, computed: ComputedSweep) -> bool:
+        """Fence-commit off-lock sweep results against the live ledger.
+
+        Discards results cleanly if the instance is no longer the writer, its
+        journal was replaced (restart/failover), the day batch already exists,
+        or the sweep was cancelled on shutdown.
+        """
+        if computed.cancelled:
+            self.purge_erased_vectors(plan)
+            return False
+        if self.role != Role.WRITER or self.journal is None or self.journal is not plan.journal_ref:
+            self.purge_erased_vectors(plan)
+            return False
+        ledger = self.journal.ledger
+        if str(plan.day) in ledger.batches:
+            self.purge_erased_vectors(plan)
+            return False
+        signed_now = self.signed.now(self.host.clock())
+        live_now = max(plan.now, signed_now) if signed_now is not None else plan.now
+        self.matching.commit_sweep(ledger, plan, computed, live_now)
+        self.matching.make_batch(ledger, plan.day, self.journal.counter, self.keys.output)
+        return True
 
     def _write_epoch(self, next_writer: str | None, holders: list[str] | None = None) -> None:
         if self.journal is None:
@@ -499,6 +566,7 @@ class EnclaveInstance(HandoffSteps):
                 issuance_limit=policy_limit(self.net.policy_at(now)),
                 archive=self.archive,
                 vector_index=self.vector_index,
+                vectors=self.matching.match.engines.vectors,
             )
             if req.cls == m.CLASS_UPLOAD:
                 intake.take_upload(body, gate)

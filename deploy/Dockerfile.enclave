@@ -28,6 +28,7 @@
 # - Per-VM untrusted wiring comes from non-tee-* GCE metadata attributes.
 
 ARG ACCEL=cpu
+ARG CPU_SIMD=avx2
 ARG PYTHON_PATCH_VERSION=3.13.3
 ARG LLAMA_CPP_PYTHON_VERSION=0.3.16
 ARG EMBED_MODEL=BAAI/bge-small-en-v1.5
@@ -36,12 +37,16 @@ ARG EMBED_MODEL_SHA256=
 ARG JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M
 ARG JUDGE_MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
 ARG JUDGE_MODEL_SHA256=
-ARG JUDGE_CTX=4096
+ARG JUDGE_CTX=8192
+ARG MIN_SCORE=0.30
+ARG STAGE1_MAX_PEERS=30
+ARG JUDGE_TIMEOUT=60.0
 ARG PINS_FILE=network/pins.json
 ARG LOG_REDIRECT=debugonly
 
 # ---- CPU builder (default) -------------------------------------------------
 FROM python:3.13-slim-bookworm AS builder-cpu
+ARG CPU_SIMD
 ARG LLAMA_CPP_PYTHON_VERSION
 COPY --from=ghcr.io/astral-sh/uv:0.7.20 /uv /bin/uv
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -58,9 +63,25 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra node --no-editable
-# Portable x86-64 CPU build for Intel TDX VMs (avoid host-specific -march=native).
+# Deterministic SIMD-tuned CPU build for Intel TDX VMs (strict allowlist
+# portable|avx2|avx512; avoids host-specific -march=native; falls back cleanly
+# to -DGGML_NATIVE=off on non-x86_64 hosts such as ARM64 local dev builds).
 RUN --mount=type=cache,target=/root/.cache/uv \
-    CMAKE_ARGS="-DGGML_NATIVE=off" FORCE_CMAKE=1 \
+    set -eu; \
+    case "${CPU_SIMD}" in \
+        portable|avx2|avx512) ;; \
+        *) echo "ERROR: CPU_SIMD must be 'portable', 'avx2', or 'avx512', got '${CPU_SIMD}'" >&2; exit 1 ;; \
+    esac; \
+    ARCH="$(uname -m)"; \
+    CMAKE_FLAGS="-DGGML_NATIVE=off"; \
+    if [ "${ARCH}" = "x86_64" ]; then \
+        case "${CPU_SIMD}" in \
+            portable) CMAKE_FLAGS="-DGGML_NATIVE=off" ;; \
+            avx2) CMAKE_FLAGS="-DGGML_NATIVE=off -DGGML_AVX2=on -DGGML_FMA=on -DGGML_F16C=on" ;; \
+            avx512) CMAKE_FLAGS="-DGGML_NATIVE=off -DGGML_AVX2=on -DGGML_FMA=on -DGGML_F16C=on -DGGML_AVX512=on -DGGML_AVX512_VNNI=on" ;; \
+        esac; \
+    fi; \
+    CMAKE_ARGS="${CMAKE_FLAGS}" FORCE_CMAKE=1 \
     uv pip install --python /app/.venv/bin/python \
         "llama-cpp-python==${LLAMA_CPP_PYTHON_VERSION}"
 
@@ -192,6 +213,9 @@ ARG EMBED_MODEL
 ARG EMBED_DIM
 ARG JUDGE_MODEL
 ARG JUDGE_CTX
+ARG MIN_SCORE
+ARG STAGE1_MAX_PEERS
+ARG JUDGE_TIMEOUT
 ARG PINS_FILE
 ARG LOG_REDIRECT
 
@@ -214,7 +238,10 @@ ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:
     ANAGRAM_ENCLAVE_EMBED_MODEL_PATH=/models/embed \
     ANAGRAM_ENCLAVE_JUDGE_MODEL="${JUDGE_MODEL}" \
     ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH=/models/judge/model.gguf \
-    ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}"
+    ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}" \
+    ANAGRAM_ENCLAVE_MIN_SCORE="${MIN_SCORE}" \
+    ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS="${STAGE1_MAX_PEERS}" \
+    ANAGRAM_ENCLAVE_JUDGE_TIMEOUT="${JUDGE_TIMEOUT}"
 
 # Validate LOG_REDIRECT allowlist (never silently enable Cloud Logging on STABLE images)
 # and lock /app and /models read-only before switching to unprivileged UID 10001.

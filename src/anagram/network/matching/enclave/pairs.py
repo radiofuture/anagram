@@ -10,6 +10,7 @@ passes the release check (`release.py`) first.
 from __future__ import annotations
 
 import base64
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -21,10 +22,19 @@ from anagram.network.formats import pack as packs
 from anagram.network.formats.roster import Network
 from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.archive import ArchiveStore
-from anagram.network.matching.enclave.funnel import PackMatch, Party, eligible
-from anagram.network.matching.enclave.ledger import Ledger
+from anagram.network.matching.enclave.funnel import (
+    ComputedSweep,
+    MayProposeSnapshot,
+    PackMatch,
+    Party,
+    Proposal,
+    SweepPlan,
+    eligible,
+    line_digest,
+)
+from anagram.network.matching.enclave.ledger import Ledger, pair_key
 from anagram.network.matching.enclave.slot_release import ReleaseDenied, check_item, check_reveal
-from anagram.network.matching.enclave.vector_index import VectorIndex
+from anagram.network.matching.enclave.vector_index import VectorIndex, VectorIndexSnapshot
 
 
 @dataclass
@@ -93,9 +103,118 @@ class Matching:
                     self.archive.delete_archive(erased_archive)
                 if self.vector_index is not None:
                     self.vector_index.purge_subject(subject)
+                self.match.engines.vectors.purge_subject(subject)
         self.removals_at = applied
 
     # ---- the sweep and the reveal --------------------------------------------
+
+    def prepare_sweep(self, ledger: Ledger, now: int, day: int, journal_ref: object) -> SweepPlan:
+        """Capture an immutable `SweepPlan` under `EnclaveHost.lock` so Stage 1
+        and Stage 2 can execute completely off-lock."""
+        live_parties = {
+            s: p for s in ledger.subjects if (p := self.party(ledger, s, now)) is not None
+        }
+        snap_parties = {
+            s: Party(
+                p.subject,
+                p.pid,
+                copy.deepcopy(p.node),
+                copy.deepcopy(p.pack),
+                archive_root=p.archive_root,
+            )
+            for s, p in live_parties.items()
+        }
+        changed = frozenset(s for s in snap_parties if ledger.subjects[s].changed)
+        snap_digests = {s: line_digest(p.pack, p.archive_root) for s, p in snap_parties.items()}
+        decided = {k: list(v) for k, v in ledger.decided.items()}
+        vector_snapshot = (
+            self.vector_index.snapshot()
+            if self.vector_index is not None
+            else VectorIndexSnapshot(None, {}, None)
+        )
+        return SweepPlan(
+            day=day,
+            now=now,
+            journal_ref=journal_ref,
+            parties=snap_parties,
+            changed=changed,
+            digests=snap_digests,
+            decided=decided,
+            may_propose=MayProposeSnapshot.from_ledger(ledger),
+            vector_snapshot=vector_snapshot,
+        )
+
+    def purge_erased_vectors(self, ledger: Ledger, plan: SweepPlan) -> None:
+        """Purge any subject in `plan` whose pack was erased/withdrawn/expired
+        while the sweep ran off-lock so Tier-1 text cannot linger in RAM."""
+        vectors = self.match.engines.vectors
+        for s in plan.parties:
+            rec = ledger.subjects.get(s)
+            if rec is None or rec.pack is None:
+                vectors.purge_subject(s)
+
+    def commit_sweep(
+        self,
+        ledger: Ledger,
+        plan: SweepPlan,
+        computed: ComputedSweep,
+        live_now: int,
+    ) -> None:
+        """Reconcile off-lock Stage-1/Stage-2 results against live `ledger` and
+        live `parties`, preserving erasure (`spec/enclave-trust.md` 7.1)."""
+        self.purge_erased_vectors(ledger, plan)
+        live_parties = {
+            s: p for s in ledger.subjects if (p := self.party(ledger, s, live_now)) is not None
+        }
+        live_digests = {s: line_digest(p.pack, p.archive_root) for s, p in live_parties.items()}
+
+        def _still_matching(a: str, b: str, digests: list[str]) -> bool:
+            return (
+                a in live_parties
+                and b in live_parties
+                and [live_digests[a], live_digests[b]] == digests
+            )
+
+        for a, b, digests in computed.decided_updates:
+            if _still_matching(a, b, digests):
+                ledger.decided[pair_key(a, b)] = digests
+
+        for s in plan.changed:
+            if (
+                s not in computed.retry_subjects
+                and s in live_parties
+                and live_digests[s] == plan.digests[s]
+            ):
+                ledger.subjects[s].changed = False
+
+        live_rows = [row for a, b, digests, row in computed.rows if _still_matching(a, b, digests)]
+        ready: list[Proposal] = []
+        for a, b, digests, kind, reasons, score in computed.mutual:
+            if not _still_matching(a, b, digests):
+                continue
+            if not self.match.may_propose_pair(ledger, live_parties, a, b, kind, plan.now):
+                continue
+            nodes = {s: live_parties[s].node_id for s in (a, b)}
+            ready.append(Proposal(a, b, kind, reasons, nodes, score))
+
+        ready += self.match.waiting(
+            ledger, live_parties, plan.now, {(p.a, p.b, p.kind) for p in ready}
+        )
+        proposals = self.match.rank(ledger, live_parties, ready, plan.now)
+        for prop in proposals:
+            ledger.propose(
+                prop.a,
+                prop.b,
+                prop.kind,
+                prop.reasons,
+                plan.now,
+                self.new_id,
+                nodes=prop.nodes,
+                answer_day=self.match.rules.answer_day,
+            )
+        ledger.count("sweeps")
+        ledger.count("judge_disagreements", computed.disagreements)
+        ledger.count("decision_rows", len(live_rows))
 
     def sweep(self, ledger: Ledger, now: int) -> None:
         parties = {s: p for s in ledger.subjects if (p := self.party(ledger, s, now)) is not None}

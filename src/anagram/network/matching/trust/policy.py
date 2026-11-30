@@ -68,6 +68,14 @@ GCP_GPU_CC_FEATURES = ("SPT", "PPCIE")
 GCP_GPU_HWMODEL_PREFIX = "GCP_NVIDIA_"
 
 
+def _valid_gcp_gpu_hwmodel(model: object) -> bool:
+    return (
+        isinstance(model, str)
+        and model.startswith(GCP_GPU_HWMODEL_PREFIX)
+        and len(model) > len(GCP_GPU_HWMODEL_PREFIX)
+    )
+
+
 def _check_gcp_gpu_policy(gpu: JsonObject, reference: JsonObject | None) -> None:
     if gpu.get("cc_feature") not in GCP_GPU_CC_FEATURES:
         raise Refused("policy_refused", "gpu cc_feature")
@@ -75,10 +83,7 @@ def _check_gcp_gpu_policy(gpu: JsonObject, reference: JsonObject | None) -> None
     if (
         not isinstance(hwmodels, list)
         or not hwmodels
-        or not all(
-            isinstance(model, str) and model.startswith(GCP_GPU_HWMODEL_PREFIX)
-            for model in hwmodels
-        )
+        or not all(_valid_gcp_gpu_hwmodel(model) for model in hwmodels)
     ):
         raise Refused("policy_refused", "gpu hwmodels")
     if isinstance(reference, dict) and "gpu_hwmodels" in reference:
@@ -86,10 +91,7 @@ def _check_gcp_gpu_policy(gpu: JsonObject, reference: JsonObject | None) -> None
         if (
             not isinstance(pinned, list)
             or not pinned
-            or not all(
-                isinstance(model, str) and model.startswith(GCP_GPU_HWMODEL_PREFIX)
-                for model in pinned
-            )
+            or not all(_valid_gcp_gpu_hwmodel(model) for model in pinned)
             or sorted(set(hwmodels)) != sorted(set(pinned))
         ):
             raise Refused("policy_refused", "gpu hwmodels pin")

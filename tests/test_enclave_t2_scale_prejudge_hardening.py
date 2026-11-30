@@ -27,6 +27,7 @@ from anagram.network.formats import enclave as m
 from anagram.network.formats import pack_v2
 from anagram.network.formats.strict import DAY, Refused, fmt_time
 from anagram.network.matching.app.enclave_matching import (
+    JITTER_KEY,
     JITTER_MAX_MINUTES,
     daily_jitter_minute,
 )
@@ -240,6 +241,22 @@ def test_journal_cosign_uses_cached_archive_refs_with_zero_unseals() -> None:
     j_cold.restart()
     assert unseal_calls == 1
     assert j_cold.archive_refs[ep1] == {aid: 2}
+
+    # Regression (Review Medium #4): restart(keep_pending=True) MUST clear stale
+    # cached archive_refs for pending epochs (c > cosigned) so shared-storage
+    # pending snapshots are freshly unsealed and verified.
+    led.subjects["a" * 64].archive_seq = 3
+    store.save(aid, 3, root1, subkey, cards1)
+    ep2, _ = j.epoch()
+    assert ep2 > j.cosigned
+    # Poison cached ref for pending ep2 before restart(keep_pending=True).
+    j.archive_refs[ep2] = {"deadbeef" * 4: 999}
+    before_unseals = unseal_calls
+    j.restart(keep_pending=True)
+    # Restored ep1 + freshly unsealed pending ep2 -> stale cache cleared and replaced!
+    assert unseal_calls == before_unseals + 2
+    assert j.archive_refs[ep2] == {aid: 3}
+    assert f"{aid}.{3:012d}" in blobs
 
 
 def test_archive_buckets_fit_5000_card_1024_dim_group_archive() -> None:
@@ -461,7 +478,9 @@ def test_prejudge_invalidated_on_withdrawal_edit_node_move_and_dormant_peer_caug
         assert pair_key(alice.subject, carol.subject, TYPE) in writer.ledger.prejudged
         assert pair_key(alice.subject, dave.subject, TYPE) not in writer.ledger.prejudged
 
-        # 1. Mid-day withdrawal of Carol -> zero traces in prejudged/decided/history/waiting!
+        # 1. Mid-day withdrawal of Carol -> zero traces in prejudged/decided/history/waiting,
+        # AND immediate pruning from EnclaveHost._prejudged_state in RAM on tick!
+        assert carol.subject in host._prejudged_state
         writer.ledger.withdraw(carol.subject, 99, carol.node.id, "22" * 32, mid_day + 60)
         for tbl in (
             writer.ledger.prejudged,
@@ -471,6 +490,9 @@ def test_prejudge_invalidated_on_withdrawal_edit_node_move_and_dormant_peer_caug
         ):
             assert carol.subject not in json.dumps(tbl)
         assert writer.ledger.subjects[carol.subject].pack is None
+        host.tick()
+        assert host.wait_for_prejudge(timeout=5.0)
+        assert carol.subject not in host._prejudged_state
 
         # 2. Mid-day node move / pid change on Bob -> invalidates Bob's prejudged entry!
         assert writer.ledger.subjects[bob.subject].facts is not None
@@ -525,11 +547,120 @@ def test_prejudge_keep_pack_edit_and_legacy_ledger_from_json() -> None:
     led.keep_pack(a, pack3, facts1, True, "n1", NOW + 2 * DAY)
     assert led.prejudged == {}
 
+    # Regression (Review Medium #2): mid-day node move / pid change (even with
+    # unchanged lines, changed=False) MUST purge BOTH prejudged AND decided
+    # and set s.changed = True so the moved peer is re-judged at 23:00 UTC!
+    led.decided[pair_key(a, b)] = ["d1", "d2"]
+    led.prejudged[pair_key(a, b, T)] = {
+        "a": a,
+        "b": b,
+        "digests": ["d1", "d2"],
+        "kind": T,
+        "nodes": {a: "n1", b: "n2"},
+        "pids": {a: facts1["pid"], b: facts1["pid"]},
+        "reasons": {a: ["o01"], b: ["w01"]},
+        "score": round(0.9 * SCORE_SCALE),
+    }
+    led.subjects[a].changed = False
+    facts_moved = {**facts1, "node": "n3"}
+    led.keep_pack(a, {**pack1, "version": 4}, facts_moved, False, "n3", NOW + 3 * DAY)
+    assert pair_key(a, b, T) not in led.prejudged
+    assert pair_key(a, b) not in led.decided
+    assert led.subjects[a].changed is True
+
+    # Same for pid change without changing node or pack lines.
+    led.decided[pair_key(a, b)] = ["d1", "d2"]
+    led.prejudged[pair_key(a, b, T)] = {
+        "a": a,
+        "b": b,
+        "digests": ["d1", "d2"],
+        "kind": T,
+        "nodes": {a: "n3", b: "n2"},
+        "pids": {a: facts1["pid"], b: facts1["pid"]},
+        "reasons": {a: ["o01"], b: ["w01"]},
+        "score": round(0.9 * SCORE_SCALE),
+    }
+    led.subjects[a].changed = False
+    facts_reid = {**facts_moved, "pid": "pid:" + "2" * 32}
+    led.keep_pack(a, {**pack1, "version": 5}, facts_reid, False, "n3", NOW + 4 * DAY)
+    assert pair_key(a, b, T) not in led.prejudged
+    assert pair_key(a, b) not in led.decided
+    assert led.subjects[a].changed is True
+
     # Legacy snapshot without "prejudged" key loads cleanly.
     legacy = led.to_json()
     del legacy["prejudged"]
     restored = Ledger.from_json(legacy)
     assert restored.prejudged == {}
+
+
+def test_midday_node_move_after_prejudge_rejudges_and_matches_at_cut() -> None:
+    """End-to-end regression (Review Medium #2): a mid-day node move via
+    `keep_pack` after pre-judging clears both `prejudged` and `decided` and
+    sets `changed = True`, so the valid match is re-judged and emitted at 23:00 UTC."""
+    w = World()
+    writer = w.writer()
+    judge = _CountingMutualJudge(mutual=True)
+    writer.matching.match.engines.judge = judge
+
+    alice = w.person(
+        "alice",
+        "A",
+        {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]},
+    )
+    bob = w.person(
+        "bob",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]},
+    )
+    observer = w.person(
+        "observer",
+        "B",
+        {"offers": [line("o01", "Zebra linguistics")], "wants": [line("w01", "Paleography")]},
+    )
+    for p in (alice, bob, observer):
+        w.upload(p)
+
+    day = w.t // DAY + 1
+    mid_day = (day - 1) * DAY + 14 * HOUR
+    w.t = mid_day
+    w.publish()
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    try:
+        host.tick()
+        assert host.wait_for_prejudge(timeout=5.0)
+        assert pair_key(alice.subject, bob.subject, TYPE) in writer.ledger.prejudged
+        assert pair_key(alice.subject, bob.subject) in writer.ledger.decided
+        calls_before_move = judge.calls
+
+        # Bob moves from node B to node A mid-day with unchanged pack lines (changed=False).
+        bob_rec = writer.ledger.subjects[bob.subject]
+        assert bob_rec.pack is not None and bob_rec.facts is not None
+        moved_facts = {**bob_rec.facts, "node": alice.node.id}
+        # Bypass daily rate limit only for simulating a same-day credential/node update in ledger.
+        writer.ledger.keep_pack(
+            bob.subject,
+            {**bob_rec.pack, "version": bob_rec.version + 1},
+            moved_facts,
+            False,
+            alice.node.id,
+            mid_day + 60,
+        )
+        assert pair_key(alice.subject, bob.subject, TYPE) not in writer.ledger.prejudged
+        assert pair_key(alice.subject, bob.subject) not in writer.ledger.decided
+        assert writer.ledger.subjects[bob.subject].changed is True
+
+        # At 23:00 UTC cut, (Alice, Bob) is re-judged and matched instead of silently dropped!
+        w.t = cut(day)
+        w.publish()
+        host.tick()
+        assert host.wait_for_sweep(timeout=5.0)
+        assert judge.calls > calls_before_move
+        paired_sets = [{p.a, p.b} for p in writer.ledger.pairs.values()]
+        assert {alice.subject, bob.subject} in paired_sets
+    finally:
+        host.close()
 
 
 def test_in_flight_prejudge_cancelled_at_cut_and_on_close() -> None:
@@ -600,6 +731,72 @@ def test_in_flight_prejudge_cancelled_at_cut_and_on_close() -> None:
     host.close()
 
 
+def test_in_flight_prejudge_cancelled_on_midnight_rollover() -> None:
+    """Regression (Review Low #5): midnight rollover cancels a stale previous-day
+    pre-judge (`plan.day == D`) even when `signed_now` has rolled into day D
+    (`signed_now >= cut(D)` while `signed_now < cut(D + 1)`)."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingJudge(LlmJointJudge):
+        def decide_checked(
+            self, first: Side, second: Side, kinds: list[str]
+        ) -> tuple[JsonObject, str]:
+            entered.set()
+            release.wait(timeout=3.0)
+            return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}, "ok"
+
+    w = World()
+    writer = w.writer()
+    base = writer.matching.match.engines.judge
+    writer.matching.match.engines.judge = BlockingJudge(
+        model="block",
+        complete_fn=lambda _s, _u: '{"fit_a":"fit","fit_b":"fit","type":"research_fit"}',
+        name=base.name,
+        digest=base.digest,
+    )
+    alice = w.person(
+        "alice",
+        "A",
+        {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]},
+    )
+    bob = w.person(
+        "bob",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]},
+    )
+    observer = w.person(
+        "observer",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]},
+    )
+    for p in (alice, bob, observer):
+        w.upload(p)
+    day = w.t // DAY + 1
+    w.t = (day - 1) * DAY + 14 * HOUR
+    w.publish()
+
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    try:
+        host.tick()
+        assert entered.wait(timeout=3.0)
+        assert host._prejudge_day == day
+
+        # Jump past midnight into `day` 00:05 UTC: past cut(day) but before cut(day + 1).
+        w.t = day * DAY + 300
+        assert w.t >= cut(day) and w.t < cut(day + 1)
+        w.publish()
+        host.tick()
+        assert host._prejudge_cancel.is_set()
+        release.set()
+        assert host.wait_for_prejudge(timeout=5.0)
+        assert host._prejudge_day is None
+    finally:
+        release.set()
+        host.close()
+
+
 # ---- 3. Daily jitter, node 429 relay limits & GCP GPU attestation ------------
 
 
@@ -625,15 +822,32 @@ def test_daily_jitter_defers_before_offset_and_runs_after_offset(tmp_path: Path)
         alice.turn_on()
         stack.tick()
 
-        # Pick a future day whose deterministic offset is >= 5 min so we can test before & after.
+        # Regression (Review High #1): jitter MUST be keyed by a device-private
+        # 32-byte keystore secret (NOT public subject key) so the relay node
+        # cannot predict upload times!
+        secret = alice._jitter_secret()
+        assert len(secret) == 32
+        assert alice.device.keystore.get(JITTER_KEY) == secret
         pub = alice.person_key().public_bytes()
+        assert secret != pub
+        # Two different secrets (or public key vs secret) produce independent schedules.
+        other_secret = b"\x42" * 32
+        assert any(
+            daily_jitter_minute(secret, d) != daily_jitter_minute(pub, d) for d in range(1, 20)
+        )
+        assert any(
+            daily_jitter_minute(secret, d) != daily_jitter_minute(other_secret, d)
+            for d in range(1, 20)
+        )
+
+        # Pick a future day whose deterministic offset is >= 5 min so we can test before & after.
         base_day = stack.now() // DAY + 1
         target_day = next(
-            d for d in range(base_day, base_day + 30) if daily_jitter_minute(pub, d) >= 5
+            d for d in range(base_day, base_day + 30) if daily_jitter_minute(secret, d) >= 5
         )
-        offset = daily_jitter_minute(pub, target_day)
+        offset = daily_jitter_minute(secret, target_day)
         assert 0 <= offset <= JITTER_MAX_MINUTES
-        assert daily_jitter_minute(pub, target_day) == offset  # deterministic
+        assert daily_jitter_minute(secret, target_day) == offset  # deterministic
 
         # Before offset minute: use_jitter=True defers upload!
         stack.clock.t = target_day * DAY + (offset - 1) * 60
@@ -649,7 +863,7 @@ def test_daily_jitter_defers_before_offset_and_runs_after_offset(tmp_path: Path)
 
         # Next day before offset minute: use_jitter=False runs immediately!
         next_day = next(
-            d for d in range(target_day + 1, target_day + 30) if daily_jitter_minute(pub, d) >= 5
+            d for d in range(target_day + 1, target_day + 30) if daily_jitter_minute(secret, d) >= 5
         )
         stack.clock.t = next_day * DAY + 60
         stack.tick()
@@ -798,11 +1012,17 @@ def test_enclave_router_returns_429_with_retry_after_and_isolates_members() -> N
     t_box[0] += 61.0
     assert client.get(f"/enclave/slots/{addr}", headers={"x-member": "member-a"}).status_code == 200
 
-    # Bounded bucket cap prevents unbounded RAM growth under key churn.
-    lim = RelayRateLimiter({"read": (5, 60)}, clock=lambda: t_box[0], max_buckets=4)
-    for i in range(10):
-        assert lim.check("read", f"user-{i}") is None
-    assert len(lim._buckets) <= 4
+    # Bounded bucket cap uses LRU eviction (hot key survives while LRU key is evicted).
+    lim = RelayRateLimiter({"read": (5, 60)}, clock=lambda: t_box[0], max_buckets=3)
+    assert lim.check("read", "hot") is None
+    assert lim.check("read", "cold") is None
+    assert lim.check("read", "warm") is None
+    # Refresh "hot" so "cold" becomes LRU.
+    assert lim.check("read", "hot") is None
+    assert lim.check("read", "new-key") is None
+    assert len(lim._buckets) == 3
+    assert ("read", "hot") in lim._buckets
+    assert ("read", "cold") not in lim._buckets
 
 
 def test_gcp_gpu_policy_checks_cc_feature_hwmodels_and_optional_pin(tmp_path: Path) -> None:
@@ -840,12 +1060,13 @@ def test_gcp_gpu_policy_checks_cc_feature_hwmodels_and_optional_pin(tmp_path: Pa
     check_policy("gcp-cs", cpu, {**gpu, "cc_feature": "PPCIE"})
     check_policy("gcp-cs", cpu, gpu, reference={"gpu_hwmodels": ["GCP_NVIDIA_H100"]})
 
-    # Bad or missing cc_feature -> policy_refused.
+    # Bad or missing cc_feature, bare prefix "GCP_NVIDIA_", or non-GCP hwmodels -> policy_refused.
     for bad_gpu in (
         {**gpu, "cc_feature": "OFF"},
         {**gpu, "cc_feature": ""},
         {k: v for k, v in gpu.items() if k != "cc_feature"},
         {**gpu, "hwmodels": []},
+        {**gpu, "hwmodels": ["GCP_NVIDIA_"]},
         {**gpu, "hwmodels": ["NVIDIA_H100"]},
         {**gpu, "hwmodels": ["GCP_NVIDIA_H100", "OTHER_GPU"]},
         {k: v for k, v in gpu.items() if k != "hwmodels"},
@@ -854,10 +1075,18 @@ def test_gcp_gpu_policy_checks_cc_feature_hwmodels_and_optional_pin(tmp_path: Pa
             check_policy("gcp-cs", cpu, bad_gpu)
         assert exc.value.code == "policy_refused"
 
-    # Optional gpu_hwmodels pin mismatch -> policy_refused.
-    with pytest.raises(Refused) as exc_pin:
-        check_policy("gcp-cs", cpu, gpu, reference={"gpu_hwmodels": ["GCP_NVIDIA_B200"]})
-    assert exc_pin.value.code == "policy_refused"
+    # Optional gpu_hwmodels pin mismatch or bare prefix -> policy_refused.
+    for bad_pin in (["GCP_NVIDIA_B200"], ["GCP_NVIDIA_"]):
+        with pytest.raises(Refused) as exc_pin:
+            check_policy("gcp-cs", cpu, gpu, reference={"gpu_hwmodels": bad_pin})
+        assert exc_pin.value.code == "policy_refused"
+
+    # Shared constant definitions stay deduplicated between policy.py and gcp.py.
+    from anagram.network.matching.trust import policy as policy_mod
+    from anagram.network.matching.trust.profiles import gcp as gcp_mod
+
+    assert gcp_mod.GPU_CC_FEATURES is policy_mod.GCP_GPU_CC_FEATURES
+    assert gcp_mod.GPU_HWMODEL_PREFIX is policy_mod.GCP_GPU_HWMODEL_PREFIX
 
     # Full end-to-end Operator.release_gcp(..., gpu=True, gpu_hwmodels=["GCP_NVIDIA_H100"])!
     net = init_network(
@@ -896,7 +1125,7 @@ def test_gcp_gpu_policy_checks_cc_feature_hwmodels_and_optional_pin(tmp_path: Pa
     embed_digest = "sha256:" + hashlib.sha256(b"e").hexdigest()
     judge_digest = "sha256:" + hashlib.sha256(b"j").hexdigest()
 
-    # Reject gpu_hwmodels when gpu=False, and confirm CPU reference is untouched.
+    # Reject gpu_hwmodels when gpu=False, bare prefix when gpu=True, and confirm CPU reference is untouched.
     with pytest.raises(ValueError, match="gpu_hwmodels"):
         op.release_gcp(
             image_digest=image_digest,
@@ -906,6 +1135,16 @@ def test_gcp_gpu_policy_checks_cc_feature_hwmodels_and_optional_pin(tmp_path: Pa
             judge_digest=judge_digest,
             gpu=False,
             gpu_hwmodels=["GCP_NVIDIA_H100"],
+        )
+    with pytest.raises(ValueError, match="gpu_hwmodels"):
+        op.release_gcp(
+            image_digest=image_digest,
+            project_numbers=["100"],
+            zones=["us-central1-a"],
+            embed_digest=embed_digest,
+            judge_digest=judge_digest,
+            gpu=True,
+            gpu_hwmodels=["GCP_NVIDIA_"],
         )
     cpu_rel = op.release_gcp(
         image_digest=image_digest,

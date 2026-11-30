@@ -324,6 +324,9 @@ class RelayRateLimiter:
             if dq is not None:
                 while dq and dq[0] <= cutoff:
                     dq.popleft()
+                # Refresh recency order for true LRU eviction when max_buckets is saturated.
+                del self._buckets[bkey]
+                self._buckets[bkey] = dq
                 if len(dq) >= max_requests:
                     return max(1, math.ceil((dq[0] + window) - now))
                 dq.append(now)

@@ -49,7 +49,7 @@ from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto import aead
 from anagram.core.crypto.signing import SigningKey
 from anagram.core.files import atomic_write
-from anagram.network.formats.strict import DAY, Refused
+from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.archive import BLOB_KEY
 from anagram.network.matching.enclave.funnel import ComputedSweep, EngineFactory, SweepPlan
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
@@ -324,6 +324,7 @@ class EnclaveHost:
     )
     _prejudge_ledger_ref: object | None = field(default=None, init=False, repr=False)
     _prejudge_state_gen: int | None = field(default=None, init=False, repr=False)
+    _prejudge_day: int | None = field(default=None, init=False, repr=False)
     _last_prejudge_at: int | None = field(default=None, init=False, repr=False)
     _prejudged_state: dict[str, tuple[str, str]] = field(
         default_factory=dict, init=False, repr=False
@@ -454,6 +455,7 @@ class EnclaveHost:
         with self.lock:
             if isinstance(self.instance, EnclaveInstance):
                 signed_now = self.instance.tick_host()
+                self._prune_prejudged_state_locked()
                 self._cancel_stale_sweep_locked()
                 self._cancel_stale_prejudge_locked(signed_now)
                 if self.instance.state_gen != self._prejudged_state_gen:
@@ -500,11 +502,33 @@ class EnclaveHost:
         ):
             self._sweep_cancel.set()
 
+    def _prune_prejudged_state_locked(self) -> None:
+        """Immediately purge erased/withdrawn/expired subjects from in-RAM
+        `_prejudged_state` (spec/enclave-trust.md 7.1)."""
+        if not self._prejudged_state:
+            return
+        if not isinstance(self.instance, EnclaveInstance):
+            self._prejudged_state.clear()
+            return
+        inst = self.instance
+        if inst.role != Role.WRITER or inst.journal is None:
+            self._prejudged_state.clear()
+            return
+        subjects = inst.journal.ledger.subjects
+        for subj in list(self._prejudged_state):
+            rec = subjects.get(subj)
+            if rec is None or rec.pack is None:
+                del self._prejudged_state[subj]
+
     def _cancel_stale_prejudge_locked(self, signed_now: int | None = None) -> None:
         if not self._prejudge_in_flight or not isinstance(self.instance, EnclaveInstance):
             return
         inst = self.instance
-        at_cut = signed_now is not None and signed_now >= cut(signed_now // DAY + 1)
+        at_cut = (
+            signed_now is not None
+            and self._prejudge_day is not None
+            and signed_now >= cut(self._prejudge_day)
+        )
         if (
             at_cut
             or inst.role != Role.WRITER
@@ -540,6 +564,7 @@ class EnclaveHost:
         self._prejudge_in_flight = True
         self._prejudge_ledger_ref = plan.ledger_ref
         self._prejudge_state_gen = plan.state_gen
+        self._prejudge_day = plan.day
         self._prejudge_cancel.clear()
         thread = threading.Thread(
             target=self._run_prejudge,
@@ -555,6 +580,7 @@ class EnclaveHost:
             self._prejudge_thread = None
             self._prejudge_ledger_ref = None
             self._prejudge_state_gen = None
+            self._prejudge_day = None
             plan.vector_snapshot.wipe()
             raise
 
@@ -615,20 +641,16 @@ class EnclaveHost:
                         if done is not None:
                             for subj in done:
                                 self._prejudged_state[subj] = (plan.digests[subj], peer_fp)
-                            j = self.instance.journal
-                            if j is not None:
-                                for subj in list(self._prejudged_state):
-                                    rec = j.ledger.subjects.get(subj)
-                                    if rec is None or rec.pack is None:
-                                        del self._prejudged_state[subj]
                     else:
                         self.instance.purge_erased_vectors(plan)
                 except Exception:
                     log.warning("enclave pre-judge commit failed", exc_info=True)
                 finally:
+                    self._prune_prejudged_state_locked()
                     self._prejudge_in_flight = False
                     self._prejudge_ledger_ref = None
                     self._prejudge_state_gen = None
+                    self._prejudge_day = None
                     now_mark = max(plan.now, self.instance.host.clock())
                     self._last_prejudge_at = (
                         now_mark

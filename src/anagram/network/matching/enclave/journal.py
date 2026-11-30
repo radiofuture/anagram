@@ -145,19 +145,15 @@ class Journal:
         When `keep_pending` is True, snapshots with counter > cosigned are kept
         on disk so an already-logged pre-crash epoch can still be loaded once
         cosigned."""
+        self.archive_refs.clear()
         if self.cosigned < 0:
             self.ledger = Ledger()
-            self.archive_refs.clear()
         else:
             raw = self.unseal(self.cosigned, self.snapshots[self.cosigned])
             self.ledger = Ledger.from_json(loads_canonical(raw))
-            for old in [c for c in self.archive_refs if c < self.cosigned]:
-                del self.archive_refs[old]
             self.archive_refs[self.cosigned] = _ledger_archives(self.ledger)
         if not keep_pending:
             for later in [c for c in self.snapshots if c > self.cosigned]:
                 del self.snapshots[later]
-            for later in [c for c in self.archive_refs if c > self.cosigned]:
-                del self.archive_refs[later]
         self.gc_blobs_on_restart(keep_pending=keep_pending)
         self.counter = self.cosigned + 1

@@ -285,13 +285,21 @@ class Ledger:
             if existing is not None and existing.facts is not None
             else None
         )
+        moved_or_reid = (
+            existing is not None
+            and existing.pack is not None
+            and (old_node != node or old_pid != facts.get("pid"))
+        )
         s = self._upload(subject, node, pack["reply_key"], now)
         s.version, s.rate_day = pack["version"], day_of(now)
         s.pack, s.facts = pack, facts
-        s.changed = s.changed or changed
-        if changed or old_node != node or old_pid != facts.get("pid"):
+        s.changed = s.changed or changed or moved_or_reid
+        if changed or moved_or_reid:
             for key in [k for k in self.prejudged if subject in k.split("|")[:2]]:
                 del self.prejudged[key]
+        if moved_or_reid:
+            for key in [k for k in self.decided if subject in k.split("|")[:2]]:
+                del self.decided[key]
         if archive_id is not None:
             s.archive_id = archive_id
             s.archive_embed_digest = archive_embed_digest

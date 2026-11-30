@@ -299,7 +299,10 @@ def _build_gcp_reference(
         if not gpu:
             raise ValueError("gpu_hwmodels may only be set when gpu=True")
         cleaned = sorted({m.strip() for m in gpu_hwmodels if isinstance(m, str) and m.strip()})
-        if not cleaned or any(not m.startswith(GPU_HWMODEL_PREFIX) for m in cleaned):
+        if not cleaned or any(
+            not m.startswith(GPU_HWMODEL_PREFIX) or len(m) <= len(GPU_HWMODEL_PREFIX)
+            for m in cleaned
+        ):
             raise ValueError(
                 f"gpu_hwmodels must be non-empty strings starting with {GPU_HWMODEL_PREFIX!r}"
             )

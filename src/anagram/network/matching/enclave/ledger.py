@@ -204,6 +204,8 @@ class Ledger:
     peer_nodes: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     # pair_key(a, b, type) -> a mutual pair that a cap or the node rule stopped
     waiting: dict[str, JsonObject] = field(default_factory=dict)
+    # pair_key(a, b, type) -> a pre-judged mutual pair held until the 23:00 UTC cut
+    prejudged: dict[str, JsonObject] = field(default_factory=dict)
     batches: dict[str, JsonObject] = field(default_factory=dict)  # day -> {"made", "nodes"}
     receipts: dict[str, JsonObject] = field(default_factory=dict)  # request digest -> record
     audit: dict[str, int] = field(default_factory=dict)  # counts only (matching.md 7)
@@ -227,6 +229,7 @@ class Ledger:
             made=obj["made"],
             peer_nodes=obj["peer_nodes"],
             waiting=obj["waiting"],
+            prejudged=obj.get("prejudged", {}),
             batches=obj["batches"],
             receipts=obj["receipts"],
             audit=obj["audit"],
@@ -275,10 +278,28 @@ class Ledger:
         archive_embed_digest: str | None = None,
     ) -> None:
         """The newest pack replaces the older one at once (pack.md 8)."""
+        existing = self.subjects.get(subject)
+        old_node = existing.node if existing is not None else None
+        old_pid = (
+            existing.facts.get("pid")
+            if existing is not None and existing.facts is not None
+            else None
+        )
+        moved_or_reid = (
+            existing is not None
+            and existing.pack is not None
+            and (old_node != node or old_pid != facts.get("pid"))
+        )
         s = self._upload(subject, node, pack["reply_key"], now)
         s.version, s.rate_day = pack["version"], day_of(now)
         s.pack, s.facts = pack, facts
-        s.changed = s.changed or changed
+        s.changed = s.changed or changed or moved_or_reid
+        if changed or moved_or_reid:
+            for key in [k for k in self.prejudged if subject in k.split("|")[:2]]:
+                del self.prejudged[key]
+        if moved_or_reid:
+            for key in [k for k in self.decided if subject in k.split("|")[:2]]:
+                del self.decided[key]
         if archive_id is not None:
             s.archive_id = archive_id
             s.archive_embed_digest = archive_embed_digest
@@ -329,7 +350,7 @@ class Ledger:
             self._drop_copy(pid)
         for p in self.pairs.values():  # pairs that live on only for the peer's copy
             p.a, p.b = (ERASED if x == subject else x for x in (p.a, p.b))
-        for table in (self.decided, self.history, self.waiting):
+        for table in (self.decided, self.history, self.waiting, self.prejudged):
             for key in [k for k in table if subject in k.split("|")[:2]]:
                 del table[key]
         self.made.pop(subject, None)
@@ -647,7 +668,53 @@ class Ledger:
                 del table[key]
         self._prune_peer_nodes(now)
         _prune(self.declines, lambda t: t > now)
+        self._prune_decided()
+        self._prune_history(now)
+        self._prune_prejudged(now)
         return erased_archives
+
+    def _has_live_pack(self, subject: str) -> bool:
+        s = self.subjects.get(subject)
+        return s is not None and s.pack is not None
+
+    def _prune_decided(self) -> None:
+        """Drop `decided` entries only when either subject has no live pack
+        (never while `s.pack` is live with a temporarily expired credential)."""
+        for key in list(self.decided):
+            parts = key.split("|")[:2]
+            if len(parts) < 2 or not all(self._has_live_pack(subj) for subj in parts):
+                del self.decided[key]
+
+    def _prune_history(self, now: int) -> None:
+        """Drop dead/expired `history` entries while preserving `"met"` for
+        live pairs."""
+        for key, entry in list(self.history.items()):
+            parts = key.split("|")[:2]
+            if len(parts) < 2 or not all(self._has_live_pack(subj) for subj in parts):
+                del self.history[key]
+                continue
+            outcome = entry.get("outcome")
+            if outcome == "not_now" and now - entry["time"] >= NOT_NOW_GAP:
+                del self.history[key]
+            elif outcome == "no" and now - entry["time"] >= DECLINE_LIFE:
+                del self.history[key]
+
+    def _prune_prejudged(self, now: int) -> None:
+        """Drop `prejudged` entries for erased/expired subjects or pairs that
+        can no longer be proposed."""
+        for key, entry in list(self.prejudged.items()):
+            parts = key.split("|")
+            if len(parts) < 3 or not all(self._has_live_pack(subj) for subj in parts[:2]):
+                del self.prejudged[key]
+                continue
+            a, b, kind = entry.get("a"), entry.get("b"), entry.get("kind")
+            if (
+                not isinstance(a, str)
+                or not isinstance(b, str)
+                or not isinstance(kind, str)
+                or not self.may_propose(a, b, kind, now)
+            ):
+                del self.prejudged[key]
 
     def _prune_peer_nodes(self, now: int) -> None:
         """Keep only the proposal times that the node rule still counts."""

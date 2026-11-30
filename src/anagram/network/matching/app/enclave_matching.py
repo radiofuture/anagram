@@ -48,6 +48,7 @@ import httpx
 
 from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto import hpke
+from anagram.core.crypto.hashing import tagged_hash
 from anagram.core.crypto.signing import SigningKey
 from anagram.core.errors import ClientError
 from anagram.core.keyvalue import JsonKeys, KeyValue
@@ -87,6 +88,7 @@ if TYPE_CHECKING:
 
 PERSON_KEY = "person-ed25519"
 REPLY_KEY = "enclave-reply-x25519"
+JITTER_KEY = "enclave-jitter-secret"
 LENS_TYPES = {  # lens match types -> pack match types (spec/pack.md 3.3)
     "T1": "research_fit",
     "T2": "method_help",
@@ -121,8 +123,19 @@ MAX_DISCOVER_BYTES = 64 * 1024
 KEEP_DAYS = 30  # items and receipts on the screen (a proposal lives 22 days at most)
 KNOWN_GAP = 6 * DAY  # spec/pack.md 9.3: at most one known upload per 6 days
 KNOWN_MAX_TAGS = packs.KNOWN_MAX_ENTRIES  # 5,000
+JITTER_MAX_MINUTES = 720  # 00:00..12:00 UTC daily offset (finishes well before 23:00 UTC cut)
+TAG_DAILY_JITTER = "anagram/v1/enclave/daily-jitter"
 _HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 NOT_SET_UP = "Matching through the network enclave is not set up in this app."
+
+
+def daily_jitter_minute(secret: bytes, day: int) -> int:
+    """Deterministic per-device, per-UTC-day offset minute in `0..720`
+    (spec/pack.md 8) keyed by a device-private 32-byte keystore secret so
+    the untrusted relay node cannot predict scheduled upload times, while
+    always finishing well before the 23:00 UTC cut."""
+    digest = tagged_hash(TAG_DAILY_JITTER, secret + day.to_bytes(8, "big"))
+    return int.from_bytes(digest[:4], "big") % (JITTER_MAX_MINUTES + 1)
 
 
 class EnclaveNotSetUp(ClientError):
@@ -1030,6 +1043,11 @@ class EnclaveMatching:
         raw = ks.get_or_create(REPLY_KEY, lambda: hpke.private_bytes(hpke.generate()))
         return hpke.private_from_bytes(raw)
 
+    def _jitter_secret(self) -> bytes:
+        """Device-private 32-byte secret for daily traffic jitter (never leaves keystore)."""
+        ks = self.device.keystore
+        return ks.get_or_create(JITTER_KEY, lambda: secrets.token_bytes(32))
+
     def _node(self) -> httpx.Client:
         http = self.device.http
         return self._connect(http.base_url, http.token)
@@ -1917,10 +1935,20 @@ class EnclaveMatching:
         self,
         *,
         private_items: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+        use_jitter: bool = False,
     ) -> JsonObject:
         """The work of the day: the upload (once a UTC day), today's slot,
-        the answers that are due, and the receipts of open requests."""
-        today = self.now() // DAY
+        the answers that are due, and the receipts of open requests.
+
+        When `use_jitter=True`, defers automated daily sends until the
+        subject's deterministic per-day offset minute (`0..720` after
+        00:00 UTC, always finishing well before 23:00 UTC)."""
+        now = self.now()
+        today = now // DAY
+        if use_jitter:
+            offset_min = daily_jitter_minute(self._jitter_secret(), today)
+            if now < today * DAY + offset_min * 60:
+                return self.status()
         with self._remote() as (st, c):
             # When an archive delta upload is in flight, check its receipt before
             # planning today's next `base_seq` delta (or `old_version` resync).

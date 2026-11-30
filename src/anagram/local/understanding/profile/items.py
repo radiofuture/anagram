@@ -378,6 +378,7 @@ def from_index(index: LocalIndex, policy: TrustPolicy | None = None) -> list[Len
             polarity=ik.polarity if ik is not None else None,
             topics=item_topics,
             claims=tuple(claims_by_vid.get(vid, ())),
+            item_kind=view.kind,
         )
         own_candidates.append(
             _OwnCandidate(
@@ -432,20 +433,24 @@ RECENT_TRIAGE_DAYS = 180
 _TRIAGE_TEXT_PREFIX = 4000
 
 _ARTIFACT_PRIORITY: dict[str, float] = {
-    "working_asset": 3.0,
-    "plan_or_thesis": 2.5,
-    "synthesis_draft": 2.0,
-    "atomic_finding": 1.5,
-    "published_record": 0.5,
+    "working_asset": 2.5,
+    "plan_or_thesis": 2.75,
+    "synthesis_draft": 2.5,
+    "atomic_finding": 1.75,
+    "published_record": 2.0,
 }
 _ROLE_PRIORITY: dict[str, float] = {
     "protocol": 1.0,
     "notebook": 1.0,
-    "code": 1.0,
-    "doc": 0.75,
+    "doc": 1.0,
+    "publication": 1.0,
+    "code": 0.75,
     "sent": 0.5,
-    "publication": 0.25,
 }
+_COMMIT_ID_RE = re.compile(
+    r"(?:^|:)(?:git_commit|github_commit|commit:[0-9a-f]{7,40})(?:$|:)", re.I
+)
+_COMMIT_PENALTY = 2.5
 _ACTION_CUE = re.compile(
     r"\b(?:could you|need help|looking for|we can|can share|happy to share"
     r"|can offer|we offer|send us|lend us)\b",
@@ -468,6 +473,14 @@ _BLOCKER_CUE = re.compile(
 )
 
 
+def _is_git_commit(item: LensItem) -> bool:
+    if item.item_kind in CODE_KINDS:
+        return True
+    if item.role == "code" and _COMMIT_ID_RE.search(item.id):
+        return True
+    return False
+
+
 def _parse_day(value: str) -> date | None:
     if not value or len(value) < 10:
         return None
@@ -480,6 +493,8 @@ def _parse_day(value: str) -> date | None:
 def _triage_score(item: LensItem) -> float:
     score = _ARTIFACT_PRIORITY.get(item.artifact_class, 1.0)
     score += _ROLE_PRIORITY.get(item.role, 0.25)
+    if _is_git_commit(item):
+        score -= _COMMIT_PENALTY
     if item.polarity == "negative":
         score += 2.5
     elif item.polarity == "positive":

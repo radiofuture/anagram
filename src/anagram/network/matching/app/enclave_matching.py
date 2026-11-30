@@ -119,6 +119,9 @@ DEFAULT_SCOPES = ("both", "inside")
 TIMEOUT = 30.0
 MAX_DISCOVER_BYTES = 64 * 1024
 KEEP_DAYS = 30  # items and receipts on the screen (a proposal lives 22 days at most)
+KNOWN_GAP = 6 * DAY  # spec/pack.md 9.3: at most one known upload per 6 days
+KNOWN_MAX_TAGS = packs.KNOWN_MAX_ENTRIES  # 5,000
+_HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 NOT_SET_UP = "Matching through the network enclave is not set up in this app."
 
 
@@ -372,6 +375,93 @@ def scrub_pack_readings(
     return kept
 
 
+def materialize_archive_cards(
+    candidates: Iterable[Mapping[str, object]],
+    *,
+    excluded_lines: Iterable[str] = (),
+    max_cards: int = pack_v2.ARCHIVE_MAX_CARDS["person"],
+) -> tuple[list[JsonObject], dict[str, list[str]]]:
+    """Materialize schema-agnostic L2 archive candidates into validated
+    `anagram.pack.v2` `ArchiveCard`s and a local `card_id -> basis_ids` map.
+
+    Maps `LENS_TYPES` (`T1..T6`) to wire `pack.v2` types, computes deterministic
+    card IDs via `pack_v2.make_card_id()`, filters `excluded_lines`, validates
+    every card with `pack_v2.check_archive_card()`, and caps at `max_cards`.
+    """
+    excluded_folds = [_norm_line(t).casefold() for t in excluded_lines if _norm_line(t)]
+    cap = max(0, min(int(max_cards), pack_v2.ARCHIVE_MAX_CARDS["person"]))
+    by_id: dict[str, JsonObject] = {}
+    basis_by_id: dict[str, set[str]] = {}
+    for cand in candidates:
+        if not isinstance(cand, Mapping):
+            continue
+        kind = cand.get("kind")
+        cls = cand.get("class")
+        scope = cand.get("scope", "inside")
+        year = cand.get("year")
+        if (
+            not isinstance(kind, str)
+            or kind not in pack_v2.ARCHIVE_CARD_KINDS
+            or not isinstance(cls, str)
+            or cls not in packs.CLASSES
+            or not isinstance(scope, str)
+            or scope not in packs.SCOPES
+            or isinstance(year, bool)
+            or not isinstance(year, int)
+            or not pack_v2.ARCHIVE_YEAR_MIN <= year <= pack_v2.ARCHIVE_YEAR_MAX
+        ):
+            continue
+        text = _clean_pack_text(cand.get("text"), pack_v2.ARCHIVE_CARD_TEXT_MAX)
+        if not text:
+            continue
+        if excluded_folds and _matches_excluded(text, excluded_folds):
+            continue
+        raw_types = cand.get("match_types") or cand.get("types") or ["T1"]
+        mapped_types: set[str] = set()
+        if isinstance(raw_types, Iterable) and not isinstance(raw_types, str | bytes):
+            for mt in raw_types:
+                if isinstance(mt, str):
+                    if mt in LENS_TYPES:
+                        mapped_types.add(LENS_TYPES[mt])
+                    elif mt in packs.TYPES:
+                        mapped_types.add(mt)
+        types = sorted(mapped_types) or ["research_fit"]
+        concepts = _valid_concepts(cand.get("concepts"), pack_v2.ARCHIVE_CARD_CONCEPTS_MAX)
+        cid = pack_v2.make_card_id(f"{kind}\x1f{cls}\x1f{text.casefold()}")
+        card: JsonObject = {
+            "class": cls,
+            "concepts": concepts,
+            "id": cid,
+            "kind": kind,
+            "scope": scope,
+            "text": text,
+            "types": types,
+            "year": year,
+        }
+        try:
+            pack_v2.check_archive_card(card)
+        except Refused:
+            continue
+        raw_basis = cand.get("basis_ids")
+        basis_items = (
+            {str(b) for b in raw_basis if isinstance(b, str) and b}
+            if isinstance(raw_basis, Iterable) and not isinstance(raw_basis, str | bytes)
+            else set()
+        )
+        if cid in by_id:
+            basis_by_id[cid].update(basis_items)
+            continue
+        if len(by_id) >= cap:
+            break
+        by_id[cid] = card
+        basis_by_id[cid] = basis_items
+    ordered_ids = sorted(by_id)
+    return (
+        [by_id[cid] for cid in ordered_ids],
+        {cid: sorted(basis_by_id[cid]) for cid in ordered_ids},
+    )
+
+
 def pack_lines(draft: JsonObject) -> dict[str, list[JsonObject]]:
     """The approved beacon lines as pack lines (pack.md 3.4): IDs o01.. and
     w01.., the lens match types as pack match types, no concepts."""
@@ -566,6 +656,18 @@ def _prune(st: JsonObject, today: int) -> None:
     Evergreen `archive_cards` and `archive_sync` are intentionally NOT pruned."""
     since = today - KEEP_DAYS
     st["items"] = [i for i in st["items"] if i["day"] > since]
+    live_reveals = {
+        str(i["item"].get("proposal"))
+        for i in st["items"]
+        if isinstance(i.get("item"), dict)
+        and i["item"].get("kind") == "reveal"
+        and i["item"].get("proposal")
+    }
+    st["seen_reveals"] = sorted(
+        pid
+        for pid in (st.get("seen_reveals") or ())
+        if isinstance(pid, str) and pid in live_reveals
+    )
     st["receipts"] = {d: r for d, r in st["receipts"].items() if r["day"] > since}
     st["packs"] = {v: ln for v, ln in st["packs"].items() if int(v) // 1000 // DAY > since}
     st["pack_basis"] = {
@@ -579,6 +681,84 @@ def _sync_manager(st: JsonObject) -> ArchiveSyncManager:
 
 def _save_sync(st: JsonObject, mgr: ArchiveSyncManager) -> None:
     st["archive_sync"] = mgr.state.to_json()
+
+
+def _filter_staged_archive(
+    raw_staged: object,
+    *,
+    excluded_lines: Iterable[str],
+    approved_scope: str,
+) -> dict[str, JsonObject]:
+    """Filter staged `draft_archive_cards` against `excluded_lines` and clamp
+    scope to `'inside'` when the user approved institution-only matching."""
+    if not isinstance(raw_staged, dict):
+        return {}
+    excluded_folds = [_norm_line(t).casefold() for t in excluded_lines if _norm_line(t)]
+    promoted: dict[str, JsonObject] = {}
+    for cid in sorted(raw_staged):
+        entry = raw_staged[cid]
+        if not isinstance(cid, str) or not isinstance(entry, dict):
+            continue
+        inner = entry.get("card")
+        card_obj = inner if isinstance(inner, dict) else entry
+        card_text = card_obj.get("text")
+        if (
+            excluded_folds
+            and isinstance(card_text, str)
+            and _matches_excluded(card_text, excluded_folds)
+        ):
+            continue
+        final_card = (
+            {**card_obj, "scope": "inside"} if approved_scope == "inside" else dict(card_obj)
+        )
+        try:
+            pack_v2.check_archive_card(final_card)
+        except Refused:
+            continue
+        raw_basis = entry.get("basis_ids")
+        basis_ids = (
+            sorted({str(b) for b in raw_basis if isinstance(b, str)})
+            if isinstance(raw_basis, list)
+            else []
+        )
+        promoted[cid] = {"basis_ids": basis_ids, "card": final_card}
+    return promoted
+
+
+def _validate_archive_cards(
+    cards: Iterable[JsonObject],
+    *,
+    excluded_lines: Iterable[str],
+    card_basis: Mapping[str, Iterable[str]] | None,
+) -> tuple[dict[str, JsonObject], dict[str, JsonObject]]:
+    clean: dict[str, JsonObject] = {}
+    for card in cards:
+        try:
+            cid = pack_v2.check_archive_card(card)
+        except Refused as exc:
+            raise ClientError(f"invalid archive card: {exc.detail}") from exc
+        clean[cid] = card
+    cap = pack_v2.ARCHIVE_MAX_CARDS["person"]
+    if len(clean) > cap:
+        raise ClientError(f"archive has {len(clean)} cards, exceeding limit of {cap}")
+    excluded_folds = [_norm_line(t).casefold() for t in excluded_lines if _norm_line(t)]
+    if excluded_folds:
+        clean = {
+            cid: card
+            for cid, card in clean.items()
+            if not (
+                isinstance(card.get("text"), str)
+                and _matches_excluded(card["text"], excluded_folds)
+            )
+        }
+    stored: dict[str, JsonObject] = {}
+    for cid in sorted(clean):
+        raw_b = (card_basis or {}).get(cid, ())
+        stored[cid] = {
+            "basis_ids": sorted({str(b) for b in raw_b}),
+            "card": clean[cid],
+        }
+    return clean, stored
 
 
 def _local_archive_map(st: JsonObject) -> dict[str, JsonObject]:
@@ -728,7 +908,16 @@ class EnclaveMatching:
         st.setdefault("draft_line_basis", {})
         st.setdefault("draft_reading_basis", {})
         st.setdefault("archive_cards", {})
+        st.setdefault("draft_archive_cards", {})
+        st.setdefault("draft_archive_staged", False)
         st.setdefault("archive_sync", {})
+        st.setdefault("reapproval_needed", False)
+        st.setdefault("known_tags", [])
+        st.setdefault("known_version", 0)
+        st.setdefault("last_known_at", 0)
+        st.setdefault("last_known_day", None)
+        st.setdefault("revealed_peers", [])
+        st.setdefault("seen_reveals", [])
         return st
 
     def _save(self, st: JsonObject) -> None:
@@ -962,11 +1151,13 @@ class EnclaveMatching:
         fingerprint: str | None = None,
         line_basis: dict[str, list[str]] | None = None,
         reading_basis: dict[str, list[str]] | None = None,
+        archive_candidates: Iterable[Mapping[str, object]] | None = None,
     ) -> JsonObject | None:
         """Background ambient update: once the person has given ambient consent
-        and matching is on, update the active matching lines and pack context
-        directly while respecting `excluded_lines` and `MAX_LINES` without
-        requiring a new approval click per index change."""
+        and matching is on, update the active matching lines, pack context, and
+        evergreen Tier-2 archive cards directly while respecting
+        `excluded_lines`, `approved_scope`, and `MAX_LINES` without requiring
+        a new approval click per index change."""
         st = self._load()
         approved = st.get("approved")
         if not (
@@ -982,7 +1173,8 @@ class EnclaveMatching:
         # (`both`) without explicit user re-approval.
         if approved_scope == "inside" and cur_scope == "both":
             return None
-        excluded_fold = {_norm_line(t).casefold() for t in (st.get("excluded_lines") or ()) if t}
+        excluded_list = list(st.get("excluded_lines") or ())
+        excluded_fold = {_norm_line(t).casefold() for t in excluded_list if t}
         filtered: JsonObject = {
             side: [
                 ln
@@ -1008,28 +1200,53 @@ class EnclaveMatching:
         new_readings = normalize_pack_readings(draft.get("readings") or ())
         new_topics = normalize_pack_topics(draft.get("topics") or ())
         new_facts = normalize_pack_facts(draft.get("facts") or ())
-        if (
+
+        archive_changed = False
+        new_archive_cards: list[JsonObject] = []
+        new_card_basis: dict[str, list[str]] = {}
+        if archive_candidates is not None:
+            scoped_candidates = (
+                [{**cand, "scope": "inside"} for cand in archive_candidates]
+                if approved_scope == "inside"
+                else list(archive_candidates)
+            )
+            new_archive_cards, new_card_basis = materialize_archive_cards(
+                scoped_candidates,
+                excluded_lines=excluded_list,
+            )
+            existing_archive = _local_archive_map(st)
+            _, existing_basis = _archive_lookups(st)
+            next_archive_map = {str(c["id"]): c for c in new_archive_cards}
+            archive_changed = (
+                next_archive_map != existing_archive or new_card_basis != existing_basis
+            )
+
+        tier1_changed = not (
             packed == approved.get("lines")
             and st.get("draft") == filtered
             and new_readings == (approved.get("readings") or [])
             and new_topics == (approved.get("topics") or [])
             and new_facts == (approved.get("facts") or [])
-        ):
+        )
+        if not tier1_changed and not archive_changed:
             self._save(st)
             return None
-        st["draft"] = filtered
-        st["draft_readings"] = new_readings
-        st["draft_topics"] = new_topics
-        st["draft_facts"] = new_facts
-        st["draft_line_basis"] = dict(line_basis or {})
-        st["draft_reading_basis"] = dict(reading_basis or {})
-        approved["lines"] = packed
-        approved["readings"] = new_readings
-        approved["topics"] = new_topics
-        approved["facts"] = new_facts
-        approved["line_basis"] = dict(line_basis or {})
-        approved["reading_basis"] = dict(reading_basis or {})
+        if tier1_changed:
+            st["draft"] = filtered
+            st["draft_readings"] = new_readings
+            st["draft_topics"] = new_topics
+            st["draft_facts"] = new_facts
+            st["draft_line_basis"] = dict(line_basis or {})
+            st["draft_reading_basis"] = dict(reading_basis or {})
+            approved["lines"] = packed
+            approved["readings"] = new_readings
+            approved["topics"] = new_topics
+            approved["facts"] = new_facts
+            approved["line_basis"] = dict(line_basis or {})
+            approved["reading_basis"] = dict(reading_basis or {})
         self._save(st)
+        if archive_changed:
+            self.set_archive_cards(new_archive_cards, card_basis=new_card_basis)
         return filtered
 
     def switch_to_manual(self) -> JsonObject:
@@ -1059,19 +1276,20 @@ class EnclaveMatching:
             by_fold.setdefault(item.casefold(), item)
         by_fold[target_fold] = target
         st["excluded_lines"] = sorted(by_fold.values())
-        raw_archive = st.get("archive_cards")
-        if isinstance(raw_archive, dict) and raw_archive:
-            kept_archive: dict[str, JsonObject] = {}
-            for cid, entry in raw_archive.items():
-                if not isinstance(cid, str) or not isinstance(entry, dict):
-                    continue
-                inner = entry.get("card")
-                card_obj = inner if isinstance(inner, dict) else entry
-                card_text = card_obj.get("text")
-                if isinstance(card_text, str) and _matches_excluded(card_text, (target_fold,)):
-                    continue
-                kept_archive[cid] = entry
-            st["archive_cards"] = kept_archive
+        for field_name in ("archive_cards", "draft_archive_cards"):
+            raw_archive = st.get(field_name)
+            if isinstance(raw_archive, dict) and raw_archive:
+                kept_archive: dict[str, JsonObject] = {}
+                for cid, entry in raw_archive.items():
+                    if not isinstance(cid, str) or not isinstance(entry, dict):
+                        continue
+                    inner = entry.get("card")
+                    card_obj = inner if isinstance(inner, dict) else entry
+                    card_text = card_obj.get("text")
+                    if isinstance(card_text, str) and _matches_excluded(card_text, (target_fold,)):
+                        continue
+                    kept_archive[cid] = entry
+                st[field_name] = kept_archive
         draft = st.get("draft")
         if not isinstance(draft, dict):
             self._save(st)
@@ -1146,6 +1364,15 @@ class EnclaveMatching:
                 for ln in approved_lines:
                     ln["scope"] = "inside"
                 approved["default_scope"] = "inside"
+        if scope == "inside":
+            for field_name in ("archive_cards", "draft_archive_cards"):
+                raw_map = st.get(field_name)
+                if isinstance(raw_map, dict):
+                    for entry in raw_map.values():
+                        if isinstance(entry, dict):
+                            card_obj = entry.get("card")
+                            if isinstance(card_obj, dict):
+                                card_obj["scope"] = "inside"
         st["last_ambient_fp"] = None
         self._save(st)
         return self.status()
@@ -1292,10 +1519,11 @@ class EnclaveMatching:
             raise ClientError("The consent statement changed. Read it again before approving.")
         lines = pack_lines(st["draft"])
         st = self._load()
+        approved_scope = "inside" if st.get("default_scope") == "inside" else "both"
         approved: JsonObject = {
             "ambient": bool(ambient),
             "at": self.now(),
-            "default_scope": "inside" if st.get("default_scope") == "inside" else "both",
+            "default_scope": approved_scope,
             "descriptor_set": consent["descriptor_set"],
             "facts": normalize_pack_facts(st.get("draft_facts") or ()),
             "line_basis": dict(st.get("draft_line_basis") or {}),
@@ -1307,6 +1535,14 @@ class EnclaveMatching:
         }
         st["approved"] = approved
         st["mode"] = "ambient" if ambient else "manual"
+        st["reapproval_needed"] = False
+        if st.get("draft_archive_staged"):
+            st["archive_cards"] = _filter_staged_archive(
+                st.get("draft_archive_cards"),
+                excluded_lines=st.get("excluded_lines") or (),
+                approved_scope=approved_scope,
+            )
+            st["draft_archive_staged"] = False
         self._save(st)
         return approved
 
@@ -1357,9 +1593,30 @@ class EnclaveMatching:
                 mgr = _sync_manager(st)
                 mgr.reset()
                 _save_sync(st, mgr)
+            st["reapproval_needed"] = False
         return self.status()
 
     # ---- evergreen archive cards (pack.v2) -----------------------------------
+
+    def set_draft_archive_cards(
+        self,
+        cards: Iterable[JsonObject],
+        *,
+        card_basis: Mapping[str, Iterable[str]] | None = None,
+    ) -> dict[str, JsonObject]:
+        """Stage synthesized evergreen Tier-2 archive cards in `draft_archive_cards`
+        without mutating live `archive_cards`. Promoted into live `archive_cards`
+        only when the person explicitly calls `approve()`."""
+        st = self._load()
+        clean, stored = _validate_archive_cards(
+            cards,
+            excluded_lines=st.get("excluded_lines") or (),
+            card_basis=card_basis,
+        )
+        st["draft_archive_cards"] = stored
+        st["draft_archive_staged"] = True
+        self._save(st)
+        return clean
 
     def set_archive_cards(
         self,
@@ -1367,39 +1624,15 @@ class EnclaveMatching:
         *,
         card_basis: Mapping[str, Iterable[str]] | None = None,
     ) -> dict[str, JsonObject]:
-        """Persist the person's evergreen Tier-2 archive cards (and optional local
-        provenance `basis_ids`) without pruning at 30 days. Validated against
-        `pack.v2` `ArchiveCard` rules."""
-        clean: dict[str, JsonObject] = {}
-        for card in cards:
-            try:
-                cid = pack_v2.check_archive_card(card)
-            except Refused as exc:
-                raise ClientError(f"invalid archive card: {exc.detail}") from exc
-            clean[cid] = card
-        cap = pack_v2.ARCHIVE_MAX_CARDS["person"]
-        if len(clean) > cap:
-            raise ClientError(f"archive has {len(clean)} cards, exceeding limit of {cap}")
+        """Persist the person's live evergreen Tier-2 archive cards (and optional
+        local provenance `basis_ids`) without pruning at 30 days. Validated
+        against `pack.v2` `ArchiveCard` rules."""
         st = self._load()
-        excluded_folds = [
-            _norm_line(t).casefold() for t in (st.get("excluded_lines") or ()) if _norm_line(t)
-        ]
-        if excluded_folds:
-            clean = {
-                cid: card
-                for cid, card in clean.items()
-                if not (
-                    isinstance(card.get("text"), str)
-                    and _matches_excluded(card["text"], excluded_folds)
-                )
-            }
-        stored: dict[str, JsonObject] = {}
-        for cid in sorted(clean):
-            raw_b = (card_basis or {}).get(cid, ())
-            stored[cid] = {
-                "basis_ids": sorted({str(b) for b in raw_b}),
-                "card": clean[cid],
-            }
+        clean, stored = _validate_archive_cards(
+            cards,
+            excluded_lines=st.get("excluded_lines") or (),
+            card_basis=card_basis,
+        )
         st["archive_cards"] = stored
         self._save(st)
         return clean
@@ -1416,6 +1649,88 @@ class EnclaveMatching:
         _save_sync(st, mgr)
         self._save(st)
         return self.status()
+
+    # ---- weekly known object (spec/pack.md 9.1-9.3) --------------------------
+
+    def known_upload_due(self, *, assume_active: bool = False) -> bool:
+        """Cheap vault-only check: True only when an active enrolled subject is
+        due to upload a non-empty weekly `anagram.known.v1` object today."""
+        st = self._load()
+        if not assume_active and not (st["enrolled"] and st["on"]):
+            return False
+        now = self.now()
+        today = now // DAY
+        if today % 7 != packs.known_weekday(self.person_key().public_bytes()):
+            return False
+        if st.get("last_known_day") == today:
+            return False
+        last_known_at = int(st.get("last_known_at") or 0)
+        return last_known_at <= 0 or now - last_known_at >= KNOWN_GAP
+
+    def set_known_tags(self, tags: Iterable[bytes]) -> list[str]:
+        """Store sorted, deduplicated 32-byte known tags (hex, capped at 5,000)
+        for weekly `upload_known()` runs."""
+        clean: set[str] = set()
+        for tag in tags:
+            if not isinstance(tag, bytes | bytearray) or len(tag) != 32:
+                raise ClientError("known tag must be 32 bytes")
+            clean.add(bytes(tag).hex())
+        ordered = sorted(clean)[:KNOWN_MAX_TAGS]
+        st = self._load()
+        st["known_tags"] = ordered
+        self._save(st)
+        return ordered
+
+    def revealed_peers(self) -> list[str]:
+        """Return 64-hex person subject keys of peers already revealed to this user."""
+        st = self._load()
+        peers: set[str] = {
+            p for p in (st.get("revealed_peers") or ()) if isinstance(p, str) and _HEX32_RE.match(p)
+        }
+        for entry in st.get("items") or ():
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if isinstance(item, dict) and item.get("kind") == "reveal":
+                peer = item.get("peer")
+                if isinstance(peer, str) and _HEX32_RE.match(peer):
+                    peers.add(peer)
+        return sorted(peers)
+
+    def _upload_known_if_due(self, st: JsonObject, c: EnclaveClient, today: int) -> None:
+        """Upload one `anagram.known.v1` object strictly on the subject's fixed
+        deterministic weekday whenever enrolled and at least `KNOWN_GAP` (6 days)
+        has elapsed, even when matching is off (uniform cover cadence per
+        `spec/pack.md` 9.1-9.3)."""
+        if not st["enrolled"]:
+            return
+        if today % 7 != packs.known_weekday(c.subject.public_bytes()):
+            return
+        if st.get("last_known_day") == today:
+            return
+        now = self.now()
+        last_known_at = int(st.get("last_known_at") or 0)
+        if last_known_at > 0 and now - last_known_at < KNOWN_GAP:
+            return
+        if st["on"]:
+            tag_hexes: set[str] = {
+                t for t in (st.get("known_tags") or ()) if isinstance(t, str) and _HEX32_RE.match(t)
+            }
+            for peer in st.get("revealed_peers") or ():
+                if isinstance(peer, str) and _HEX32_RE.match(peer):
+                    tag_hexes.add(packs.known_tag(packs.person_id(peer)).hex())
+            for entry in st.get("items") or ():
+                item = entry.get("item") if isinstance(entry, dict) else None
+                if isinstance(item, dict) and item.get("kind") == "reveal":
+                    peer = item.get("peer")
+                    if isinstance(peer, str) and _HEX32_RE.match(peer):
+                        tag_hexes.add(packs.known_tag(packs.person_id(peer)).hex())
+            tags = [bytes.fromhex(h) for h in sorted(tag_hexes)[:KNOWN_MAX_TAGS]]
+        else:
+            tags = []
+        known_ver = max(int(st.get("known_version") or 0) + 1, now * 1000)
+        c.upload_known(known_ver, tags)
+        st["known_version"] = known_ver
+        st["last_known_at"] = now
+        st["last_known_day"] = today
 
     def _version(self, st: JsonObject) -> int:
         """pack.md 8: max(last + 1, Unix milliseconds of now)."""
@@ -1480,6 +1795,7 @@ class EnclaveMatching:
             or approved.get("descriptor_set") != target_descriptors
         ):
             st["on"], st["approved"] = False, None
+            st["reapproval_needed"] = True
             c.cover(cred)
             return
         deny, block = self._effective_controls(st, approved["lines"])
@@ -1523,6 +1839,8 @@ class EnclaveMatching:
                 for cid, card in local_cards.items()
                 if not (set(archive_basis.get(cid, ())) & live_private)
             }
+        if approved_scope == "inside" and local_cards:
+            local_cards = {cid: {**card, "scope": "inside"} for cid, card in local_cards.items()}
         mgr = _sync_manager(st)
         if target_supports_pack_v2(target) and (local_cards or mgr.state.acked_seq > 0):
             base_v2 = pack_v2_doc(
@@ -1612,10 +1930,19 @@ class EnclaveMatching:
             if st["enrolled"] and st.get("uploaded_day") != today:
                 self._upload(st, c, private_items=private_items)
                 st["uploaded_day"] = today
+            self._upload_known_if_due(st, c, today)
             if st["enrolled"] and not any(i["day"] == today for i in st["items"]):
                 item = c.slot(today)
                 if item is not None:
                     st["items"].append({"day": today, "item": item})
+                    if (
+                        item.get("kind") == "reveal"
+                        and isinstance(item.get("peer"), str)
+                        and _HEX32_RE.match(item["peer"])
+                    ):
+                        known_peers = set(st.get("revealed_peers") or ())
+                        known_peers.add(item["peer"])
+                        st["revealed_peers"] = sorted(known_peers)
             c.send_due()
             # A request with no receipt since an earlier day was lost in a
             # restart of the writer: the same bytes again (4.4).
@@ -1741,6 +2068,7 @@ class EnclaveMatching:
             "readings": list(
                 (approved.get("readings") if approved else None) or st.get("draft_readings") or ()
             ),
+            "reapproval_needed": bool(st.get("reapproval_needed", False)),
             "receipts": sorted(
                 st["receipts"].values(), key=lambda r: (r["status"], r["reason"] or "")
             ),
@@ -1748,6 +2076,53 @@ class EnclaveMatching:
             "set_up": self.settings() is not None,
             "uploaded_day": st.get("uploaded_day"),
             "weekly_cap": st["weekly_cap"],
+        }
+
+    def mark_reveals_seen(self) -> JsonObject:
+        """Mark all current reveal items as seen so `summary().unread_reveals`
+        clears after the person opens Network matching."""
+        st = self._load()
+        seen = {str(p) for p in (st.get("seen_reveals") or ()) if isinstance(p, str)}
+        changed = False
+        for entry in st.get("items") or ():
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if isinstance(item, dict) and item.get("kind") == "reveal":
+                rid = item.get("proposal")
+                if isinstance(rid, str) and rid and rid not in seen:
+                    seen.add(rid)
+                    changed = True
+        if changed:
+            st["seen_reveals"] = sorted(seen)
+            self._save(st)
+        return self.summary()
+
+    def summary(self) -> JsonObject:
+        """Lightweight vault-only summary for Home and nav alerts (zero index scans)."""
+        st = self._load()
+        pending = st.get("pending") or {}
+        seen_reveals = {str(p) for p in (st.get("seen_reveals") or ()) if isinstance(p, str)}
+        open_proposals = 0
+        unread_reveals = 0
+        for entry in st.get("items") or ():
+            item = entry.get("item") if isinstance(entry, dict) else None
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("kind")
+            if kind == "proposal":
+                pid = item.get("id")
+                p = pending.get(pid) if isinstance(pid, str) else None
+                if _choice(p) == "unset":
+                    open_proposals += 1
+            elif kind == "reveal":
+                rid = item.get("proposal")
+                if not isinstance(rid, str) or rid not in seen_reveals:
+                    unread_reveals += 1
+        return {
+            "enrolled": bool(st.get("enrolled", False)),
+            "on": bool(st.get("on", False)),
+            "open_proposals": open_proposals,
+            "reapproval_needed": bool(st.get("reapproval_needed", False)),
+            "unread_reveals": unread_reveals,
         }
 
 

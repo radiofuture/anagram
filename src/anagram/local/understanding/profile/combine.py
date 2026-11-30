@@ -67,6 +67,8 @@ TOPIC_ITEMS = 3
 ACTIVE_WINDOW_DAYS = 180
 ACTIVE_OFFER_SLOTS = 5
 EVERGREEN_OFFER_SLOTS = 5
+ACTIVE_WANT_SLOTS = 5
+EVERGREEN_WANT_SLOTS = 5
 MMR_LAMBDA = 0.7
 MAX_TERMS_ITEMS = 1000
 MAX_TERMS_SENTENCES = 20_000
@@ -695,6 +697,34 @@ def _mmr_select(pool: Sequence[Line], limit: int, *, already: Sequence[Line] = (
     return selected
 
 
+def _select_tiered(
+    pool: Sequence[Line],
+    ref_day: date | None,
+    active_slots: int,
+    evergreen_slots: int,
+) -> list[Line]:
+    """Select up to `active_slots` active/recent lines and `evergreen_slots`
+    older/evergreen lines using MMR, backfilling unused slots up to `MAX_LINES`."""
+    active: list[Line] = []
+    evergreen: list[Line] = []
+    for ln in pool:
+        newest = _line_newest_day(ln)
+        if ref_day is None or (
+            newest is not None and (ref_day - newest).days <= ACTIVE_WINDOW_DAYS
+        ):
+            active.append(ln)
+        else:
+            evergreen.append(ln)
+    picked_active = _mmr_select(active, active_slots)
+    picked_evergreen = _mmr_select(evergreen, evergreen_slots, already=picked_active)
+    selected = picked_active + picked_evergreen
+    if len(selected) < MAX_LINES:
+        chosen = {id(ln) for ln in selected}
+        rem = [ln for ln in pool if id(ln) not in chosen]
+        selected.extend(_mmr_select(rem, MAX_LINES - len(selected), already=selected))
+    return selected
+
+
 VALID_DEFAULT_SCOPES = frozenset({"inside", "both"})
 
 
@@ -775,24 +805,6 @@ def draft(
         ]
         ref_day = max(all_days) if all_days else None
 
-    active_offers: list[Line] = []
-    evergreen_offers: list[Line] = []
-    for ln in lines["offer"]:
-        newest = _line_newest_day(ln)
-        if ref_day is None or (
-            newest is not None and (ref_day - newest).days <= ACTIVE_WINDOW_DAYS
-        ):
-            active_offers.append(ln)
-        else:
-            evergreen_offers.append(ln)
-
-    picked_active = _mmr_select(active_offers, ACTIVE_OFFER_SLOTS)
-    picked_evergreen = _mmr_select(evergreen_offers, EVERGREEN_OFFER_SLOTS, already=picked_active)
-    offers = picked_active + picked_evergreen
-    if len(offers) < MAX_LINES:
-        chosen = {id(ln) for ln in offers}
-        rem_offers = [ln for ln in lines["offer"] if id(ln) not in chosen]
-        offers.extend(_mmr_select(rem_offers, MAX_LINES - len(offers), already=offers))
-
-    wants = _mmr_select(lines["want"], MAX_LINES)
+    offers = _select_tiered(lines["offer"], ref_day, ACTIVE_OFFER_SLOTS, EVERGREEN_OFFER_SLOTS)
+    wants = _select_tiered(lines["want"], ref_day, ACTIVE_WANT_SLOTS, EVERGREEN_WANT_SLOTS)
     return offers, wants

@@ -95,9 +95,43 @@ function First() {
     </div>`;
 }
 
+function EnclaveAlert({ summary }) {
+  if (!summary) return null;
+  const openProposals = summary.open_proposals || 0;
+  const unreadReveals = summary.unread_reveals || 0;
+  const needsReapproval = Boolean(summary.reapproval_needed);
+  if (!needsReapproval && openProposals <= 0 && unreadReveals <= 0) return null;
+
+  let heading;
+  let detail;
+  if (needsReapproval) {
+    heading = t('home.enclave_reapproval_title');
+    detail = t('home.enclave_reapproval_detail');
+  } else if (unreadReveals > 0) {
+    heading = t('home.enclave_reveals_title', { n: unreadReveals });
+    detail = t('home.enclave_reveals_detail');
+  } else {
+    heading = t('home.enclave_proposals_title', { n: openProposals });
+    detail = t('home.enclave_proposals_detail');
+  }
+
+  const actionLabel = t(needsReapproval ? 'home.enclave_review_release' : 'home.enclave_open');
+
+  return html`
+    <article class="ag-match ag-home-enclave" aria-labelledby="home-enclave-title">
+      <p class="ag-match-label">${t('home.enclave_label')}</p>
+      <h2 class="ag-match-name" id="home-enclave-title">${heading}</h2>
+      <p class="ag-match-where">${detail}</p>
+      <div class="rf-ui-actions ag-match-actions">
+        <a class="rf-ui-button" href=${href('netmatch')}>${actionLabel}</a>
+      </div>
+    </article>`;
+}
+
 function View() {
   const sources = useResource('/api/sources', { topics: ['source'], throttle: 2000 });
   const proposals = useResource('/api/suggestions', { topics: ['draft.changed', 'suggestion'] });
+  const enclave = useResource('/api/enclave/summary', { topics: ['enclave.changed'] });
   // The activity route is R7's; other events reload it.
   const activity = useResource('/api/activity', {
     topics: ['shared', 'share', 'source.added'],
@@ -115,7 +149,18 @@ function View() {
   return html`
     <${Screen} title=${title} resources=${[sources]}>
       ${() => {
-        if (empty) return html`<${First} />`;
+        const enclaveSummary = optional(enclave);
+        const hasEnclaveAlert = Boolean(
+          enclaveSummary &&
+            (enclaveSummary.reapproval_needed ||
+              (enclaveSummary.open_proposals || 0) > 0 ||
+              (enclaveSummary.unread_reveals || 0) > 0),
+        );
+        if (empty) {
+          return html`
+            ${hasEnclaveAlert && html`<${EnclaveAlert} summary=${enclaveSummary} />`}
+            <${First} />`;
+        }
         const open = newest(optional(proposals) || []);
         const lead = open[0] || null;
         if (proposals.data.value !== null && seen.current === null) seen.current = lead ? lead.id : '';
@@ -125,11 +170,12 @@ function View() {
         return html`
           <${Slot} name=${ASK} />
           <${Section} id="new-title" title=${t('home.new_title')}>
+            ${hasEnclaveAlert && html`<${EnclaveAlert} summary=${enclaveSummary} />`}
             ${lead && html`<${Lead} key=${lead.id} draft=${lead} more=${open.length - 1} fresh=${fresh} />`}
             <${RowList} items=${lines} keyOf=${(l) => `${l.type} ${l.at}`} label=${t('home.new_title')}
               render=${(l) => html`<${Line} line=${l} />`}
               empty=${
-                lead
+                lead || hasEnclaveAlert
                   ? null
                   : html`
                   <div class="ag-empty">

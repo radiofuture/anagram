@@ -31,6 +31,7 @@ of old versions stays. Meaning is never committed and never leaves the device.
 
 from __future__ import annotations
 
+import email.utils
 import logging
 import os
 import secrets
@@ -75,6 +76,7 @@ from anagram.proofs.records import Opening
 if TYPE_CHECKING:
     from anagram.local.ports import LocalClient
     from anagram.local.sources.credentials import CredentialStore
+    from anagram.local.trust.policy import TrustPolicy
 
 log = logging.getLogger("anagram.local.index")
 
@@ -155,6 +157,99 @@ def _source_dict(row) -> dict:
 
 
 _GIT_ID_CACHE: tuple[tuple[object, ...], tuple[frozenset[str], frozenset[str]]] | None = None
+
+
+_COLLAB_EMAIL_KEYS = (
+    "author_email",
+    "from",
+    "to",
+    "cc",
+    "sender",
+    "recipients",
+    "email",
+    "emails",
+)
+_AUTOMATED_LOCAL_EXACT = frozenset(
+    {
+        "bounce",
+        "do-not-reply",
+        "donotreply",
+        "mailer-daemon",
+        "no-reply",
+        "noreply",
+        "notifications",
+        "postmaster",
+    }
+)
+_AUTOMATED_LOCAL_PREFIXES = (
+    "bounce+",
+    "do-not-reply+",
+    "donotreply+",
+    "no-reply+",
+    "noreply+",
+)
+
+
+def _normalize_collaborator_email(raw_addr: str, own: frozenset[str]) -> str | None:
+    """Validate, IDNA-normalize (spec/pack.md 9.2), and filter automated/owner
+    email addresses."""
+    stripped = raw_addr.strip(" \t\r\n")
+    if not stripped or len(stripped) > 254 or any(ch.isspace() for ch in stripped):
+        return None
+    local, sep, domain = stripped.rpartition("@")
+    if (
+        not sep
+        or not local
+        or not domain
+        or "@" in local
+        or "@" in domain
+        or "." not in domain
+        or domain.startswith(".")
+        or domain.endswith(".")
+    ):
+        return None
+    try:
+        ascii_domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    if not ascii_domain or "." not in ascii_domain or any(ch.isspace() for ch in ascii_domain):
+        return None
+    norm_local = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in local)
+    low_local = norm_local.lower()
+    if (
+        low_local in _AUTOMATED_LOCAL_EXACT
+        or low_local.startswith(_AUTOMATED_LOCAL_PREFIXES)
+        or low_local.endswith("[bot]")
+        or ascii_domain == "users.noreply.github.com"
+        or ascii_domain.endswith(".users.noreply.github.com")
+    ):
+        return None
+    clean = f"{norm_local}@{ascii_domain}"
+    if clean.lower() in own:
+        return None
+    return clean
+
+
+def _collect_emails_from_json(raw: str, own: frozenset[str], found: set[str]) -> None:
+    try:
+        doc = loads(raw)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(doc, dict):
+        return
+    values: list[str] = []
+    for key in _COLLAB_EMAIL_KEYS:
+        val = doc.get(key)
+        if isinstance(val, str):
+            values.append(val)
+        elif isinstance(val, list):
+            values.extend(v for v in val if isinstance(v, str))
+    if not values:
+        return
+    for _, addr in email.utils.getaddresses(values):
+        clean = _normalize_collaborator_email(addr, own)
+        if clean is not None:
+            found.add(clean)
 
 
 def _git_config_fingerprint(git_bin: str) -> tuple[object, ...]:
@@ -830,6 +925,53 @@ class LocalIndex:
     def reindex_status(self) -> dict:
         """Current app version, stage epochs, pending counts, and last reindex."""
         return versioning.status(self)
+
+    def collaborator_emails(
+        self,
+        *,
+        policy: TrustPolicy | None = None,
+        limit: int = 5_000,
+    ) -> list[str]:
+        """Collect IDNA-normalized collaborator email addresses strictly from
+        current versions of non-confidential, non-clutter, discoverable items
+        (excluding owner addresses and automated/noreply/bot senders)."""
+        from anagram.local.trust.policy import DISCOVERABLE, at_least
+        from anagram.local.understanding.buckets import buckets_of
+
+        rows = self.store.q(
+            "SELECT v.id AS vid, i.source_id, i.key, v.extra, d.meta"
+            " FROM item i"
+            " JOIN version v ON v.item_id = i.id"
+            " LEFT JOIN document d ON d.version_id = v.id"
+            " WHERE i.present = 1"
+            " AND v.n = (SELECT max(n) FROM version WHERE item_id = i.id)"
+            " AND (v.extra IS NOT NULL OR d.meta IS NOT NULL)"
+        )
+        if not rows:
+            return []
+        vids = [int(r["vid"]) for r in rows]
+        bucket_map = buckets_of(self, vids)
+        found: set[str] = set()
+        own = self.owner_emails
+        for row in rows:
+            vid = int(row["vid"])
+            ib = bucket_map.get(vid)
+            if ib is not None and ib.bucket in ("confidential", "clutter"):
+                continue
+            third_party = self.is_third_party(vid)
+            if policy is not None:
+                tier = policy.item_tier(row["source_id"], row["key"], third_party=third_party)
+                if not at_least(tier, DISCOVERABLE):
+                    continue
+            elif third_party:
+                continue
+            if row["extra"] is not None:
+                _collect_emails_from_json(row["extra"], own, found)
+            if row["meta"] is not None:
+                _collect_emails_from_json(row["meta"], own, found)
+            if len(found) >= limit:
+                return sorted(found)[:limit]
+        return sorted(found)[:limit]
 
 
 __all__ = [

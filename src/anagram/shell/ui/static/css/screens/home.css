@@ -5,6 +5,11 @@
 .ag-lead-finding {
   margin-top: 8px;
 }
+.ag-home-enclave {
+  margin-top: 8px;
+  margin-bottom: 12px;
+  border-left: 4px solid var(--ag-selected);
+}
 .ag-lead-finding + .ag-rows {
   margin-top: 8px;
 }

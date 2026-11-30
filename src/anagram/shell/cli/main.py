@@ -72,6 +72,13 @@ def default_home() -> Path:
 def cmd_ui(args) -> int:  # pragma: no cover - runs a server and a browser
     from anagram.shell.ui.server import run_ui
 
+    if getattr(args, "no_helper", False):
+        return run_ui(
+            args.home,
+            port=getattr(args, "port", 0),
+            open_browser=not getattr(args, "no_browser", False),
+            helper=False,
+        )
     return run_ui(
         args.home,
         port=getattr(args, "port", 0),
@@ -112,6 +119,11 @@ def _register_local(sub) -> None:
     p = sub.add_parser("ui", help="open the local web UI (the default with no command)")
     p.add_argument("--port", type=int, default=0, help="loopback port (default: a free port)")
     p.add_argument("--no-browser", action="store_true", help="print the link only")
+    p.add_argument(
+        "--no-helper",
+        action="store_true",
+        help="run the UI without the background indexing helper",
+    )
     p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("indexer", help="background helper: index sources with no UI")

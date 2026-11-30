@@ -50,6 +50,7 @@ POLL_S = 15 * 60
 CHECKPOINT_S = 3600
 NIGHTLY_HOUR = 3
 DEBOUNCE_S = 5.0
+WORK_INDEXED_DEBOUNCE_S = 10.0
 TICK_S = 1.0
 JOB_BATCH = 20
 HEARTBEAT_S = 60.0
@@ -99,7 +100,8 @@ class Indexer:
         watch: bool = True,
         ignore: tuple[Path, ...] = (),
         clock: Callable[[], float] = time.time,
-        on_indexed: Callable[[], None] | None = None,
+        on_indexed: Callable[[], object] | None = None,
+        on_indexed_debounce_s: float = WORK_INDEXED_DEBOUNCE_S,
     ) -> None:
         self.open_session = open_session
         self.ready = ready
@@ -113,9 +115,13 @@ class Indexer:
         self.ignore = tuple(Path(p).resolve() for p in ignore)
         self.clock = clock
         self.on_indexed = on_indexed
+        self._work_indexed_debounce_s = max(0.0, float(on_indexed_debounce_s))
         self.state = IndexerState(started_at=clock())
         self._dirty: dict[str, float] = {}  # source id -> time of the last event
         self._dirty_lock = threading.Lock()
+        self._watch_sync_needed = threading.Event()
+        self._last_work_indexed_at: float | None = None
+        self._work_indexed_pending = False
         self._observer = None
         self._watched: dict[str, list[Path]] = {}
         self._last_heartbeat = 0.0
@@ -177,23 +183,54 @@ class Indexer:
             cycle_at = self.clock()
             self._write_status(idx, last_cycle_at=cycle_at)
             self.state.last_cycle_at = cycle_at
-        if self.on_indexed is not None and (out["new"] or out["changed"]):
-            try:
-                self.on_indexed()
-            except Exception as exc:  # ambient hook must not fail indexing
-                self._error("on_indexed", exc)
+        if self.on_indexed is not None and (out["new"] or out["changed"] or out["removed"]):
+            self._last_work_indexed_at = self.clock()
+            self._work_indexed_pending = False
+            self._fire_on_indexed()
         return out
+
+    def _fire_on_indexed(self) -> None:
+        if self.on_indexed is None:
+            return
+        try:
+            self.on_indexed()
+        except Exception as exc:  # ambient hook must not fail indexing
+            self._error("on_indexed", exc)
+
+    def _maybe_fire_work_indexed(self, *, progressed: bool) -> None:
+        if self.on_indexed is None:
+            return
+        now = self.clock()
+        ready = (
+            self._last_work_indexed_at is None
+            or now - self._last_work_indexed_at >= self._work_indexed_debounce_s
+        )
+        if progressed:
+            if ready:
+                self._last_work_indexed_at = now
+                self._work_indexed_pending = False
+                self._fire_on_indexed()
+            else:
+                self._work_indexed_pending = True
+        elif self._work_indexed_pending and ready:
+            self._last_work_indexed_at = now
+            self._work_indexed_pending = False
+            self._fire_on_indexed()
 
     def work(self, jobs: int = JOB_BATCH) -> int:
         """One batch of jobs with no scan. Return the number of jobs run."""
+        understand_done = 0
         with self.open_session() as (client, idx):
             idx.embedder = self.embedder
             done = idx.jobs.run(limit=jobs)
             if done.done + done.skipped + done.retry < jobs:  # then a few model jobs
-                understand.work(client, idx, publish=getattr(self, "publish", None))
-            if done.done + done.skipped + done.retry:
+                u_report = understand.work(client, idx, publish=getattr(self, "publish", None))
+                if u_report is not None:
+                    understand_done = u_report.done
+            if done.done + done.skipped + done.retry or understand_done:
                 self._write_status(idx)
-            return done.done + done.skipped
+        self._maybe_fire_work_indexed(progressed=done.done > 0 or understand_done > 0)
+        return done.done + done.skipped + understand_done
 
     def status(self, idx: LocalIndex, *, last_cycle_at: float | None = None) -> dict:
         sources = []
@@ -227,6 +264,11 @@ class Indexer:
         self._last_heartbeat = self.clock()
 
     # ------------------------------------------------------------ watching
+
+    def request_watch_sync(self) -> None:
+        """Ask the loop to re-sync filesystem watches on its next turn (for
+        example right after the user adds or removes a folder source)."""
+        self._watch_sync_needed.set()
 
     def mark(self, sid: str) -> None:
         with self._dirty_lock:
@@ -321,9 +363,15 @@ class Indexer:
         if self.state.last_poll_at is None or now - self.state.last_poll_at >= self.poll_s:
             self.cycle()
             self.state.last_poll_at = now
+            self._watch_sync_needed.clear()
             with self.open_session() as (_, idx):
                 self._sync_watches(idx)
             return "poll"
+        if self._watch_sync_needed.is_set():
+            self._watch_sync_needed.clear()
+            with self.open_session() as (_, idx):
+                self._sync_watches(idx)
+            return "watch_sync"
         dirty = self.take_dirty()
         if dirty:
             self.cycle(dirty)

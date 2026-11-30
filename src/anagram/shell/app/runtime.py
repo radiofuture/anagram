@@ -317,13 +317,15 @@ class AppRuntime:
     def _new_indexer(self, service: UIService):
         from anagram.local.api import Indexer
 
-        return Indexer(
+        indexer = Indexer(
             lambda: service.open_client(index=True),
             ready=service.joined,
             embedder=service.embedder if self.embed else None,
             ignore=(self.home.resolve(),),
             on_indexed=service.enclave.refresh_ambient,
         )
+        service.set_sources_changed_hook(indexer.request_watch_sync)
+        return indexer
 
     def _start_helper(self) -> None:
         with self._helper_lock:

@@ -110,6 +110,7 @@ class LensItem:
     polarity: str | None = None
     topics: tuple[str, ...] = ()
     claims: tuple[str, ...] = ()
+    item_kind: str = ""
 
 
 @dataclass(frozen=True)

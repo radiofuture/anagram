@@ -30,14 +30,18 @@ type Uint8Array = NDArray[np.uint8]
 type BoolArray = NDArray[np.bool_]
 
 _TYPE_BIT: dict[str, int] = {t: 1 << i for i, t in enumerate(packs.TYPES)}
-_SCOPE_BOTH = 0
-_SCOPE_INSIDE = 1
-_SCOPE_OUTSIDE = 2
-_SCOPE_CODE: dict[str, int] = {
-    "both": _SCOPE_BOTH,
-    "inside": _SCOPE_INSIDE,
-    "outside": _SCOPE_OUTSIDE,
+SCOPE_BOTH = 0
+SCOPE_INSIDE = 1
+SCOPE_OUTSIDE = 2
+SCOPE_CODE: dict[str, int] = {
+    "both": SCOPE_BOTH,
+    "inside": SCOPE_INSIDE,
+    "outside": SCOPE_OUTSIDE,
 }
+_SCOPE_BOTH = SCOPE_BOTH
+_SCOPE_INSIDE = SCOPE_INSIDE
+_SCOPE_OUTSIDE = SCOPE_OUTSIDE
+_SCOPE_CODE = SCOPE_CODE
 
 
 def int8_matrix(vectors: Sequence[Sequence[int]], dim: int) -> Int8Array:

@@ -48,11 +48,15 @@ from anagram.core.canonical import JsonObject, canonical_json
 from anagram.models.embed import DEFAULT_DIM as FASTEMBED_DIM
 from anagram.models.embed import DEFAULT_MODEL as FASTEMBED_MODEL
 from anagram.models.embed import EmbedderError, FastEmbedder
+from anagram.models.rerank import DEFAULT_MODEL as FAST_RERANK_MODEL
+from anagram.models.rerank import FastReranker, RerankerError
 from anagram.network.matching.enclave.funnel import (
+    DEFAULT_SCREEN_TOP_K,
     Embedder,
     EngineFactory,
     Engines,
     JointJudge,
+    Reranker,
     Side,
     Vectors,
 )
@@ -66,6 +70,10 @@ DEFAULT_EMBED_DIM = FASTEMBED_DIM
 MIN_EMBED_DIM = 1
 MAX_EMBED_DIM = 16_384
 MAX_EMBED_MODEL_NAME = 128
+DEFAULT_SCREEN_MODEL = FAST_RERANK_MODEL
+MAX_SCREEN_MODEL_NAME = 128
+MIN_SCREEN_TOP_K = 1
+MAX_SCREEN_TOP_K = 200
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_STAGE1_MAX_PEERS = 30
 MIN_STAGE1_MAX_PEERS = 1
@@ -79,10 +87,13 @@ DEFAULT_JUDGE_CTX = 8192
 MIN_JUDGE_CTX = 512
 MAX_JUDGE_CTX = 131_072
 MAX_JUDGE_THREADS = 1024
-MAX_JUDGE_TOKENS = 96
+MAX_JUDGE_TOKENS = 224
+MAX_JUDGE_BRIDGE_CHARS = 160
+MIN_JUDGE_SCORE = 1
+MAX_JUDGE_SCORE = 5
 JUDGE_DESCRIPTOR_PREFIX = "anagram-llm-judge-v1:"
 MAX_JUDGE_DESCRIPTOR_NAME = 128
-JUDGE_PROMPT_VERSION = "coffeehouse.v2"
+JUDGE_PROMPT_VERSION = "coffeehouse.v3"
 
 JUDGE_SYSTEM_PROMPT = (
     "You are the sealed matching judge for a scientific research network.\n"
@@ -103,6 +114,10 @@ JUDGE_SYSTEM_PROMPT = (
     " advances both.\n"
     "  3. Negative-result bridge: one person's negative/null result reading directly"
     " informs or prevents wasted effort on the other's active problem, want, or bottleneck.\n"
+    "- First, write concise internal scratchpad strings (<= 160 chars each; discarded inside"
+    " the enclave and never released):\n"
+    '  * `bridge_a`: the specific concrete benefit Person B provides to Person A, or "" if none.\n'
+    '  * `bridge_b`: the specific concrete benefit Person A provides to Person B, or "" if none.\n'
     '- Set `fit_a` to "fit" ONLY if Person B\'s offers, wants, readings, or archive cards provide a'
     " concrete benefit to Person A via one of the three mechanisms above.\n"
     '- Set `fit_b` to "fit" ONLY if Person A\'s offers, wants, readings, or archive cards provide a'
@@ -111,16 +126,22 @@ JUDGE_SYSTEM_PROMPT = (
     " the same broad area (for example, both study cancer, both use machine learning,"
     " or both work in genomics) without a concrete complementary bridge.\n"
     '- If only one side benefits, return "pass" for the side that does not.\n'
+    "- Set `score` to an integer 1..5 rating complementarity strength"
+    " (1 = no concrete bridge / vague overlap, 3 = moderate concrete bridge,"
+    " 5 = strong specific mutual complementarity).\n"
     "- Choose `type` strictly from the allowed match types listed in the user message.\n"
     "- Return ONLY a single JSON object with exact keys:"
-    ' {"fit_a": "fit"|"pass", "fit_b": "fit"|"pass", "type": "<allowed type>"}.'
-    " Output no prose, no explanation, and no extra keys."
+    ' {"bridge_a": "<concise bridge or empty>", "bridge_b": "<concise bridge or empty>",'
+    ' "fit_a": "fit"|"pass", "fit_b": "fit"|"pass", "score": 1..5, "type": "<allowed type>"}.'
+    " Output no prose outside the JSON object and no extra keys."
 )
 
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _ENV_INT = re.compile(r"\A[+-]?[0-9]{1,9}\Z")
 _ENV_FLOAT = re.compile(r"\A[+-]?[0-9]{1,9}(?:\.[0-9]{1,9})?\Z")
 _FIT_VALUES = frozenset({"fit", "pass"})
+_LEGACY_JUDGE_KEYS = frozenset({"fit_a", "fit_b", "type"})
+_V3_JUDGE_KEYS = frozenset({"bridge_a", "bridge_b", "fit_a", "fit_b", "score", "type"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LOOPBACK_ERR = "judge must run inside the enclave on loopback only (127.0.0.1 / ::1 / localhost)"
 _CHUNK_BYTES = 65536
@@ -148,6 +169,7 @@ def _fingerprint_or_startup_cached(path: Path) -> str:
 
 type EmbedFn = Callable[[Sequence[str]], list[list[float]]]
 type CompleteFn = Callable[[str, str], str]
+type RerankFn = Callable[[Sequence[tuple[str, str]]], list[float]]
 
 
 def check_local_judge_url(url: str) -> str:
@@ -323,6 +345,111 @@ def _check_stage1_max_peers(stage1_max_peers: int | None) -> None:
             f"stage1_max_peers must be an integer in "
             f"{MIN_STAGE1_MAX_PEERS}..{MAX_STAGE1_MAX_PEERS} when set"
         )
+
+
+def _check_screen_model(model: str) -> None:
+    if (
+        not isinstance(model, str)
+        or not model
+        or model != model.strip()
+        or len(model) > MAX_SCREEN_MODEL_NAME
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in model)
+    ):
+        raise ValueError(
+            f"screen_model must be a non-empty trimmed string (<= {MAX_SCREEN_MODEL_NAME} chars) "
+            "without control chars"
+        )
+
+
+def _check_screen_top_k(screen_top_k: int | None) -> None:
+    if screen_top_k is None:
+        return
+    if type(screen_top_k) is not int or not MIN_SCREEN_TOP_K <= screen_top_k <= MAX_SCREEN_TOP_K:
+        raise ValueError(
+            f"screen_top_k must be an integer in {MIN_SCREEN_TOP_K}..{MAX_SCREEN_TOP_K} when set"
+        )
+
+
+@dataclass
+class OnnxReranker(Reranker):
+    """Optional Stage-1.5 CPU ONNX cross-encoder reranker backed by offline
+    `FastReranker` (`local_files_only=True`, `HF_HUB_OFFLINE=1`) or an
+    injectable `rerank_fn` for offline tests.
+
+    Always loads weights from the exact `model_path` directory that was
+    fingerprinted (`digest == weights_sha256` per `spec/enclave-trust.md`
+    section 3.6). Thread-safe for off-lock sweeps.
+    """
+
+    model: str = DEFAULT_SCREEN_MODEL
+    model_path: Path | None = None
+    rerank_fn: RerankFn | None = None
+    name: str = field(init=False)
+    weights_sha256: str | None = field(init=False)
+    digest: str = field(init=False)
+    _backend: FastReranker | None = field(default=None, init=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        _check_screen_model(self.model)
+        if self.rerank_fn is None:
+            if self.model_path is None:
+                raise ValueError(
+                    "OnnxReranker requires model_path pointing to a local model directory"
+                )
+            if not self.model_path.is_dir():
+                raise ValueError(
+                    "OnnxReranker requires model_path to be a directory so the fingerprinted "
+                    "and loaded model directories are identical"
+                )
+        self.name = self.model
+        self.weights_sha256 = (
+            _fingerprint_or_startup_cached(self.model_path) if self.model_path is not None else None
+        )
+        if self.weights_sha256 is not None:
+            self.digest = self.weights_sha256
+        else:
+            meta = canonical_json({"model": self.model, "role": "screen"})
+            self.digest = "sha256:" + hashlib.sha256(meta).hexdigest()
+
+    def score_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[float]:
+        if not pairs:
+            return []
+        with self._lock:
+            if self.rerank_fn is not None:
+                raw = self.rerank_fn(pairs)
+            else:
+                if self._backend is None:
+                    offline_flag = os.environ.get("HF_HUB_OFFLINE", "").strip().lower()
+                    if offline_flag and offline_flag not in ("1", "true", "yes"):
+                        raise ValueError(
+                            "enclave reranker requires offline mode (HF_HUB_OFFLINE=1); "
+                            "downloads disabled"
+                        )
+                    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                    if self.model_path is None or not self.model_path.is_dir():
+                        raise ValueError(
+                            "OnnxReranker requires model_path pointing to a local model directory"
+                        )
+                    self._backend = FastReranker(
+                        model=self.model,
+                        cache_dir=self.model_path,
+                        local_files_only=True,
+                    )
+                try:
+                    raw = self._backend.rerank_pairs(pairs)
+                except RerankerError as exc:
+                    raise ValueError(f"reranker {self.model!r} failed: {exc}") from exc
+        if len(raw) != len(pairs):
+            raise ValueError(
+                f"reranker {self.model!r} returned {len(raw)} scores for {len(pairs)} pairs"
+            )
+        out: list[float] = []
+        for s in raw:
+            if isinstance(s, bool) or not isinstance(s, int | float) or not math.isfinite(s):
+                raise ValueError(f"reranker {self.model!r} returned non-finite score")
+            out.append(float(s))
+        return out
 
 
 @dataclass
@@ -518,6 +645,38 @@ def build_judge_prompt(
     return f"{header}{side_a}\n\n{side_b}"
 
 
+def judge_response_format(kinds: Sequence[str]) -> JsonObject:
+    """Strict JSON-schema `response_format` constraining keys, enums, string
+    lengths, and integer score bounds for both `llama_cpp` and loopback
+    OpenAI-compatible servers."""
+    allowed = sorted(set(kinds)) if kinds else ["research_fit"]
+    schema: JsonObject = {
+        "additionalProperties": False,
+        "properties": {
+            "bridge_a": {"maxLength": MAX_JUDGE_BRIDGE_CHARS, "type": "string"},
+            "bridge_b": {"maxLength": MAX_JUDGE_BRIDGE_CHARS, "type": "string"},
+            "fit_a": {"enum": ["fit", "pass"], "type": "string"},
+            "fit_b": {"enum": ["fit", "pass"], "type": "string"},
+            "score": {
+                "maximum": MAX_JUDGE_SCORE,
+                "minimum": MIN_JUDGE_SCORE,
+                "type": "integer",
+            },
+            "type": {"enum": allowed, "type": "string"},
+        },
+        "required": ["bridge_a", "bridge_b", "fit_a", "fit_b", "score", "type"],
+        "type": "object",
+    }
+    return {
+        "json_schema": {
+            "name": "anagram_judge_verdict",
+            "schema": schema,
+            "strict": True,
+        },
+        "type": "json_schema",
+    }
+
+
 def _fail_closed(kinds: Sequence[str]) -> JsonObject:
     fallback = kinds[0] if kinds else "research_fit"
     return {"fit_a": "pass", "fit_b": "pass", "type": fallback}
@@ -525,7 +684,19 @@ def _fail_closed(kinds: Sequence[str]) -> JsonObject:
 
 def _parse_judge_reply_checked(content: object, kinds: Sequence[str]) -> tuple[JsonObject, bool]:
     """Parse and validate judge JSON output. Returns `(result, ok)` where
-    `ok=False` means the reply was malformed and failed closed."""
+    `ok=False` means the reply was malformed and failed closed.
+
+    Accepts either:
+    - v3 6-key schema (`bridge_a`, `bridge_b`, `fit_a`, `fit_b`, `score`, `type`):
+      validates `bridge_a`/`bridge_b` (`str`, `<= 160` chars) and strict `int`
+      `score` (`1..5`), immediately discards `bridge_a`/`bridge_b` (hard
+      privacy wall: never returned, logged, or stored), and returns
+      `{"fit_a", "fit_b", "score", "type"}`; or
+    - legacy 3-key schema (`fit_a`, `fit_b`, `type`): returns
+      `{"fit_a", "fit_b", "type"}` (omitting `"score"`).
+
+    Any extra keys (e.g., `"reason"`) or malformed fields fail closed.
+    """
     if not isinstance(content, str):
         return _fail_closed(kinds), False
     text = content.strip()
@@ -536,7 +707,10 @@ def _parse_judge_reply_checked(content: object, kinds: Sequence[str]) -> tuple[J
         parsed = json.loads(text)
     except ValueError:
         return _fail_closed(kinds), False
-    if not isinstance(parsed, dict) or set(parsed.keys()) != {"fit_a", "fit_b", "type"}:
+    if not isinstance(parsed, dict):
+        return _fail_closed(kinds), False
+    keys = frozenset(parsed.keys())
+    if keys not in (_LEGACY_JUDGE_KEYS, _V3_JUDGE_KEYS):
         return _fail_closed(kinds), False
     fit_a, fit_b, kind = parsed["fit_a"], parsed["fit_b"], parsed["type"]
     if (
@@ -548,7 +722,20 @@ def _parse_judge_reply_checked(content: object, kinds: Sequence[str]) -> tuple[J
         or kind not in kinds
     ):
         return _fail_closed(kinds), False
-    return {"fit_a": fit_a, "fit_b": fit_b, "type": kind}, True
+    if keys == _LEGACY_JUDGE_KEYS:
+        return {"fit_a": fit_a, "fit_b": fit_b, "type": kind}, True
+    bridge_a, bridge_b, score = parsed["bridge_a"], parsed["bridge_b"], parsed["score"]
+    if (
+        not isinstance(bridge_a, str)
+        or not isinstance(bridge_b, str)
+        or len(bridge_a) > MAX_JUDGE_BRIDGE_CHARS
+        or len(bridge_b) > MAX_JUDGE_BRIDGE_CHARS
+        or type(score) is not int
+        or not MIN_JUDGE_SCORE <= score <= MAX_JUDGE_SCORE
+    ):
+        return _fail_closed(kinds), False
+    # Hard privacy wall: discard `bridge_a` and `bridge_b` immediately.
+    return {"fit_a": fit_a, "fit_b": fit_b, "score": score, "type": kind}, True
 
 
 def parse_judge_reply(content: object, kinds: Sequence[str]) -> JsonObject:
@@ -731,7 +918,7 @@ class LlmJointJudge(JointJudge):
                 self._client = None
             self._local_llm = None
 
-    def _decide_local_runtime(self, user_prompt: str) -> object:
+    def _decide_local_runtime(self, user_prompt: str, kinds: Sequence[str]) -> object:
         if self.model_path is None or not self.model_path.is_file():
             raise ValueError("in-process judge runtime requires a local GGUF model file")
         if self._local_llm is None:
@@ -754,12 +941,12 @@ class LlmJointJudge(JointJudge):
                 {"content": JUDGE_SYSTEM_PROMPT, "role": "system"},
                 {"content": user_prompt, "role": "user"},
             ],
-            response_format={"type": "json_object"},
+            response_format=judge_response_format(kinds),
             temperature=0.0,
         )
         return _extract_choice_content(body)
 
-    def _invoke_backend(self, user_prompt: str) -> tuple[object, str | None]:
+    def _invoke_backend(self, user_prompt: str, kinds: Sequence[str]) -> tuple[object, str | None]:
         """Run the configured inference backend. Returns `(content, error_reason)`."""
         if self.complete_fn is not None:
             try:
@@ -768,7 +955,7 @@ class LlmJointJudge(JointJudge):
                 return None, "runtime_error"
         if self.base_url is None:
             try:
-                return self._decide_local_runtime(user_prompt), None
+                return self._decide_local_runtime(user_prompt, kinds), None
             except (RuntimeError, ValueError, OSError, TypeError, KeyError):
                 return None, "runtime_error"
         payload: JsonObject = {
@@ -778,7 +965,7 @@ class LlmJointJudge(JointJudge):
                 {"content": user_prompt, "role": "user"},
             ],
             "model": self.model,
-            "response_format": {"type": "json_object"},
+            "response_format": judge_response_format(kinds),
             "temperature": 0,
         }
         try:
@@ -810,7 +997,7 @@ class LlmJointJudge(JointJudge):
             user_prompt = build_judge_prompt(
                 first, second, kinds, max_chars=self._prompt_char_budget()
             )
-            content, err_reason = self._invoke_backend(user_prompt)
+            content, err_reason = self._invoke_backend(user_prompt, kinds)
             if err_reason is not None:
                 return self._record_error(err_reason, kinds), "transient_error"
             result, ok = _parse_judge_reply_checked(content, kinds)
@@ -823,9 +1010,14 @@ class LlmJointJudge(JointJudge):
         return result
 
 
-def real_model_descriptors(embedder: OnnxEmbedder, judge: LlmJointJudge) -> list[JsonObject]:
-    """The `model` descriptors of a release that runs `embedder` and `judge`."""
-    return [
+def real_model_descriptors(
+    embedder: OnnxEmbedder,
+    judge: LlmJointJudge,
+    screen: OnnxReranker | None = None,
+) -> list[JsonObject]:
+    """The `model` descriptors of a release that runs `embedder`, `judge`,
+    and optional `screen` cross-encoder reranker."""
+    docs: list[JsonObject] = [
         {
             "body": {"digest": embedder.digest, "name": embedder.name, "role": "embed"},
             "kind": "model",
@@ -837,6 +1029,67 @@ def real_model_descriptors(embedder: OnnxEmbedder, judge: LlmJointJudge) -> list
             "schema": dsc.SCHEMA,
         },
     ]
+    if screen is not None:
+        docs.append(
+            {
+                "body": {"digest": screen.digest, "name": screen.name, "role": "screen"},
+                "kind": "model",
+                "schema": dsc.SCHEMA,
+            }
+        )
+    return docs
+
+
+def _resolve_screen_config(
+    screen_model: str | None,
+    screen_model_path: Path | None,
+    screen_fn: RerankFn | None,
+    screen_top_k: int | None,
+) -> tuple[str | None, int | None]:
+    _check_screen_top_k(screen_top_k)
+    if screen_model is None and screen_model_path is None and screen_fn is None:
+        return None, None
+    resolved_model = screen_model if screen_model is not None else DEFAULT_SCREEN_MODEL
+    _check_screen_model(resolved_model)
+    if screen_fn is None:
+        if screen_model_path is None:
+            raise ValueError(
+                "real_engines requires screen_model_path pointing to a local model directory"
+            )
+        if not screen_model_path.is_dir():
+            raise ValueError(
+                "real_engines requires screen_model_path to be a directory so the "
+                "fingerprinted and loaded model directories are identical"
+            )
+    return resolved_model, DEFAULT_SCREEN_TOP_K if screen_top_k is None else screen_top_k
+
+
+def _check_strict_model_descriptors(
+    models: Iterable[JsonObject],
+    embedder: OnnxEmbedder,
+    judge: LlmJointJudge,
+    screen: OnnxReranker | None,
+) -> None:
+    model_list = list(models)
+    by_role = {d["body"]["role"]: d["body"] for d in model_list}
+    embed_body = by_role.get("embed")
+    if embed_body is None or embed_body["name"] != embedder.name:
+        raise ValueError("the release names no embedding model that this build runs")
+    if embed_body["digest"] != embedder.digest:
+        raise ValueError("embedding model digest differs from the descriptor")
+    judge_body = by_role.get("judge")
+    if judge_body is None or judge_body["name"] != judge.name:
+        raise ValueError("the release names no judge that this build runs")
+    if judge_body["digest"] != judge.digest:
+        raise ValueError("judge digest differs from the descriptor")
+    screen_descs = [d["body"] for d in model_list if d["body"]["role"] == "screen"]
+    if screen is not None:
+        if len(screen_descs) != 1 or screen_descs[0]["name"] != screen.name:
+            raise ValueError("the release names no screen reranker that this build runs")
+        if screen_descs[0]["digest"] != screen.digest:
+            raise ValueError("screen reranker digest differs from the descriptor")
+    elif screen_descs:
+        raise ValueError("the release declares a screen reranker that this build does not run")
 
 
 def _build_real_engines(  # noqa: PLR0913 - internal shared factory builder
@@ -849,6 +1102,10 @@ def _build_real_engines(  # noqa: PLR0913 - internal shared factory builder
     embed_dim: int = DEFAULT_EMBED_DIM,
     embed_model_path: Path | None = None,
     embed_fn: EmbedFn | None = None,
+    screen_model: str | None = None,
+    screen_model_path: Path | None = None,
+    screen_fn: RerankFn | None = None,
+    screen_top_k: int | None = None,
     judge_transport: httpx.BaseTransport | None = None,
     judge_timeout: float = DEFAULT_TIMEOUT,
     min_score: float = DEFAULT_MIN_SCORE,
@@ -866,6 +1123,9 @@ def _build_real_engines(  # noqa: PLR0913 - internal shared factory builder
     _check_judge_runtime_opts(n_gpu_layers, n_ctx, n_threads)
     _check_min_score(min_score)
     _check_stage1_max_peers(stage1_max_peers)
+    resolved_screen_model, resolved_screen_top_k = _resolve_screen_config(
+        screen_model, screen_model_path, screen_fn, screen_top_k
+    )
     validated_url = check_local_judge_url(judge_url) if judge_url is not None else None
     if embed_fn is None:
         if embed_model_path is None:
@@ -885,70 +1145,59 @@ def _build_real_engines(  # noqa: PLR0913 - internal shared factory builder
     # Consume startup-fingerprinted digests at most once; subsequent calls re-hash from disk.
     pending_digests = dict(startup_digests) if startup_digests else None
 
+    def _construct() -> tuple[OnnxEmbedder, LlmJointJudge, OnnxReranker | None]:
+        embedder = OnnxEmbedder(
+            model=embed_model,
+            dim=embed_dim,
+            model_path=embed_model_path,
+            embed_fn=embed_fn,
+        )
+        judge = LlmJointJudge(
+            model=judge_model,
+            model_path=judge_model_path,
+            base_url=validated_url,
+            complete_fn=judge_complete_fn,
+            timeout=judge_timeout,
+            transport=judge_transport,
+            n_gpu_layers=n_gpu_layers,
+            n_ctx=n_ctx,
+            n_threads=n_threads,
+        )
+        screen = (
+            OnnxReranker(
+                model=resolved_screen_model,
+                model_path=screen_model_path,
+                rerank_fn=screen_fn,
+            )
+            if resolved_screen_model is not None
+            else None
+        )
+        return embedder, judge, screen
+
     def factory(models: Iterable[JsonObject]) -> Engines:
         nonlocal pending_digests
         digests_for_call = pending_digests
         pending_digests = None
         if digests_for_call:
             with _with_startup_digests(digests_for_call):
-                embedder = OnnxEmbedder(
-                    model=embed_model,
-                    dim=embed_dim,
-                    model_path=embed_model_path,
-                    embed_fn=embed_fn,
-                )
-                judge = LlmJointJudge(
-                    model=judge_model,
-                    model_path=judge_model_path,
-                    base_url=validated_url,
-                    complete_fn=judge_complete_fn,
-                    timeout=judge_timeout,
-                    transport=judge_transport,
-                    n_gpu_layers=n_gpu_layers,
-                    n_ctx=n_ctx,
-                    n_threads=n_threads,
-                )
+                embedder, judge, screen = _construct()
         else:
-            embedder = OnnxEmbedder(
-                model=embed_model,
-                dim=embed_dim,
-                model_path=embed_model_path,
-                embed_fn=embed_fn,
-            )
-            judge = LlmJointJudge(
-                model=judge_model,
-                model_path=judge_model_path,
-                base_url=validated_url,
-                complete_fn=judge_complete_fn,
-                timeout=judge_timeout,
-                transport=judge_transport,
-                n_gpu_layers=n_gpu_layers,
-                n_ctx=n_ctx,
-                n_threads=n_threads,
-            )
+            embedder, judge, screen = _construct()
         if strict_descriptors:
-            by_role = {d["body"]["role"]: d["body"] for d in models}
-            embed_body = by_role.get("embed")
-            if embed_body is None or embed_body["name"] != embedder.name:
-                raise ValueError("the release names no embedding model that this build runs")
-            if embed_body["digest"] != embedder.digest:
-                raise ValueError("embedding model digest differs from the descriptor")
-            judge_body = by_role.get("judge")
-            if judge_body is None or judge_body["name"] != judge.name:
-                raise ValueError("the release names no judge that this build runs")
-            if judge_body["digest"] != judge.digest:
-                raise ValueError("judge digest differs from the descriptor")
+            _check_strict_model_descriptors(models, embedder, judge, screen)
         return Engines(
             Vectors(embedder),
             judge,
             min_score=min_score,
             stage1_max_peers=stage1_max_peers,
+            screen=screen,
+            screen_top_k=resolved_screen_top_k,
         )
 
     return factory
 
 
-def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and judge
+def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder, reranker, and judge
     judge_model: str,
     *,
     judge_url: str | None = None,
@@ -958,6 +1207,10 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     embed_dim: int = DEFAULT_EMBED_DIM,
     embed_model_path: Path | None = None,
     embed_fn: EmbedFn | None = None,
+    screen_model: str | None = None,
+    screen_model_path: Path | None = None,
+    screen_fn: RerankFn | None = None,
+    screen_top_k: int | None = None,
     judge_transport: httpx.BaseTransport | None = None,
     judge_timeout: float = DEFAULT_TIMEOUT,
     min_score: float = DEFAULT_MIN_SCORE,
@@ -967,7 +1220,8 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     n_ctx: int = DEFAULT_JUDGE_CTX,
     n_threads: int | None = None,
 ) -> EngineFactory:
-    """Build an `EngineFactory` backed by `OnnxEmbedder` and `LlmJointJudge`."""
+    """Build an `EngineFactory` backed by `OnnxEmbedder`, optional `OnnxReranker`,
+    and `LlmJointJudge`."""
     return _build_real_engines(
         judge_model,
         judge_url=judge_url,
@@ -977,6 +1231,10 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
         embed_dim=embed_dim,
         embed_model_path=embed_model_path,
         embed_fn=embed_fn,
+        screen_model=screen_model,
+        screen_model_path=screen_model_path,
+        screen_fn=screen_fn,
+        screen_top_k=screen_top_k,
         judge_transport=judge_transport,
         judge_timeout=judge_timeout,
         min_score=min_score,
@@ -1024,7 +1282,11 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     `FastEmbedder`), and `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` (plus optional
     loopback-only `ANAGRAM_ENCLAVE_JUDGE_URL`; omit to run the local GGUF
     weights directly in-process via `llama_cpp`, which refuses to start if
-    `llama_cpp` is not installed). Optional embedder & Stage-1 tuning:
+    `llama_cpp` is not installed). Optional Stage-1.5 cross-encoder reranker:
+    `ANAGRAM_ENCLAVE_SCREEN_MODEL`, `ANAGRAM_ENCLAVE_SCREEN_MODEL_PATH`
+    (directory fingerprinted and loaded by `FastReranker`), and
+    `ANAGRAM_ENCLAVE_SCREEN_TOP_K` (default `12`, integer in `1..200`).
+    Optional embedder & Stage-1 tuning:
     `ANAGRAM_ENCLAVE_EMBED_MODEL` (default `BAAI/bge-small-en-v1.5`),
     `ANAGRAM_ENCLAVE_EMBED_DIM` (default `384`; must match the model's vector
     dimension), `ANAGRAM_ENCLAVE_MIN_SCORE` (default `0.30`), and
@@ -1055,6 +1317,25 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     # and reuse the freshly computed startup digests once in `_build_real_engines`.
     embed_digest = fingerprint_model_path(embed_model_path)
     judge_digest = fingerprint_model_path(judge_model_path)
+    startup_digests: dict[Path, str] = {
+        embed_model_path: embed_digest,
+        judge_model_path: judge_digest,
+    }
+    screen_model_raw = source.get("ANAGRAM_ENCLAVE_SCREEN_MODEL", "").strip()
+    screen_path_raw = source.get("ANAGRAM_ENCLAVE_SCREEN_MODEL_PATH", "").strip()
+    screen_top_k = _parse_optional_env_int(source, "ANAGRAM_ENCLAVE_SCREEN_TOP_K")
+    _check_screen_top_k(screen_top_k)
+    screen_model: str | None = None
+    screen_model_path: Path | None = None
+    if screen_model_raw or screen_path_raw:
+        if not screen_model_raw or not screen_path_raw:
+            raise ValueError(
+                "ANAGRAM_ENCLAVE_SCREEN_MODEL and ANAGRAM_ENCLAVE_SCREEN_MODEL_PATH "
+                "must both be set when configuring a screen reranker"
+            )
+        screen_model = screen_model_raw
+        screen_model_path = Path(screen_path_raw)
+        startup_digests[screen_model_path] = fingerprint_model_path(screen_model_path)
     judge_url_raw = source.get("ANAGRAM_ENCLAVE_JUDGE_URL", "").strip()
     judge_url = check_local_judge_url(judge_url_raw) if judge_url_raw else None
     embed_model = source.get("ANAGRAM_ENCLAVE_EMBED_MODEL", DEFAULT_EMBED_MODEL).strip()
@@ -1076,11 +1357,14 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
         embed_model=embed_model or DEFAULT_EMBED_MODEL,
         embed_dim=embed_dim,
         embed_model_path=embed_model_path,
+        screen_model=screen_model,
+        screen_model_path=screen_model_path,
+        screen_top_k=screen_top_k,
         judge_timeout=judge_timeout,
         min_score=min_score,
         stage1_max_peers=stage1_max_peers,
         n_gpu_layers=n_gpu_layers,
         n_ctx=n_ctx,
         n_threads=n_threads,
-        startup_digests={embed_model_path: embed_digest, judge_model_path: judge_digest},
+        startup_digests=startup_digests,
     )

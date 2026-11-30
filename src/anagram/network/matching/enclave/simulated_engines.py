@@ -137,7 +137,8 @@ def model_descriptors() -> list[JsonObject]:
 def simulated_engines(models: Iterable[JsonObject]) -> Engines:
     """The `EngineFactory` of the simulated build: the test engines, when
     the release's `model` descriptors name them with their digests."""
-    by_role = {d["body"]["role"]: d["body"] for d in models}
+    model_list = list(models)
+    by_role = {d["body"]["role"]: d["body"] for d in model_list}
     embed = by_role.get("embed")
     if embed is None or embed["name"] != FAKE_EMBED_NAME:
         raise ValueError("the release names no embedding model that this build runs")
@@ -149,4 +150,6 @@ def simulated_engines(models: Iterable[JsonObject]) -> Engines:
         raise ValueError("the release names no judge that this build runs")
     if judge_body["digest"] != engines.judge.digest:
         raise ValueError("judge digest differs from the descriptor")
+    if any(d["body"]["role"] == "screen" for d in model_list):
+        raise ValueError("the release declares a screen reranker that this build does not run")
     return engines

@@ -515,7 +515,12 @@ def test_llm_joint_judge_request_shape_and_deterministic_parsing(tmp_path: Path)
     assert "authorization" not in {k.lower() for k in headers}
     assert body["model"] == "qwen2.5:14b"
     assert body["temperature"] == 0
-    assert body["response_format"] == {"type": "json_object"}
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["strict"] is True
+    assert body["response_format"]["json_schema"]["schema"]["properties"]["type"]["enum"] == [
+        "method_help",
+        "research_fit",
+    ]
     assert "vague topical overlap" in body["messages"][0]["content"].lower()
     assert (
         build_judge_prompt(sa, sb, ["method_help", "research_fit"])

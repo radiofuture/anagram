@@ -200,3 +200,111 @@ def test_unified_netmatch_scope_memory_provenance_and_inline_forget(browser, enc
 
         ctx.close()
         assert not faults, faults
+
+
+def test_browser_whereof_byo_local_ui_and_basic_mode_note(browser, tmp_path) -> None:
+    """Verify in real headless Chromium:
+    1. `parts/model_form.js:whereOf()` classifies loopback `openai_compatible`
+       profiles (`127.0.0.1`, `localhost`, `[::1]`) as `'local'` (zero
+       external-university warning), and remote URLs as `'university'`.
+    2. Account -> Model -> "This computer" displays detected local servers
+       (LM Studio + llama-server) AND "Use another local model server" disclosure
+       with Test connection + Use this model.
+    3. Network matching shows the subtle non-blocking basic-mode note linking
+       to `#/account?section=models-title` when `draft_mode === 'basic'`, and
+       hides it once a local model is connected.
+    """
+    import httpx
+    from enclavestack import LOG_URL, Stack
+    from test_byo_local_models_and_fallback import chat
+
+    from anagram.models.embed import FakeEmbedder
+    from anagram.shell.ui.server import UIServer
+    from anagram.shell.ui.service import UIService
+
+    stack = Stack(tmp_path)
+    home = stack.root / "people" / "ui_t3"
+    stack.net.join(home, "fake-ui-t3", "UI T3")
+    svc = UIService(
+        home,
+        transport=stack.net.transport,
+        clock=stack.clock,
+        embedder=FakeEmbedder(),
+    )
+    svc.models.local_default = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "http://127.0.0.1:1234/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen2.5-7b-instruct"}]})
+        if url == "http://127.0.0.1:8080/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "llama-3.2.gguf"}]})
+        if url.endswith("/chat/completions"):
+            return httpx.Response(200, json=chat('{"ok": true}'))
+        raise httpx.ConnectError("closed")
+
+    svc.models.transport = httpx.MockTransport(handler)
+    svc.account.kit_saved()
+    svc.account.set_identity("UI T3", "05dxps055", "Test University")
+    with svc.session() as c:
+        c.enclave.set_settings(LOG_URL, stack.pins.to_json(), allow_remote_simulated=True)
+
+    srv = UIServer(svc).start()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light")
+    page = ctx.new_page()
+    faults = clean(page)
+    try:
+        page.goto(srv.url + "#/network-matching")
+        ready(page, "netmatch")
+        link = page.get_by_role("link", name=copy("netmatch.basic_mode_link"))
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute("href", "#/account?section=models-title")
+
+        where_results = page.evaluate(
+            """async () => {
+              const { isLoopbackUrl, whereOf } = await import('/static/js/parts/model_form.js');
+              return {
+                lm: whereOf({ provider: 'openai_compatible', base_url: 'http://127.0.0.1:1234/v1' }),
+                lh: whereOf({ provider: 'openai_compatible', base_url: 'http://localhost:8080/v1' }),
+                v6: whereOf({ provider: 'openai_compatible', base_url: 'http://[::1]:8000/v1' }),
+                uni: whereOf({ provider: 'openai_compatible', base_url: 'https://llm.example.edu/v1' }),
+                ol: whereOf({ provider: 'ollama' }),
+                userinfo: isLoopbackUrl('http://user@127.0.0.1:1234/v1'),
+                query: isLoopbackUrl('http://127.0.0.1:1234/v1?x=1'),
+                frag: isLoopbackUrl('http://127.0.0.1:1234/v1#frag'),
+              };
+            }"""
+        )
+        assert where_results == {
+            "lm": "local",
+            "lh": "local",
+            "v6": "local",
+            "uni": "university",
+            "ol": "local",
+            "userinfo": False,
+            "query": False,
+            "frag": False,
+        }
+
+        link.click()
+        ready(page, "account")
+        page.get_by_role("button", name="Choose a model").click()
+        expect(page.get_by_text("LM Studio", exact=True)).to_be_visible()
+        expect(page.get_by_text("llama.cpp (llama-server)", exact=True)).to_be_visible()
+
+        page.get_by_text(copy("models.local_other")).click()
+        page.get_by_label(copy("models.local_url")).fill("http://127.0.0.1:1234")
+        page.get_by_label(copy("models.local_custom_model")).fill("qwen2.5-7b-instruct")
+        page.get_by_role("button", name=copy("models.local_test")).click()
+        expect(page.get_by_text("Connected (")).to_be_visible()
+        page.locator(".ag-local-custom").get_by_role("button", name=copy("models.add_use")).click()
+        expect(page.get_by_text("A local model keeps all text on this computer.")).to_be_visible()
+
+        page.goto(srv.url.split("/open/")[0] + "/#/network-matching")
+        ready(page, "netmatch")
+        expect(page.get_by_role("link", name=copy("netmatch.basic_mode_link"))).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert faults == []
+    finally:
+        ctx.close()
+        srv.stop()

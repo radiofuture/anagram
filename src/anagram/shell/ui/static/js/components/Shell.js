@@ -25,6 +25,11 @@ function NavItems({ items, className, current, onGo, badges }) {
     <ul class=${className}>
       ${items.map((s) => {
         const badge = badges?.[s.id] || null;
+        const badgeLabel = badge
+          ? badge.count > 0
+            ? t('netmatch.nav_badge_count', { n: badge.count })
+            : t('netmatch.nav_badge_action')
+          : '';
         return html`
         <li key=${s.id}>
           <a href=${href(s.id)} aria-current=${isCurrent(s.id) ? 'page' : undefined} onClick=${onGo}>
@@ -32,8 +37,8 @@ function NavItems({ items, className, current, onGo, badges }) {
             ${
               badge &&
               (badge.count > 0
-                ? html`<span class="ag-nav-badge" aria-label=${t('netmatch.nav_badge_count', { n: badge.count })}>${badge.count}</span>`
-                : html`<span class="ag-nav-dot" role="img" aria-label=${t('netmatch.nav_badge_action')}></span>`)
+                ? html`<span class="ag-nav-badge" aria-label=${badgeLabel}>${badge.count}</span>`
+                : html`<span class="ag-nav-dot" role="img" aria-label=${badgeLabel}></span>`)
             }
           </a>
         </li>`;
@@ -48,10 +53,26 @@ function NavList({ group, current, onGo, badges }) {
     const personal = items.filter((s) => s.nav.order < 30);
     const network = items.filter((s) => s.nav.order >= 30);
     return html`
-      <${NavItems} items=${personal} className="ag-nav-list ag-nav-list--main" current=${current} onGo=${onGo} badges=${badges} />
-      <${NavItems} items=${network} className="ag-nav-list ag-nav-list--main ag-nav-list--divided" current=${current} onGo=${onGo} badges=${badges} />`;
+      <${NavItems}
+        items=${personal}
+        className="ag-nav-list ag-nav-list--main"
+        current=${current}
+        onGo=${onGo}
+        badges=${badges} />
+      <${NavItems}
+        items=${network}
+        className="ag-nav-list ag-nav-list--main ag-nav-list--divided"
+        current=${current}
+        onGo=${onGo}
+        badges=${badges} />`;
   }
-  return html`<${NavItems} items=${items} className=${`ag-nav-list ag-nav-list--${group}`} current=${current} onGo=${onGo} badges=${badges} />`;
+  return html`
+    <${NavItems}
+      items=${items}
+      className=${`ag-nav-list ag-nav-list--${group}`}
+      current=${current}
+      onGo=${onGo}
+      badges=${badges} />`;
 }
 
 // Below 760 px the rail is one row: the mark, the product name, and "Menu".

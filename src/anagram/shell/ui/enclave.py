@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from anagram.core.errors import ClientError, FormatError, LogMisbehaved
 from anagram.core.nodeapi import NodeHTTPError
+from anagram.identity.api import clear_session
 from anagram.local.api import (
     TRUST_DISCOVERABLE,
     LocalIndex,
@@ -60,9 +61,10 @@ NO_LENS = (
 
 
 @contextlib.contextmanager
-def _map_ui_errors():
+def _map_ui_errors(ui: UIService):
     """Map client/node errors from off-lock `open_client()` calls to `UIError`,
-    matching `UIService.session()` without holding `UIService.lock`."""
+    matching `UIService.session()` (including 401 session invalidation) without
+    holding `UIService.lock`."""
     try:
         yield
     except UIError:
@@ -75,15 +77,22 @@ def _map_ui_errors():
             {"details": str(exc)},
         ) from exc
     except NodeHTTPError as exc:
+        if exc.status == 401:
+            clear_session(ui.keystore())
+            ui.close()
+            raise UIError(401, "Your sign-in has ended. Sign in again.", {"signin": True}) from exc
         raise UIError(502, f"The community server said: {exc.detail}") from exc
     except (ClientError, FormatError, KeyError, ValueError) as exc:
         raise UIError(400, str(exc).strip("'\"")) from exc
 
 
-def _collect_known_tags(c, idx: LocalIndex | None) -> list[bytes]:
+def _collect_known_tags(
+    c, idx: LocalIndex | None, policy: TrustPolicy | None = None
+) -> list[bytes]:
     """Build known-contact tags (spec/pack.md 9.2) strictly from local state:
     (a) revealed peers, (b) cached lab & sharing-ring peers, and (c) known
-    collaborator emails from `LocalIndex`. Performs zero outbound network I/O."""
+    collaborator emails from non-confidential, discoverable items in
+    `LocalIndex`. Performs zero outbound network I/O."""
     tags: set[bytes] = set()
     for peer in c.enclave.revealed_peers():
         tags.add(known_tag(person_id(peer)))
@@ -103,8 +112,12 @@ def _collect_known_tags(c, idx: LocalIndex | None) -> list[bytes]:
                 if isinstance(member, str) and member != own_subject and _PID_RE.match(member):
                     tags.add(known_tag(member))
     if idx is not None:
+        emails: list[str] = []
         with contextlib.suppress(Exception):
-            for addr in idx.collaborator_emails():
+            effective_policy = policy if policy is not None else _trust_policy(c, idx)
+            emails = idx.collaborator_emails(policy=effective_policy)
+        for addr in emails:
+            with contextlib.suppress(Exception):
                 tags.add(known_tag(email_id(addr)))
     return sorted(tags)
 
@@ -375,10 +388,26 @@ class EnclaveUI:
             )
             return self._view(c, idx=idx, can_ambient=can_ambient)
 
+    @contextlib.contextmanager
+    def op_lock(self):
+        """Serialize enclave state mutations across UI parts (must always be
+        acquired before `ui.session()`)."""
+        with self._enclave_op_lock:
+            yield
+
     def summary(self) -> dict:
         """Lightweight vault-only summary for Home and nav alerts (zero index scans)."""
         with self.ui.session() as c:
             return c.enclave.summary()
+
+    def mark_reveals_seen(self) -> dict:
+        """Mark all current reveal cards as seen so `summary().unread_reveals` clears."""
+        with self._enclave_op_lock, self.ui.session() as c:
+            before = c.enclave.summary()
+            after = c.enclave.mark_reveals_seen()
+        if after != before:
+            self.ui.publish("enclave.changed", {})
+        return after
 
     def discover(self) -> dict:
         with self.ui.session() as c:
@@ -399,14 +428,15 @@ class EnclaveUI:
             return {**c.enclave.status(), "simulated": _is_simulated(c.enclave)}
 
     def draft(self) -> dict:
-        """A new beacon draft and evergreen Tier-2 archive candidates from the
-        `profile` lens. Runs `ProfileLens.view()` completely off `ui.lock`,
-        then briefly acquires `_enclave_op_lock` + `ui.session()` to persist.
-        Nothing leaves the device."""
+        """A new beacon draft and staged evergreen Tier-2 archive candidates from
+        the `profile` lens. Runs `ProfileLens.view()` completely off `ui.lock`,
+        then briefly acquires `_enclave_op_lock` + `ui.session()` to stage the
+        draft and `draft_archive_cards` (live `archive_cards` are promoted only
+        on `approve()`). Nothing leaves the device."""
         ui = self.ui
         if ui.embedder is None:
             raise UIError(409, NO_LENS)
-        with _map_ui_errors(), ui.open_client(index=True) as (c, idx):
+        with _map_ui_errors(ui), ui.open_client(index=True) as (c, idx):
             model = _local_draft_model(ui, c, idx)
             if model is None:
                 raise UIError(409, NO_LENS)
@@ -438,7 +468,7 @@ class EnclaveUI:
                 line_basis=line_basis,
                 reading_basis=reading_basis,
             )
-            c.enclave.set_archive_cards(cards, card_basis=card_basis)
+            c.enclave.set_draft_archive_cards(cards, card_basis=card_basis)
             return c.enclave.status()
 
     def refresh_ambient(self) -> dict | None:
@@ -475,9 +505,12 @@ class EnclaveUI:
             line_basis = view.line_basis()
             reading_basis = view.reading_basis()
             archive_candidates = view.archive_candidates()
-            known_tags = _collect_known_tags(c, idx)
+            known_tags = (
+                _collect_known_tags(c, idx, policy) if c.enclave.known_upload_due() else None
+            )
         with self._enclave_op_lock, ui.session() as c:
-            c.enclave.set_known_tags(known_tags)
+            if known_tags is not None:
+                c.enclave.set_known_tags(known_tags)
             updated = c.enclave.update_ambient_lines(
                 candidate,
                 fingerprint=fp,
@@ -513,7 +546,7 @@ class EnclaveUI:
             return c.enclave.status()
 
     def consent(self) -> dict:
-        with self.ui.session() as c:
+        with self._enclave_op_lock, _map_ui_errors(self.ui), self.ui.open_client() as c:
             return c.enclave.consent()
 
     def approve(self, statement_hash: str, *, ambient: bool = False) -> dict:
@@ -533,11 +566,16 @@ class EnclaveUI:
         return out
 
     def set_on(self, on: bool) -> dict:
-        with self._enclave_op_lock, _map_ui_errors(), self.ui.open_client(index=True) as (c, idx):
+        with (
+            self._enclave_op_lock,
+            _map_ui_errors(self.ui),
+            self.ui.open_client(index=True) as (c, idx),
+        ):
             if on:
                 policy = _trust_policy(c, idx)
                 c.enclave.sync_trust_policy(policy.subjects("deny"))
-                c.enclave.set_known_tags(_collect_known_tags(c, idx))
+                if c.enclave.known_upload_due(assume_active=True):
+                    c.enclave.set_known_tags(_collect_known_tags(c, idx, policy))
                 out = c.enclave.turn_on(
                     private_items=lambda: _private_items(
                         idx, policy, candidate_ids=c.enclave.basis_item_ids()
@@ -553,10 +591,15 @@ class EnclaveUI:
             return c.enclave.set_weekly_cap(value)
 
     def run(self) -> dict:
-        with self._enclave_op_lock, _map_ui_errors(), self.ui.open_client(index=True) as (c, idx):
+        with (
+            self._enclave_op_lock,
+            _map_ui_errors(self.ui),
+            self.ui.open_client(index=True) as (c, idx),
+        ):
             policy = _trust_policy(c, idx)
             c.enclave.sync_trust_policy(policy.subjects("deny"))
-            c.enclave.set_known_tags(_collect_known_tags(c, idx))
+            if c.enclave.known_upload_due():
+                c.enclave.set_known_tags(_collect_known_tags(c, idx, policy))
             out = c.enclave.run(
                 private_items=lambda: _private_items(
                     idx, policy, candidate_ids=c.enclave.basis_item_ids()
@@ -574,22 +617,27 @@ class EnclaveUI:
     def tick(self) -> None:
         """Run the day's enclave matching off `ui.lock` (serialized by
         `_enclave_op_lock`) so HTTP I/O never stalls `/api/ask`, `/api/sources`,
-        or `/api/library` and never races with concurrent UI actions; then run
+        or `/api/library` and never races with concurrent UI actions; only
+        collects known tags when `known_upload_due()` is True and only
+        publishes `enclave.changed` when state actually changed; then runs
         ambient line refresh in isolation."""
         changed = False
         try:
             if self.ui.joined():
                 with self._enclave_op_lock, self.ui.open_client(index=True) as (c, idx):
                     if c.enclave.settings() and c.enclave.status()["enrolled"]:
+                        before = (c.enclave.status(), c.enclave.summary())
                         policy = _trust_policy(c, idx)
                         c.enclave.sync_trust_policy(policy.subjects("deny"))
-                        c.enclave.set_known_tags(_collect_known_tags(c, idx))
+                        if c.enclave.known_upload_due():
+                            c.enclave.set_known_tags(_collect_known_tags(c, idx, policy))
                         c.enclave.run(
                             private_items=lambda: _private_items(
                                 idx, policy, candidate_ids=c.enclave.basis_item_ids()
                             )
                         )
-                        changed = True
+                        after = (c.enclave.status(), c.enclave.summary())
+                        changed = after != before
         except (UIError, ClientError, FormatError, LogMisbehaved, NodeHTTPError):
             pass
         if changed:

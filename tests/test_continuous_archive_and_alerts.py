@@ -36,7 +36,8 @@ from enclavestack import HOUR, LOG_URL, Stack
 from fastapi.testclient import TestClient
 from test_ui_models_api import RecordingBus
 
-from anagram.local.api import FolderConnector, Indexer, LocalIndex, TrustStore
+from anagram.core.nodeapi import NodeHTTPError
+from anagram.local.api import FolderConnector, Indexer, LocalIndex, TrustPolicy, TrustStore
 from anagram.local.trust.policy import PRIVATE, make_policy
 from anagram.local.understanding import understand
 from anagram.local.understanding.profile import combine as comb
@@ -45,13 +46,15 @@ from anagram.local.understanding.profile.schema import MAX_LINES, Basis, LensIte
 from anagram.local.understanding.understand_run import RunReport
 from anagram.models.embed import FakeEmbedder
 from anagram.models.providers.fake import FakeTextModel
-from anagram.network.api import EnclaveMatching
+from anagram.network.api import EnclaveMatching, materialize_archive_cards
 from anagram.network.formats import pack as packs
 from anagram.network.formats import pack_v2
 from anagram.network.formats.strict import DAY
 from anagram.network.matching.trust.release import NOTICE
 from anagram.shell.cli.main import main as cli_main
 from anagram.shell.client import Client
+from anagram.shell.ui.enclave import _collect_known_tags, _map_ui_errors
+from anagram.shell.ui.errors import UIError
 from anagram.shell.ui.server import create_ui_app, run_ui
 from anagram.shell.ui.service import UIService
 
@@ -234,16 +237,19 @@ def test_real_entrypoint_pack_v2_e2e_archive_match(tmp_path, monkeypatch) -> Non
     drafted = alice.json("POST", "/api/enclave/draft")
     assert drafted["draft"]["offers"]
 
-    # Verify archive cards were synthesized automatically from real indexed files,
+    # Verify archive cards are STAGED (NOT yet live!) until `approve()`,
     # with strict privacy walls against private and confidential files.
     with alice.svc.session() as c:
         alice_subject = c.enclave.person_key().public_bytes().hex()
-        stored_cards = c.enclave.archive_cards()
-    assert stored_cards, "EnclaveUI.draft() must populate Tier-2 archive cards automatically"
-    card_texts = [card["text"] for card in stored_cards.values()]
-    assert any("graphene oxide cryo-EM grid preferred orientation" in t for t in card_texts)
-    assert all(private_canary not in t for t in card_texts)
-    assert all(conf_canary not in t for t in card_texts)
+        assert c.enclave.archive_cards() == {}, (
+            "EnclaveUI.draft() must NOT mutate live archive_cards before approve()"
+        )
+        staged = c.enclave._load()["draft_archive_cards"]
+    assert staged, "EnclaveUI.draft() must stage Tier-2 archive cards for approval"
+    staged_texts = [entry["card"]["text"] for entry in staged.values()]
+    assert any("graphene oxide cryo-EM grid preferred orientation" in t for t in staged_texts)
+    assert all(private_canary not in t for t in staged_texts)
+    assert all(conf_canary not in t for t in staged_texts)
 
     # Narrow Alice's Tier-1 draft lines ONLY to unrelated glaciology so the ONLY way
     # Bob can match Alice on cryo-EM is via Alice's Tier-2 archive card (Track D)!
@@ -261,6 +267,15 @@ def test_real_entrypoint_pack_v2_e2e_archive_match(tmp_path, monkeypatch) -> Non
         "/api/enclave/approve",
         {"statement_hash": consent["statement_hash"], "ambient": True},
     )
+    # Only AFTER approve() should staged archive cards become live!
+    with alice.svc.session() as c:
+        stored_cards = c.enclave.archive_cards()
+    assert stored_cards, "approve() must promote staged archive cards to live archive_cards"
+    card_texts = [card["text"] for card in stored_cards.values()]
+    assert any("graphene oxide cryo-EM grid preferred orientation" in t for t in card_texts)
+    assert all(private_canary not in t for t in card_texts)
+    assert all(conf_canary not in t for t in card_texts)
+
     on_state = alice.json("POST", "/api/enclave/on", {"on": True})
     assert on_state["on"] is True
 
@@ -417,30 +432,63 @@ def test_upload_known_fixed_weekday_cover_cadence_and_sources(tmp_path, monkeypa
     assert len(known_uploads) == 0, "Should not upload known on a non-weekday"
 
     # Seed real local known sources:
-    # (a) collaborator email in LocalIndex document metadata,
+    # (a) collaborator email + IDNA email on eligible own_work items in LocalIndex,
     # (b) sharing ring peer `pid:...`,
     # (c) revealed peer in enclave state.
+    # Also seed confidential/private/clutter/third-party/noreply items that MUST NOT leak!
     collab_email = "collaborator@partner.edu"
+    idna_raw = "colleague@münchen.de"
+    idna_expected = "colleague@xn--mnchen-3ya.de"
+    conf_email = "secret-patient@hospital.org"
+    private_email = "private-draft@secret.edu"
     ring_peer = "pid:" + "ab" * 16
     revealed_peer = "cd" * 32
     notes = tmp_path / "erin-notes"
     notes.mkdir()
-    eml = notes / "thread.eml"
-    eml.write_text(
-        f"From: {collab_email}\r\n"
+    own_note = notes / "assay_notes.md"
+    own_note.write_text("# Assay\n\nCollaborator notes for assay.\n")
+    idna_note = notes / "munich_notes.md"
+    idna_note.write_text("# Munich\n\nJoint protocol notes.\n")
+    priv_note = notes / "private_notes.md"
+    priv_note.write_text("# Private\n\nPrivate notes.\n")
+    conf_dir = notes / "confidential"
+    conf_dir.mkdir()
+    (conf_dir / "patient.eml").write_text(
+        f"From: {conf_email}\r\n"
         "To: erin@node.test\r\n"
-        "Subject: Assay\r\n"
+        "Subject: IRB\r\n"
         "Date: Mon, 01 Nov 2026 10:00:00 +0000\r\n"
         "\r\n"
-        "Hello from partner.\r\n"
+        "Confidential.\r\n"
     )
+    now_dt = datetime.fromtimestamp(stack.now(), UTC)
     with erin.svc.session(index=True) as (c, idx):
         sid = idx.add_source(FolderConnector(notes))
         idx.scan([sid], process=True)
-        # Also insert a git-style author_email in version.extra for completeness.
         idx.store.x(
-            "UPDATE version SET extra = ? WHERE source_id = ?",
-            ('{"author_email": "collaborator@partner.edu"}', sid),
+            "UPDATE version SET extra = ?"
+            " WHERE item_id = (SELECT id FROM item WHERE source_id = ? AND key = ?)",
+            (f'{{"author_email": "{collab_email}"}}', sid, "assay_notes.md"),
+        )
+        idx.store.x(
+            "UPDATE version SET extra = ?"
+            " WHERE item_id = (SELECT id FROM item WHERE source_id = ? AND key = ?)",
+            (f'{{"author_email": "{idna_raw}"}}', sid, "munich_notes.md"),
+        )
+        idx.store.x(
+            "UPDATE version SET extra = ?"
+            " WHERE item_id = (SELECT id FROM item WHERE source_id = ? AND key = ?)",
+            (f'{{"author_email": "{private_email}"}}', sid, "private_notes.md"),
+        )
+        policy_doc = make_policy(
+            owner=c.device.subject,
+            rev=1,
+            key=c.device.device_key(),
+            updated_at=now_dt,
+            items={sid: {"private_notes.md": PRIVATE}},
+        )
+        TrustStore(idx.store, c.device.subject, [c.device.device_key().public_bytes()]).save(
+            policy_doc
         )
         c.grants.ring_create("lab-friends")
         c.vault.set_ring_members("lab-friends", [ring_peer])
@@ -450,16 +498,35 @@ def test_upload_known_fixed_weekday_cover_cadence_and_sources(tmp_path, monkeypa
         st["revealed_peers"] = [revealed_peer]
         c.enclave._save(st)
 
+    # Spy on LocalIndex.collaborator_emails to verify `known_upload_due()` gates
+    # full-index email scans on non-weekdays!
+    email_scan_calls = 0
+    orig_collab = LocalIndex.collaborator_emails
+
+    def spy_collab(self, *args, **kwargs):
+        nonlocal email_scan_calls
+        email_scan_calls += 1
+        return orig_collab(self, *args, **kwargs)
+
+    monkeypatch.setattr(LocalIndex, "collaborator_emails", spy_collab)
+
     cur_day = stack.now() // DAY
 
-    # Move to another NON-weekday -> tick() must NOT upload a known object.
+    # Move to another NON-weekday -> tick() must NOT scan emails or upload known;
+    # a second idle tick() on the same day must NOT spam enclave.changed!
     non_weekday = cur_day + 1 if (cur_day + 1) % 7 != weekday else cur_day + 2
     stack.at(non_weekday * DAY + HOUR)
     before = len(known_uploads)
     erin.svc.enclave.tick()
     assert len(known_uploads) == before
+    assert email_scan_calls == 0, "Non-weekday tick() must NOT scan LocalIndex collaborator emails"
+    bus_before = len(erin.bus.seen)
+    erin.svc.enclave.tick()
+    assert len(erin.bus.seen) == bus_before, (
+        "Idle tick() with no state change must NOT publish enclave.changed"
+    )
 
-    # Advance to the exact deterministic weekday -> tick() MUST upload known object!
+    # Advance to the exact deterministic weekday -> tick() MUST scan & upload known object!
     days_until = (weekday - (stack.now() // DAY)) % 7
     if days_until == 0:
         days_until = 7
@@ -469,8 +536,9 @@ def test_upload_known_fixed_weekday_cover_cadence_and_sources(tmp_path, monkeypa
         c.sign_in()  # keep member session fresh across multi-day clock jumps
     erin.svc.enclave.tick()
     assert len(known_uploads) == before + 1
+    assert email_scan_calls == 1
 
-    # Settle on enclave and verify all 3 real local source tags are stored in the enclave!
+    # Settle on enclave and verify eligible source tags are stored and private/confidential are NOT!
     stack.at(stack.now() + HOUR)
     erin.json("POST", "/api/enclave/run")  # confirm receipt of known upload
     host = stack.hosts[0]
@@ -479,13 +547,17 @@ def test_upload_known_fixed_weekday_cover_cadence_and_sources(tmp_path, monkeypa
     assert subj is not None and subj.known is not None
     enclave_tags = set(subj.known["tags"])
     assert packs.known_tag(packs.email_id(collab_email)).hex() in enclave_tags
+    assert packs.known_tag(packs.email_id(idna_expected)).hex() in enclave_tags
     assert packs.known_tag(ring_peer).hex() in enclave_tags
     assert packs.known_tag(packs.person_id(revealed_peer)).hex() in enclave_tags
+    assert packs.known_tag(packs.email_id(conf_email)).hex() not in enclave_tags
+    assert packs.known_tag(packs.email_id(private_email)).hex() not in enclave_tags
     first_version = subj.known["version"]
 
-    # Calling tick() again on the same weekday must NOT double-upload.
+    # Calling tick() again on the same weekday must NOT double-upload or rescan emails.
     erin.svc.enclave.tick()
     assert len(known_uploads) == before + 1
+    assert email_scan_calls == 1
 
     # Turn matching OFF (`set_on(False)`) and advance to the NEXT deterministic weekday (7 days later).
     erin.json("POST", "/api/enclave/on", {"on": False})
@@ -497,6 +569,7 @@ def test_upload_known_fixed_weekday_cover_cadence_and_sources(tmp_path, monkeypa
     assert len(known_uploads) == before + 2, (
         "Weekly known cover upload must still fire when on=False"
     )
+    assert email_scan_calls == 1, "Cover upload when on=False must NOT scan collaborator emails"
 
     with erin.svc.session() as c:
         st_after = c.enclave._load()
@@ -791,6 +864,17 @@ def test_indexer_on_indexed_removal_understand_work_watch_sync_and_cli(
     indexer.work()
     assert calls == 4
 
+    # When idx.process_pending() completes >= 1 batched conversion (`done.done > 0`)
+    # even with understand.work() returning None, work() also fires debounced on_indexed.
+    batched = root / "batched.md"
+    batched.write_text("# Batched\n\nQueued for pending conversion.\n")
+    with open_session() as (_c, idx):
+        sids = list(idx.sources())
+        idx.scan(sids, process=False)
+    clock_t[0] += 30.0
+    assert indexer.work() >= 1
+    assert calls == 5
+
     # Watch-sync trigger fires `_sync_watches` on the very next `step()`.
     synced = 0
 
@@ -988,7 +1072,303 @@ def test_release_rotation_sets_reapproval_needed_and_vault_only_summary(
     counts = zoe.json("GET", "/api/enclave/summary")
     assert counts["open_proposals"] == 1
     assert counts["unread_reveals"] == 1
+
+    # Viewing reveals via POST /api/enclave/reveals/seen clears unread_reveals
+    # WITHOUT masking open_proposals, and publishes enclave.changed once.
+    bus_before = len(zoe.bus.seen)
+    seen_summary = zoe.json("POST", "/api/enclave/reveals/seen")
+    assert seen_summary["unread_reveals"] == 0
+    assert seen_summary["open_proposals"] == 1
+    assert len(zoe.bus.seen) == bus_before + 1
+    assert zoe.json("GET", "/api/enclave/summary")["unread_reveals"] == 0
+
+    # Idempotent repeat call does not spam enclave.changed.
+    zoe.json("POST", "/api/enclave/reveals/seen")
+    assert len(zoe.bus.seen) == bus_before + 1
+
+    # `_prune()` drops seen_reveals IDs once their reveal item has expired.
+    from anagram.network.matching.app.enclave_matching import _prune
+
+    with zoe.svc.session() as c:
+        st = c.enclave._load()
+        assert "p0" in st["seen_reveals"]
+        st["items"] = [it for it in st["items"] if it["item"].get("proposal") != "p0"]
+        _prune(st, c.enclave.now() // DAY)
+        assert "p0" not in st["seen_reveals"]
+
     zoe.json("POST", "/api/enclave/answer", {"proposal": "p1", "choice": "not_now", "card": None})
     after_ans = zoe.json("GET", "/api/enclave/summary")
     assert after_ans["open_proposals"] == 0
-    assert after_ans["unread_reveals"] == 1
+    assert after_ans["unread_reveals"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Security & concurrency regressions (staged archive, email hygiene, locks)
+# ---------------------------------------------------------------------------
+
+
+def test_manual_mode_draft_does_not_leak_unapproved_archive_cards(tmp_path, monkeypatch) -> None:
+    """In manual mode (`ambient=False`), calling `POST /api/enclave/draft` while
+    `on=True` must ONLY stage `draft_archive_cards` and NEVER mutate live
+    `archive_cards` until `POST /api/enclave/approve`. Hand-saving a manual draft
+    without ever running `draft()` must also leave `archive_cards` empty, and
+    `materialize_archive_cards()` must fail-closed to `scope='inside'` when omitted."""
+    stack = _V2Stack(tmp_path / "manualstack")
+    monkeypatch.setattr(
+        "anagram.shell.client.EnclaveMatching",
+        functools.partial(EnclaveMatching, connect=stack.connect),
+    )
+
+    # Fail-closed default scope check on materialize_archive_cards.
+    cards_fc, _ = materialize_archive_cards(
+        [
+            {
+                "kind": "solved_problem",
+                "class": "method",
+                "match_types": ["T2"],
+                "text": "Resolved laser drift in multiphoton microscope calibration.",
+                "year": 2024,
+                "concepts": [101],
+            }
+        ]
+    )
+    assert len(cards_fc) == 1
+    assert cards_fc[0]["scope"] == "inside"
+
+    # Fresh manual user who only hand-edits PUT /api/enclave/draft never leaks archive cards.
+    hand = _UI(stack, "hand")
+    hand.join_matching(stack, _lines("Hand-typed offer line", "Hand-typed want line"))
+    with hand.svc.session() as c:
+        assert c.enclave.archive_cards() == {}
+
+    # Manual user with approved archive card from file A; later drafts file B WITHOUT approving.
+    man = _UI(stack, "man", embedder=FakeEmbedder())
+    notes = tmp_path / "man-notes"
+    notes.mkdir()
+    now_dt = datetime.fromtimestamp(stack.now(), UTC)
+    file_a = notes / "old_a.md"
+    file_a.write_text("# A\n\nWe solved X-ray beamline cryo-shutter jitter calibration.\n")
+    _set_mtime(file_a, now_dt - timedelta(days=600))
+    with man.svc.session(index=True) as (_c, idx):
+        sid = idx.add_source(FolderConnector(notes))
+        idx.scan([sid], process=True)
+
+    def model_fn(req):
+        if "research topics" in req.system:
+            return {"topics": []}
+        lines_in = req.user.split("\n")[1:]
+        items_out = [
+            {"index": i, "kind": "solved", "class": "method"}
+            for i, line in enumerate(lines_in, start=1)
+            if "we solved" in line.lower()
+        ]
+        if len(lines_in) == 1:
+            return (
+                {"kind": items_out[0]["kind"], "class": items_out[0]["class"]}
+                if items_out
+                else {"kind": "other", "class": "problem"}
+            )
+        return {"items": items_out}
+
+    man.svc.settings.draft_model = lambda _c, _idx: (FakeTextModel(model_fn), None)  # type: ignore[method-assign]
+    man.json("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": stack.pins.to_json()})
+    man.json("POST", "/api/enclave/draft")
+    with man.svc.session() as c:
+        assert c.enclave.archive_cards() == {}
+    consent = man.json("GET", "/api/enclave/consent")
+    man.json("POST", "/api/enclave/approve", {"statement_hash": consent["statement_hash"]})
+    man.json("POST", "/api/enclave/on", {"on": True})
+    with man.svc.session() as c:
+        live_after_first = c.enclave.archive_cards()
+    assert any("cryo-shutter jitter" in card["text"] for card in live_after_first.values())
+
+    # Add file B and run POST /api/enclave/draft WITHOUT approve()!
+    file_b = notes / "old_b.md"
+    file_b.write_text("# B\n\nWe solved unapproved synchrotron monochromator thermal drift.\n")
+    _set_mtime(file_b, now_dt - timedelta(days=600))
+    with man.svc.session(index=True) as (_c, idx):
+        idx.scan([sid], process=True)
+    man.json("POST", "/api/enclave/draft")
+    man.json("POST", "/api/enclave/run")
+
+    with man.svc.session() as c:
+        live_still = c.enclave.archive_cards()
+    assert all("monochromator thermal drift" not in card["text"] for card in live_still.values()), (
+        "Unapproved draft() in manual mode must NOT overwrite live archive_cards"
+    )
+    assert any("cryo-shutter jitter" in card["text"] for card in live_still.values())
+
+    # Approving promotes staged file B into live archive_cards!
+    consent2 = man.json("GET", "/api/enclave/consent")
+    man.json("POST", "/api/enclave/approve", {"statement_hash": consent2["statement_hash"]})
+    with man.svc.session() as c:
+        live_promoted = c.enclave.archive_cards()
+    assert any("monochromator thermal drift" in card["text"] for card in live_promoted.values())
+
+
+def test_collaborator_emails_filtering_idna_and_collect_known_resilience(
+    tmp_path, monkeypatch
+) -> None:
+    """`collaborator_emails()` excludes confidential/clutter/private/noreply/bot/malformed
+    addresses, IDNA-normalizes international domains, and `_collect_known_tags()` skips
+    individual failing addresses without aborting the loop."""
+    client = Client.init(tmp_path / "home")
+    root = tmp_path / "docs"
+    root.mkdir()
+    now_dt = datetime(2026, 11, 20, tzinfo=UTC)
+
+    # Create eligible own_work files carrying various email formats + noisy noreply/bot ones.
+    samples = {
+        "good.md": "Alice.Smith@Partner.EDU",
+        "idna.md": "Prof@MÜNCHEN.DE",
+        "noreply1.md": "noreply@example.com",
+        "noreply2.md": "no-reply+digest@example.com",
+        "donotreply.md": "do-not-reply@example.com",
+        "mailer.md": "mailer-daemon@example.com",
+        "postmaster.md": "postmaster@example.com",
+        "notify.md": "notifications@github.com",
+        "bounce.md": "bounce+123@lists.org",
+        "gh_noreply.md": "12345+dev@users.noreply.github.com",
+        "bot.md": "dependabot[bot]@example.com",
+        "malformed.md": "not an@email@bad",
+        "priv.md": "hidden@private.edu",
+    }
+    for name in samples:
+        (root / name).write_text(f"# {name}\n\nNotes.\n")
+    clutter_dir = root / "node_modules"
+    clutter_dir.mkdir()
+    (clutter_dir / "pkg.md").write_text("# Clutter\n\nPkg.\n")
+
+    idx = LocalIndex.for_client(client)
+    sid = idx.add_source(FolderConnector(root))
+    idx.scan([sid], process=True)
+    for name, addr in samples.items():
+        idx.store.x(
+            "UPDATE version SET extra = ?"
+            " WHERE item_id = (SELECT id FROM item WHERE source_id = ? AND key = ?)",
+            (f'{{"author_email": "{addr}"}}', sid, name),
+        )
+    idx.store.x(
+        "UPDATE version SET extra = ?"
+        " WHERE item_id = (SELECT id FROM item WHERE source_id = ? AND key = ?)",
+        ('{"author_email": "clutter@npm.org"}', sid, "node_modules/pkg.md"),
+    )
+
+    owner = "pid:" + "a" * 32
+    policy_doc = make_policy(
+        owner=owner,
+        rev=1,
+        key=client.device.device_key(),
+        updated_at=now_dt,
+        items={sid: {"priv.md": PRIVATE}},
+    )
+    policy = TrustPolicy.from_doc(policy_doc)
+    emails = idx.collaborator_emails(policy=policy)
+    assert emails == ["alice.smith@partner.edu", "prof@xn--mnchen-3ya.de"]
+
+    # Verify `_collect_known_tags()` loads TrustStore policy AND handles per-item exceptions.
+    client.device.config.setdefault("identity", {})["subject"] = owner
+    TrustStore(idx.store, owner, [client.device.device_key().public_bytes()]).save(policy_doc)
+    orig_email_id = packs.email_id
+
+    def flaky_email_id(addr: str) -> str:
+        if "partner.edu" in addr:
+            raise ValueError("simulated bad address")
+        return orig_email_id(addr)
+
+    monkeypatch.setattr("anagram.shell.ui.enclave.email_id", flaky_email_id)
+    tags = _collect_known_tags(client, idx)
+    assert packs.known_tag(orig_email_id("prof@xn--mnchen-3ya.de")) in tags
+    assert packs.known_tag(orig_email_id("hidden@private.edu")) not in tags
+    idx.close()
+    client.close()
+
+
+def test_consent_off_lock_agents_decide_serialization_and_401_session_clear(
+    tmp_path, monkeypatch
+) -> None:
+    """1. `EnclaveUI.consent()` runs off `ui.lock` under `_enclave_op_lock`.
+    2. `AgentsUI.decide(..., 'approve')` acquires `enclave.op_lock()` before mutating
+       enclave state.
+    3. `_map_ui_errors` clears the saved session and raises UIError(401, signin=True)
+       on EnclaveError(401)."""
+    stack = _V2Stack(tmp_path / "consentstack")
+    monkeypatch.setattr(
+        "anagram.shell.client.EnclaveMatching",
+        functools.partial(EnclaveMatching, connect=stack.connect),
+    )
+
+    kia = _UI(stack, "kia")
+    kia.json("PUT", "/api/enclave/setup", {"log_url": LOG_URL, "pins": stack.pins.to_json()})
+    kia.json("PUT", "/api/enclave/draft", _lines("Mass spec offer", "Cryo-EM want"))
+
+    entered = threading.Event()
+    release = threading.Event()
+    orig_consent = EnclaveMatching.consent
+
+    def slow_consent(self):
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return orig_consent(self)
+
+    monkeypatch.setattr(EnclaveMatching, "consent", slow_consent)
+    out: dict = {}
+    err: list[BaseException] = []
+
+    def do_consent():
+        try:
+            out["doc"] = kia.svc.enclave.consent()
+        except BaseException as exc:
+            err.append(exc)
+
+    t = threading.Thread(target=do_consent)
+    t.start()
+    assert entered.wait(timeout=5.0)
+
+    # `ui.lock` MUST be free during consent() HTTP fetch, while `_enclave_op_lock` is held!
+    assert kia.svc.lock.acquire(blocking=False), "consent() must not hold ui.lock"
+    kia.svc.lock.release()
+    assert not kia.svc.enclave._enclave_op_lock.acquire(blocking=False)
+
+    # Verify AgentsUI.decide(..., 'approve') blocks on enclave.op_lock() while consent holds it!
+    decide_done = threading.Event()
+    decide_err: list[BaseException] = []
+
+    def do_decide():
+        try:
+            kia.svc.agents.decide("nonexistent-edit-id", {"action": "approve"})
+        except BaseException as exc:
+            decide_err.append(exc)
+        finally:
+            decide_done.set()
+
+    t_dec = threading.Thread(target=do_decide)
+    t_dec.start()
+    time.sleep(0.05)
+    assert not decide_done.is_set(), (
+        "AgentsUI.decide('approve') must serialize on enclave.op_lock()"
+    )
+
+    release.set()
+    t.join(timeout=5.0)
+    t_dec.join(timeout=5.0)
+    assert not err, err
+    assert out["doc"]["statement_hash"]
+    assert decide_err and isinstance(decide_err[0], UIError)
+
+    # Verify `_map_ui_errors` clears the saved session and raises UIError(401, signin=True).
+    cleared = False
+
+    def spy_clear(_ks):
+        nonlocal cleared
+        cleared = True
+
+    monkeypatch.setattr("anagram.shell.ui.enclave.clear_session", spy_clear)
+    raised: UIError | None = None
+    try:
+        with _map_ui_errors(kia.svc):
+            raise NodeHTTPError(401, "expired")
+    except UIError as exc:
+        raised = exc
+    assert cleared is True
+    assert raised is not None and raised.status == 401 and raised.extra == {"signin": True}

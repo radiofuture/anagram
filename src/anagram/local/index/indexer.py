@@ -229,7 +229,7 @@ class Indexer:
                     understand_done = u_report.done
             if done.done + done.skipped + done.retry or understand_done:
                 self._write_status(idx)
-        self._maybe_fire_work_indexed(progressed=understand_done > 0)
+        self._maybe_fire_work_indexed(progressed=done.done > 0 or understand_done > 0)
         return done.done + done.skipped + understand_done
 
     def status(self, idx: LocalIndex, *, last_cycle_at: float | None = None) -> dict:

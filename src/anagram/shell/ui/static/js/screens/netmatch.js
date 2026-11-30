@@ -902,6 +902,17 @@ function Item({ item, excluded }) {
 
 function View() {
   const state = useResource(STATE, { topics: ['enclave.changed'] });
+  const markedRef = useRef('');
+  const revealKey = (state.data.value?.cards || [])
+    .filter((c) => c.kind === 'reveal')
+    .map((c) => c.id || '')
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!revealKey || revealKey === markedRef.current) return;
+    markedRef.current = revealKey;
+    mutate('POST', '/api/enclave/reveals/seen', {}, { invalidate: [SUMMARY] }).catch(() => {});
+  }, [revealKey]);
   return html`
     <${Screen} title=${t('netmatch.title')} resources=${[state]}>
       ${() => {

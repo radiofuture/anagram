@@ -115,13 +115,15 @@ function EnclaveAlert({ summary }) {
     detail = t('home.enclave_proposals_detail');
   }
 
+  const actionLabel = t(needsReapproval ? 'home.enclave_review_release' : 'home.enclave_open');
+
   return html`
     <article class="ag-match ag-home-enclave" aria-labelledby="home-enclave-title">
       <p class="ag-match-label">${t('home.enclave_label')}</p>
       <h2 class="ag-match-name" id="home-enclave-title">${heading}</h2>
       <p class="ag-match-where">${detail}</p>
       <div class="rf-ui-actions ag-match-actions">
-        <a class="rf-ui-button" href=${href('netmatch')}>${t(needsReapproval ? 'home.enclave_review_release' : 'home.enclave_open')}</a>
+        <a class="rf-ui-button" href=${href('netmatch')}>${actionLabel}</a>
       </div>
     </article>`;
 }
@@ -147,9 +149,6 @@ function View() {
   return html`
     <${Screen} title=${title} resources=${[sources]}>
       ${() => {
-        if (empty) return html`<${First} />`;
-        const open = newest(optional(proposals) || []);
-        const lead = open[0] || null;
         const enclaveSummary = optional(enclave);
         const hasEnclaveAlert = Boolean(
           enclaveSummary &&
@@ -157,6 +156,13 @@ function View() {
               (enclaveSummary.open_proposals || 0) > 0 ||
               (enclaveSummary.unread_reveals || 0) > 0),
         );
+        if (empty) {
+          return html`
+            ${hasEnclaveAlert && html`<${EnclaveAlert} summary=${enclaveSummary} />`}
+            <${First} />`;
+        }
+        const open = newest(optional(proposals) || []);
+        const lead = open[0] || null;
         if (proposals.data.value !== null && seen.current === null) seen.current = lead ? lead.id : '';
         const fresh = lead !== null && seen.current !== null && seen.current !== lead.id;
         // The lead panel says the proposals; the rows say the rest.

@@ -56,6 +56,7 @@ from anagram.network.matching.enclave.archive import BLOB_KEY
 from anagram.network.matching.enclave.funnel import ComputedSweep, EngineFactory, SweepPlan
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
 from anagram.network.matching.enclave.instance import RENEW_COOLDOWN, EnclaveInstance
+from anagram.network.matching.enclave.ledger import cut
 from anagram.network.matching.enclave.real_engines import engines_from_env
 from anagram.network.matching.enclave.state import Host, Release, Role
 from anagram.network.matching.hosting.clients import (
@@ -77,6 +78,7 @@ TICK_SECONDS = 2.0
 SWEEP_FAIL_COOLDOWN = 30  # minimum seconds before respawning a failing background sweep
 MAX_UPGRADE_REQUEST_BYTES = 256 * 1024
 MAX_UPGRADE_READY_BYTES = 64 * 1024
+PREJUDGE_INTERVAL = 300  # minimum seconds between background pre-judge passes
 RECORD_AAD = b"anagram/v1/enclave/simulated-record"
 log = logging.getLogger("anagram.services.enclave")
 
@@ -323,6 +325,19 @@ class EnclaveHost:
     _sweep_ledger_ref: object | None = field(default=None, init=False, repr=False)
     _sweep_state_gen: int | None = field(default=None, init=False, repr=False)
     _last_sweep_failure: int | None = field(default=None, init=False, repr=False)
+    _prejudge_in_flight: bool = field(default=False, init=False, repr=False)
+    _prejudge_thread: threading.Thread | None = field(default=None, init=False, repr=False)
+    _prejudge_cancel: threading.Event = field(
+        default_factory=threading.Event, init=False, repr=False
+    )
+    _prejudge_ledger_ref: object | None = field(default=None, init=False, repr=False)
+    _prejudge_state_gen: int | None = field(default=None, init=False, repr=False)
+    _prejudge_day: int | None = field(default=None, init=False, repr=False)
+    _last_prejudge_at: int | None = field(default=None, init=False, repr=False)
+    _prejudged_state: dict[str, tuple[str, str]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _prejudged_state_gen: int | None = field(default=None, init=False, repr=False)
     _closing: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -489,17 +504,37 @@ class EnclaveHost:
                 signed_now = self.instance.tick_host()
                 if self.instance.role != Role.HOLDER and self._pending_upgrade_ready is not None:
                     self._pending_upgrade_ready = None
+                self._prune_prejudged_state_locked()
                 self._cancel_stale_sweep_locked()
-                if signed_now is not None and not self._closing and not self._sweep_in_flight:
+                self._cancel_stale_prejudge_locked(signed_now)
+                if self.instance.state_gen != self._prejudged_state_gen:
+                    self._prejudged_state.clear()
+                    self._prejudged_state_gen = self.instance.state_gen
+                if (
+                    signed_now is not None
+                    and not self._closing
+                    and not self._sweep_in_flight
+                    and not self._prejudge_in_flight
+                ):
                     effective_now = max(signed_now, self.instance.host.clock())
                     in_backoff = (
                         self._last_sweep_failure is not None
                         and effective_now - self._last_sweep_failure < SWEEP_FAIL_COOLDOWN
                     )
+                    launched_sweep = False
                     if not in_backoff:
                         plan = self.instance.prepare_sweep(signed_now)
                         if plan is not None:
                             self._launch_sweep_locked(plan)
+                            launched_sweep = True
+                    if not launched_sweep and (
+                        self._last_prejudge_at is None
+                        or effective_now - self._last_prejudge_at >= PREJUDGE_INTERVAL
+                    ):
+                        pre = self.instance.prepare_prejudge(signed_now, self._prejudged_state)
+                        if pre is not None:
+                            pre_plan, peer_fp = pre
+                            self._launch_prejudge_locked(pre_plan, peer_fp)
             else:
                 self.instance.tick()
             self.save()
@@ -515,6 +550,42 @@ class EnclaveHost:
             or inst.state_gen != self._sweep_state_gen
         ):
             self._sweep_cancel.set()
+
+    def _prune_prejudged_state_locked(self) -> None:
+        """Immediately purge erased/withdrawn/expired subjects from in-RAM
+        `_prejudged_state` (spec/enclave-trust.md 7.1)."""
+        if not self._prejudged_state:
+            return
+        if not isinstance(self.instance, EnclaveInstance):
+            self._prejudged_state.clear()
+            return
+        inst = self.instance
+        if inst.role != Role.WRITER or inst.journal is None:
+            self._prejudged_state.clear()
+            return
+        subjects = inst.journal.ledger.subjects
+        for subj in list(self._prejudged_state):
+            rec = subjects.get(subj)
+            if rec is None or rec.pack is None:
+                del self._prejudged_state[subj]
+
+    def _cancel_stale_prejudge_locked(self, signed_now: int | None = None) -> None:
+        if not self._prejudge_in_flight or not isinstance(self.instance, EnclaveInstance):
+            return
+        inst = self.instance
+        at_cut = (
+            signed_now is not None
+            and self._prejudge_day is not None
+            and signed_now >= cut(self._prejudge_day)
+        )
+        if (
+            at_cut
+            or inst.role != Role.WRITER
+            or inst.journal is None
+            or inst.journal.ledger is not self._prejudge_ledger_ref
+            or inst.state_gen != self._prejudge_state_gen
+        ):
+            self._prejudge_cancel.set()
 
     def _launch_sweep_locked(self, plan: SweepPlan) -> None:
         self._sweep_in_flight = True
@@ -538,6 +609,30 @@ class EnclaveHost:
             plan.wipe()
             raise
 
+    def _launch_prejudge_locked(self, plan: SweepPlan, peer_fp: str) -> None:
+        self._prejudge_in_flight = True
+        self._prejudge_ledger_ref = plan.ledger_ref
+        self._prejudge_state_gen = plan.state_gen
+        self._prejudge_day = plan.day
+        self._prejudge_cancel.clear()
+        thread = threading.Thread(
+            target=self._run_prejudge,
+            args=(plan, peer_fp),
+            name="anagram-enclave-prejudge",
+            daemon=True,
+        )
+        self._prejudge_thread = thread
+        try:
+            thread.start()
+        except BaseException:
+            self._prejudge_in_flight = False
+            self._prejudge_thread = None
+            self._prejudge_ledger_ref = None
+            self._prejudge_state_gen = None
+            self._prejudge_day = None
+            plan.vector_snapshot.wipe()
+            raise
+
     def _run_sweep(self, plan: SweepPlan) -> None:
         computed: ComputedSweep | None = None
         failed = False
@@ -551,7 +646,9 @@ class EnclaveHost:
             with self.lock:
                 try:
                     if computed is not None and not self._closing:
-                        self.instance.commit_sweep(plan, computed)
+                        committed = self.instance.commit_sweep(plan, computed)
+                        if committed:
+                            self._prejudged_state.clear()
                     else:
                         self.instance.purge_erased_vectors(plan)
                 except Exception:
@@ -576,10 +673,58 @@ class EnclaveHost:
                         except Exception:
                             log.warning("enclave host save after sweep failed", exc_info=True)
 
+    def _run_prejudge(self, plan: SweepPlan, peer_fp: str) -> None:
+        computed: ComputedSweep | None = None
+        try:
+            computed = self.instance.matching.match.compute_sweep(
+                plan, cancel=self._prejudge_cancel
+            )
+        except Exception:
+            log.warning("enclave background pre-judge failed", exc_info=True)
+        finally:
+            plan.vector_snapshot.wipe()
+            with self.lock:
+                try:
+                    if computed is not None and not self._closing:
+                        done = self.instance.commit_prejudge(plan, computed)
+                        if done is not None:
+                            for subj in done:
+                                self._prejudged_state[subj] = (plan.digests[subj], peer_fp)
+                    else:
+                        self.instance.purge_erased_vectors(plan)
+                except Exception:
+                    log.warning("enclave pre-judge commit failed", exc_info=True)
+                finally:
+                    self._prune_prejudged_state_locked()
+                    self._prejudge_in_flight = False
+                    self._prejudge_ledger_ref = None
+                    self._prejudge_state_gen = None
+                    self._prejudge_day = None
+                    now_mark = max(plan.now, self.instance.host.clock())
+                    self._last_prejudge_at = (
+                        now_mark
+                        if self._last_prejudge_at is None
+                        else max(self._last_prejudge_at, now_mark)
+                    )
+                    if not self._closing:
+                        try:
+                            self.save()
+                        except Exception:
+                            log.warning("enclave host save after pre-judge failed", exc_info=True)
+
     def wait_for_sweep(self, timeout: float = 10.0) -> bool:
         """Wait for any in-flight background sweep thread to complete."""
         with self.lock:
             thread = self._sweep_thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        thread.join(timeout=timeout)
+        return not thread.is_alive()
+
+    def wait_for_prejudge(self, timeout: float = 10.0) -> bool:
+        """Wait for any in-flight background pre-judge thread to complete."""
+        with self.lock:
+            thread = self._prejudge_thread
         if thread is None or thread is threading.current_thread():
             return True
         thread.join(timeout=timeout)
@@ -630,6 +775,7 @@ class EnclaveHost:
                 msg = self.instance.hand_off(document, self.instance.release.entry, standby=True)
             finally:
                 self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
             self.save()
             return msg
 
@@ -642,6 +788,7 @@ class EnclaveHost:
                 self.instance.finish_hand_off(sid)
             finally:
                 self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
             self.save()
 
     # ---- rolling upgrade handoff (5.3) -------------------------------------
@@ -720,6 +867,7 @@ class EnclaveHost:
                 msg = self.instance.hand_off(document, release, standby=False)
             finally:
                 self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
             self.save()
             return msg
 
@@ -732,18 +880,23 @@ class EnclaveHost:
                 self.instance.finish_hand_off()
             finally:
                 self._cancel_stale_sweep_locked()
+                self._cancel_stale_prejudge_locked()
             self.save()
             return sid
 
     def close(self) -> None:
-        """Cooperatively cancel/join any in-flight sweep, close HTTP clients
-        and judge resources, and drop any ephemeral in-RAM record."""
+        """Cooperatively cancel/join any in-flight sweep or pre-judge, close
+        HTTP clients and judge resources, and drop any ephemeral in-RAM record."""
         with self.lock:
             self._closing = True
             self._sweep_cancel.set()
+            self._prejudge_cancel.set()
             sweep_thread = self._sweep_thread
+            prejudge_thread = self._prejudge_thread
         if sweep_thread is not None and sweep_thread is not threading.current_thread():
             sweep_thread.join(timeout=10.0)
+        if prejudge_thread is not None and prejudge_thread is not threading.current_thread():
+            prejudge_thread.join(timeout=10.0)
         callbacks = list(self.closers)
         if self.standby_of is not None:
             callbacks.append(self.standby_of.close)

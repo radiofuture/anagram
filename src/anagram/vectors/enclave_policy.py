@@ -75,7 +75,12 @@ def outcome(case: dict[str, Any]) -> str:
     """The code that the policy checks give for a case, in rule order 9, 3."""
     try:
         check_cloud(case["profile"], case["cloud"], case["cpu"], case["production"])
-        check_policy(case["profile"], case["cpu"], case["gpu"])
+        check_policy(
+            case["profile"],
+            case["cpu"],
+            case["gpu"],
+            require_gcp_gpu_claims=False,
+        )
     except Refused as exc:
         return exc.code
     return "ok"

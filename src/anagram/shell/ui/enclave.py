@@ -634,7 +634,8 @@ class EnclaveUI:
                         c.enclave.run(
                             private_items=lambda: _private_items(
                                 idx, policy, candidate_ids=c.enclave.basis_item_ids()
-                            )
+                            ),
+                            use_jitter=not _is_simulated(c.enclave) and self.ui.transport is None,
                         )
                         after = (c.enclave.status(), c.enclave.summary())
                         changed = after != before

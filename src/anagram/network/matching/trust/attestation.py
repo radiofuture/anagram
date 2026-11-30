@@ -165,13 +165,20 @@ def verify_evidence(
     _check_collateral(cpu, now)
 
     # Rule 3: policy bits.
-    check_policy(doc["profile"], cpu, gpu)
+    check_policy(doc["profile"], cpu, gpu, reference=ref.get("reference"))
 
     # Rule 2: TCB floor (release floor, raised by enclave_floor entries).
     _check_floor(effective_floor(release, doc["profile"], view, roots), cpu, gpu)
 
     # Rule 1: evidence -> reference values -> measurement.
     reference = evidence_object(cpu.get("reference") or {}, "reference")
+    if (
+        doc["profile"] == "gcp-cs"
+        and gpu is not None
+        and isinstance(ref.get("reference"), dict)
+        and "gpu_hwmodels" in ref["reference"]
+    ):
+        reference = {**reference, "gpu_hwmodels": gpu["hwmodels"]}
     try:
         measured = b.measurement(doc["profile"], reference).hex()
     except CanonicalError as exc:  # a reference with no canonical form

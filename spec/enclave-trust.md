@@ -1361,8 +1361,8 @@ sealed   = lp(canonical_json(header)) || nonce (12) ||
 digest   = SHA-256(sealed)
 ```
 
-`size` is one of a fixed list of buckets in the release (powers of two
-from 64 MiB) **(to confirm: bucket list from the sharding sizes)**. `body` is the
+`size` is one of a fixed list of buckets in the release (`1 MiB`, `4 MiB`,
+`16 MiB`, `64 MiB`, `256 MiB`, `512 MiB`). `body` is the
 canonical JSON of the state, defined with the service. The vector
 uses a 4,096-byte bucket.
 

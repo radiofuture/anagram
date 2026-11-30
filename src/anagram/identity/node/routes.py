@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, Body, Header
+from fastapi import APIRouter, Body, Header, Request
 
 from anagram.core.http import bearer, field
 from anagram.identity.node.orcid_signin import FlowStart
@@ -218,9 +218,10 @@ def _people_and_backup_routes(router: APIRouter, people, backups, subject_of: Su
 def member_check(identity, subject_of: SubjectOf) -> Callable[..., str]:
     """A route dependency: the request has the session of a member."""
 
-    def require_member(authorization: str | None = Header(default=None)) -> str:
+    def require_member(request: Request, authorization: str | None = Header(default=None)) -> str:
         subject = subject_of(authorization)
         identity.require_member(subject)
+        request.state.member_subject = subject
         return subject
 
     return require_member

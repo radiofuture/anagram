@@ -23,7 +23,7 @@ from anagram.network.matching.trust.logview import LogView
 
 EPOCH = 600  # 6.3: an epoch at each 10-minute boundary
 RENEW = 43_200  # a new lease every 12 hours
-SNAPSHOT_SIZES = (1 << 20, 1 << 22, 1 << 24, 1 << 26)  # size buckets (6.1)
+SNAPSHOT_SIZES = (1 << 20, 1 << 22, 1 << 24, 1 << 26, 1 << 28, 1 << 29)  # size buckets (6.1)
 
 
 class Role(StrEnum):

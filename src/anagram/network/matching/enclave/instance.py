@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import base64
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from anagram.core.canonical import JsonObject, canonical_json
@@ -83,6 +83,7 @@ from anagram.network.matching.trust.roots import Roots, quorum_times
 
 RENEW_COOLDOWN = 60  # minimum seconds between automatic renewal attempts
 HOLDER_PRUNE_GRACE = 6 * 3_600  # grace period past 24h lease expiry before pruning a dead standby
+PREJUDGE_CUT_MARGIN = 120  # stop launching pre-judge 2 min before 23:00 UTC cut
 
 
 @dataclass
@@ -417,6 +418,47 @@ class EnclaveInstance(HandoffSteps):
             ledger, now, day, self.journal, state_gen=self._state_gen
         )
 
+    def prepare_prejudge(
+        self,
+        now: int,
+        prejudged_state: Mapping[str, tuple[str, str]],
+    ) -> tuple[SweepPlan, str] | None:
+        """Capture an immutable `SweepPlan` under `EnclaveHost.lock` for
+        background pre-judging before `cut(day) - PREJUDGE_CUT_MARGIN`."""
+        if self.role != Role.WRITER or self.journal is None:
+            return None
+        ledger = self.journal.ledger
+        day = now // DAY + 1
+        if now >= cut(day) - PREJUDGE_CUT_MARGIN or str(day) in ledger.batches:
+            return None
+        return self.matching.prepare_prejudge(
+            ledger, now, day, self.journal, prejudged_state, state_gen=self._state_gen
+        )
+
+    def commit_prejudge(self, plan: SweepPlan, computed: ComputedSweep) -> set[str] | None:
+        """Fence-commit off-lock pre-judge results into `ledger.decided` and
+        `ledger.prejudged` without ever emitting proposals, writing slot
+        batches, or clearing `s.changed`."""
+        if computed.cancelled:
+            self.purge_erased_vectors(plan)
+            return None
+        if (
+            self.role != Role.WRITER
+            or self.journal is None
+            or self.journal is not plan.journal_ref
+            or self.journal.ledger is not plan.ledger_ref
+            or self._state_gen != plan.state_gen
+        ):
+            self.purge_erased_vectors(plan)
+            return None
+        ledger = self.journal.ledger
+        if str(plan.day) in ledger.batches:
+            self.purge_erased_vectors(plan)
+            return None
+        signed_now = self.signed.now(self.host.clock())
+        live_now = max(plan.now, signed_now) if signed_now is not None else plan.now
+        return self.matching.commit_prejudge(ledger, plan, computed, live_now)
+
     def purge_erased_vectors(self, plan: SweepPlan) -> None:
         """Purge any subject in `plan` that was erased/withdrawn/expired mid-sweep."""
         if self.journal is None:
@@ -474,6 +516,11 @@ class EnclaveInstance(HandoffSteps):
             return
         self.journal.ledger.max_seen = max(self.journal.ledger.max_seen, self.signed.max_seen)
         counter = self.journal.counter
+        refs = {
+            s.archive_id: s.archive_seq
+            for s in self.journal.ledger.subjects.values()
+            if s.archive_id is not None and s.archive_seq > 0
+        }
         sealed = self.journal.seal(counter, canonical_json(self.journal.ledger.to_json()))
         if holders is None:
             if latest:
@@ -517,6 +564,7 @@ class EnclaveInstance(HandoffSteps):
             raise
         if existed:
             self.host.disk[counter] = sealed
+        self.journal.record_archive_refs(counter, refs)
         self.journal.counter = counter + 1
         self.pending_epoch = entry
         self.last_digest = entry_digest(entry).hex()

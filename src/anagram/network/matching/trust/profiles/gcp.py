@@ -37,6 +37,10 @@ from cryptography.x509.oid import SignatureAlgorithmOID
 
 from anagram.core.canonical import JsonObject
 from anagram.network.formats.strict import Refused
+from anagram.network.matching.trust.policy import (
+    GCP_GPU_CC_FEATURES,
+    GCP_GPU_HWMODEL_PREFIX,
+)
 from anagram.network.matching.trust.profiles import Claims, evidence_object
 from anagram.network.matching.trust.profiles.amd import (
     _bit_string_unused,
@@ -63,6 +67,8 @@ _RSA_SHA256_ALG = bytes.fromhex("300d06092a864886f70d01010b0500")
 MAX_TOKEN = 64 * 1024
 TCB_REQUIRED = ("swversion", "tcb_evaluation_data_number", "tcb_status")
 REFERENCE_FIELDS = ("args", "env", "gpu", "hwmodel", "image_digest", "restart_policy", "swname")
+GPU_CC_FEATURES = GCP_GPU_CC_FEATURES
+GPU_HWMODEL_PREFIX = GCP_GPU_HWMODEL_PREFIX
 
 _B64URL = re.compile(r"\A[A-Za-z0-9_-]*\Z")
 _DIGITS = re.compile(r"\A[0-9]{1,9}\Z")

@@ -34,10 +34,12 @@ bytes the same receipt (8.5), and each try has a new nonce (9.3).
 
 from __future__ import annotations
 
+import math
 import secrets
 import threading
 import time
-from collections.abc import Callable, MutableMapping
+from collections import deque
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -58,6 +60,13 @@ RECEIPT_KEEP = 2 * DAY  # 4.4: the node keeps each receipt for 48 hours
 TICK_SECONDS = 60.0
 RESTART_WAIT = 10.0  # seconds; less than the app's request timeout (30 s)
 RETRY_STEPS = (0.2, 0.5, 1.0, 2.0)  # seconds between two tries; the last one repeats
+DEFAULT_WRITE_LIMIT = (60, 60)  # 60 write requests per 60s window per member
+DEFAULT_READ_LIMIT = (300, 60)  # 300 read requests per 60s window per member
+DEFAULT_RATE_LIMITS: dict[str, tuple[int, int]] = {
+    "read": DEFAULT_READ_LIMIT,
+    "write": DEFAULT_WRITE_LIMIT,
+}
+MAX_LIMITER_BUCKETS = 10_000  # hard cap on tracked keys to bound RAM
 
 
 class EnclaveUnavailable(Exception):
@@ -281,23 +290,108 @@ def _drop(table: MutableMapping[str, Any], old: Callable[[Any], bool]) -> None:
         del table[k]
 
 
+class RelayRateLimiter:
+    """Thread-safe bounded sliding-window rate limiter for `/enclave/*` routes
+    (spec/enclave-messages.md 9.1: HTTP `429` with `Retry-After`)."""
+
+    def __init__(
+        self,
+        limits: Mapping[str, tuple[int, int]] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        max_buckets: int = MAX_LIMITER_BUCKETS,
+    ) -> None:
+        self._limits = dict(DEFAULT_RATE_LIMITS if limits is None else limits)
+        self._clock = clock
+        self._max_buckets = max(1, max_buckets)
+        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, bucket: str, key: str) -> int | None:
+        """Record a hit for `(bucket, key)` and return `None` if allowed, or
+        integer `Retry-After` seconds (`>= 1`) when the limit is exceeded."""
+        spec = self._limits.get(bucket)
+        if spec is None:
+            return None
+        max_requests, window = spec
+        if max_requests <= 0 or window <= 0:
+            return max(1, int(window))
+        now = self._clock()
+        cutoff = now - window
+        bkey = (bucket, key)
+        with self._lock:
+            dq = self._buckets.get(bkey)
+            if dq is not None:
+                while dq and dq[0] <= cutoff:
+                    dq.popleft()
+                # Refresh recency order for true LRU eviction when max_buckets is saturated.
+                del self._buckets[bkey]
+                self._buckets[bkey] = dq
+                if len(dq) >= max_requests:
+                    return max(1, math.ceil((dq[0] + window) - now))
+                dq.append(now)
+                return None
+            if len(self._buckets) >= self._max_buckets:
+                stale = [
+                    k
+                    for k, entries in self._buckets.items()
+                    if not entries or entries[-1] <= now - self._limits[k[0]][1]
+                ]
+                for k in stale:
+                    del self._buckets[k]
+                if len(self._buckets) >= self._max_buckets:
+                    del self._buckets[next(iter(self._buckets))]
+            self._buckets[bkey] = deque([now])
+            return None
+
+
+def _default_key(request: Request) -> str:
+    subj = getattr(request.state, "member_subject", None)
+    if isinstance(subj, str) and subj:
+        return subj
+    return request.client.host if request.client is not None else "unknown"
+
+
+def _enforce_rate_limit(
+    limiter: RelayRateLimiter,
+    resolve_key: Callable[[Request], str],
+    bucket: str,
+    request: Request,
+) -> None:
+    retry_after = limiter.check(bucket, resolve_key(request))
+    if retry_after is not None:
+        raise HTTPException(
+            429,
+            "rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def enclave_router(
     relay: EnclaveRelay,
     network_info: Callable[[], JsonObject | None] | JsonObject | None = None,
+    *,
+    key_fn: Callable[[Request], str] | None = None,
+    limits: Mapping[str, tuple[int, int]] | None = None,
 ) -> APIRouter:
     """The app-facing routes. The node shell mounts them behind member
-    sign-in (9.1: `401` without a session, `403` for a non-member)."""
+    sign-in (9.1: `401` without a session, `403` for a non-member, `429`
+    with `Retry-After` on burst abuse)."""
     router = APIRouter(prefix="/enclave")
+    limiter = RelayRateLimiter(limits, clock=relay.timer)
+    resolve_key = key_fn or _default_key
 
     @router.get("/network")
-    def network() -> JsonObject:
+    def network(request: Request) -> JsonObject:
+        _enforce_rate_limit(limiter, resolve_key, "read", request)
         info = network_info() if callable(network_info) else network_info
         if info is None:
             raise HTTPException(404, "network discovery not configured")
         return info
 
     @router.get("/attestation")
-    def attestation() -> JsonObject:
+    def attestation(request: Request) -> JsonObject:
+        _enforce_rate_limit(limiter, resolve_key, "read", request)
         try:
             return relay.attestation()
         except EnclaveUnavailable as exc:
@@ -305,6 +399,7 @@ def enclave_router(
 
     @router.post("/{name}", status_code=202)
     async def post(name: str, request: Request) -> Response:
+        _enforce_rate_limit(limiter, resolve_key, "write", request)
         if name not in CLASSES:
             raise HTTPException(404)
         body = await request.body()
@@ -319,7 +414,8 @@ def enclave_router(
         return Response(status_code=202)
 
     @router.get("/receipts/{digest}")
-    def receipt(digest: str) -> Response:
+    def receipt(digest: str, request: Request) -> Response:
+        _enforce_rate_limit(limiter, resolve_key, "read", request)
         if not HEX32.match(digest):
             raise HTTPException(400)
         try:
@@ -329,7 +425,8 @@ def enclave_router(
         return Response(raw, media_type="application/octet-stream")
 
     @router.get("/slots/{address}")
-    def slot(address: str) -> Response:
+    def slot(address: str, request: Request) -> Response:
+        _enforce_rate_limit(limiter, resolve_key, "read", request)
         if not HEX32.match(address):
             raise HTTPException(400)
         return Response(relay.slot(address), media_type="application/octet-stream")

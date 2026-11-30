@@ -1,7 +1,7 @@
 """Two-tier sealed Tier-2 archive store (spec/pack-v2.md section 5).
 
 Immutable blobs keyed by `f"{archive_id}.{seq:012d}"` live on untrusted host
-disk (`Host.blobs` / `DiskBlobs`), padded to power-of-2 buckets (4 KiB..4 MiB)
+disk (`Host.blobs` / `DiskBlobs`), padded to power-of-2 buckets (4 KiB..16 MiB)
 and encrypted with ChaCha20-Poly1305 under each subject's per-archive random
 32-byte `archive_subkey` stored in the Hot Ledger.
 
@@ -46,8 +46,8 @@ from anagram.network.matching.enclave.ledger import Subject
 from anagram.network.matching.enclave.vector_index import Int8Array, int8_matrix
 
 TAG_ARCHIVE_AAD = "anagram/v1/enclave/archive"
-# Power-of-2 padding buckets from 4 KiB to 4 MiB inclusive.
-ARCHIVE_BUCKETS: tuple[int, ...] = tuple(1 << k for k in range(12, 23))
+# Power-of-2 padding buckets from 4 KiB to 16 MiB inclusive.
+ARCHIVE_BUCKETS: tuple[int, ...] = tuple(1 << k for k in range(12, 25))
 BLOB_KEY = re.compile(r"^([0-9a-f]{32})\.([0-9]{12})$")
 AEAD_TAG_LEN = 16
 _C2_BLOB_FIELDS = frozenset({"cards", "dim", "embed_digest", "vectors_b64"})
@@ -96,7 +96,7 @@ def archive_aad(
 
 
 def choose_bucket(plaintext_len: int) -> int:
-    """Smallest power-of-2 bucket (4 KiB..4 MiB) holding `u32(len) || plaintext`."""
+    """Smallest power-of-2 bucket (4 KiB..16 MiB) holding `u32(len) || plaintext`."""
     for bucket in ARCHIVE_BUCKETS:
         if plaintext_len + 4 <= bucket:
             return bucket

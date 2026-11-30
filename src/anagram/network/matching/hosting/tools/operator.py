@@ -57,7 +57,12 @@ from anagram.network.matching.trust.lines import (
     line_writer,
 )
 from anagram.network.matching.trust.logview import LogView
-from anagram.network.matching.trust.profiles.gcp import PROFILE as GCP_PROFILE
+from anagram.network.matching.trust.profiles.gcp import (
+    GPU_HWMODEL_PREFIX,
+)
+from anagram.network.matching.trust.profiles.gcp import (
+    PROFILE as GCP_PROFILE,
+)
 from anagram.network.matching.trust.release import (
     APP_VERSION,
     NOTICE,
@@ -300,6 +305,7 @@ def _build_gcp_reference(
     gpu: bool,
     swname: str,
     restart_policy: str,
+    gpu_hwmodels: Sequence[str] | None = None,
 ) -> JsonObject:
     if not _IMAGE_DIGEST_RE.match(image_digest):
         raise ValueError("image_digest must be 'sha256:<64 lowercase hex chars>'")
@@ -315,7 +321,7 @@ def _build_gcp_reference(
         raise ValueError("swname must be a non-empty string")
     if not isinstance(restart_policy, str) or not restart_policy.strip():
         raise ValueError("restart_policy must be a non-empty string")
-    return {
+    ref: JsonObject = {
         "args": args_list,
         "env": env_map,
         "gpu": bool(gpu),
@@ -324,6 +330,19 @@ def _build_gcp_reference(
         "restart_policy": restart_policy,
         "swname": swname,
     }
+    if gpu_hwmodels is not None:
+        if not gpu:
+            raise ValueError("gpu_hwmodels may only be set when gpu=True")
+        cleaned = sorted({m.strip() for m in gpu_hwmodels if isinstance(m, str) and m.strip()})
+        if not cleaned or any(
+            not m.startswith(GPU_HWMODEL_PREFIX) or len(m) <= len(GPU_HWMODEL_PREFIX)
+            for m in cleaned
+        ):
+            raise ValueError(
+                f"gpu_hwmodels must be non-empty strings starting with {GPU_HWMODEL_PREFIX!r}"
+            )
+        ref["gpu_hwmodels"] = cleaned
+    return ref
 
 
 def model_weights(descriptors: list[JsonObject]) -> list[JsonObject]:
@@ -657,6 +676,7 @@ class Operator:
         tcb_status: Sequence[str] = DEFAULT_GCP_TCB_STATUS,
         gpu_driver: str | None = None,
         gpu_vbios: str | None = None,
+        gpu_hwmodels: Sequence[str] | None = None,
         answer_day: int = 2,
         min_people: int = 2,
         min_nodes: int = 1,
@@ -706,6 +726,7 @@ class Operator:
             gpu=gpu,
             swname=swname,
             restart_policy=restart_policy,
+            gpu_hwmodels=gpu_hwmodels,
         )
         tcb_floor = _build_gcp_tcb_floor(
             swversion=swversion,

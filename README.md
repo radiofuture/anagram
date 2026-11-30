@@ -118,10 +118,12 @@ Join an invite-only community node run by your lab, consortium, or Radiofuture:
 2. **Join your community.** Open the invite link from your organizer (or paste
    it into Anagram) and save your **recovery kit** somewhere off your computer.
 3. **Connect your work locally.** Add folders, Git repos, Obsidian vaults,
-   Zotero libraries, Google Drive, Gmail, or Notion. Anagram runs a local model
-   via [Ollama](https://ollama.com) by default (or your own API key behind a
-   spend cap) and sorts files into **Your work**, **Reading**, **Confidential**,
-   and **Clutter**.
+   Zotero libraries, Google Drive, Gmail, or Notion. Anagram auto-detects local
+   models on your computer ([Ollama](https://ollama.com), LM Studio, or
+   `llama-server`, plus any local OpenAI-compatible server or optional API key
+   behind a spend cap)—and works out of the box in zero-setup basic mode if no
+   model is installed—sorting files into **Your work**, **Reading**,
+   **Confidential**, and **Clutter**.
 4. **Approve summaries and match.** Review and edit the short need/offer
    summaries drafted from **Your work**, verify your matching network's
    fingerprint in **Network matching**, and turn matching on.
@@ -171,7 +173,11 @@ consortium—with no dependency on Radiofuture:
    Confidential Space playbook—**Part A** stands up the transparency log,
    roster, and node admission lifecycle; **Part B** builds and launches the
    Intel TDX Confidential Space matching enclave with encrypted GCS snapshots
-   (starts cheap on CPU, flips to Confidential GPU when needed).
+   and zero-state-loss rolling upgrades. Starts cheap on CPU-only Intel TDX
+   (measured **~14 s/pair** on `c3-standard-4` with `CPU_SIMD=avx512`, plus
+   daytime background pre-judging—see
+   [measured benchmarks & scale buckets](docs/consortium.md#living-performance-buckets-cpu-first-daily-2300-utc-sweep))
+   and flips to Confidential H100 GPU when needed.
 3. **Add independent witnesses and rebuilders:** Have partner institutions run
    standalone witnesses (`deploy/compose.witness.yaml`) and independently
    reproduce and sign enclave image releases so no single operator can rewrite

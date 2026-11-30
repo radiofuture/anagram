@@ -678,13 +678,15 @@ size, see the living Performance Buckets table in
 | `EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Baked into `ANAGRAM_ENCLAVE_EMBED_MODEL`. Any ONNX embedding model supported by `fastembed` (e.g., `BAAI/bge-base-en-v1.5` or `BAAI/bge-large-en-v1.5`). |
 | `EMBED_DIM` | `384` | Baked into `ANAGRAM_ENCLAVE_EMBED_DIM` (valid `1..16384`; `768` for `bge-base`, `1024` for `bge-large`). Verified fail-closed during `docker build` and at runtime. |
 | `EMBED_MODEL_SHA256` | *(required in prod)* | Deterministic directory fingerprint (`sha256:...`) of `/models/embed`. |
-| `JUDGE_MODEL` | `Qwen2.5-3B-Instruct-Q4_K_M` | Baked into `ANAGRAM_ENCLAVE_JUDGE_MODEL`. Release descriptor name for the stage-2 LLM judge (e.g., `Qwen2.5-14B-Instruct-Q4_K_M` or `Qwen2.5-32B-Instruct-Q4_K_M`). |
+| `SCREEN_MODEL` / `SCREEN_MODEL_SHA256` | *(disabled)* | Optional Stage-1.5 CPU ONNX cross-encoder reranker (e.g., `Xenova/ms-marco-MiniLM-L-6-v2`) baked into `/models/screen` and pinned via `--screen-model` / `--screen-digest` on `anagram enclave release`. |
+| `SCREEN_TOP_K` | `12` | Baked into `ANAGRAM_ENCLAVE_SCREEN_TOP_K` (valid `1..200`). Maximum candidate peers per researcher retained by the Stage-1.5 reranker before the Stage-2 LLM judge (used only when `SCREEN_MODEL` is set). |
+| `JUDGE_MODEL` | `Qwen2.5-3B-Instruct-Q4_K_M` | Baked into `ANAGRAM_ENCLAVE_JUDGE_MODEL`. Release descriptor name for the stage-2 LLM judge (e.g., `Qwen2.5-7B-Instruct-Q4_K_M`, `Qwen2.5-14B-Instruct-Q4_K_M`, or `Qwen2.5-32B-Instruct-Q4_K_M`). |
 | `JUDGE_MODEL_URL` / `JUDGE_MODEL_SHA256` | Qwen2.5 3B GGUF | HTTPS URL and 64-hex SHA-256 of any `llama.cpp`-compatible GGUF model file. |
 | `JUDGE_CTX` | `8192` | Baked into `ANAGRAM_ENCLAVE_JUDGE_CTX` (valid `512..131072`). Context window for the stage-2 LLM judge; increase (e.g., `16384`) on larger RAM/GPU VMs if packs include rich archive context. |
 | `MIN_SCORE` | `0.30` | Baked into `ANAGRAM_ENCLAVE_MIN_SCORE` (valid `0.0..1.0`). Minimum Stage-1 cosine similarity required before a candidate pair can reach the Stage-2 LLM judge. |
 | `STAGE1_MAX_PEERS` | `30` | Baked into `ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS` (valid `1..500`). Maximum Stage-1 candidate peers forwarded per subject to the Stage-2 judge; tighten (e.g., `15`–`20`) to shorten sweeps on larger CPU-only consortia. |
 | `JUDGE_TIMEOUT` | `60.0` | Baked into `ANAGRAM_ENCLAVE_JUDGE_TIMEOUT` (valid `1.0..600.0` seconds). Per-pair Stage-2 judge timeout before failing closed on that pair. |
-| `CPU_SIMD` | `avx2` | Compile-time `llama-cpp-python` x86-64 SIMD target (`portable`, `avx2`, or `avx512`). Pass `--build-arg CPU_SIMD=avx512` on Intel TDX C3 (Sapphire Rapids) VMs for AVX-512 + AVX-512 VNNI; `portable` disables AVX2/FMA/F16C. Ignored when `ACCEL=cuda` or on non-x86-64 dev builds. |
+| `CPU_SIMD` | `avx2` | Compile-time `llama-cpp-python` x86-64 SIMD target (`portable`, `avx2`, or `avx512`). Pass `--build-arg CPU_SIMD=avx512` on Intel TDX C3 (Sapphire Rapids) VMs for AVX-512 + AVX-512 VNNI (builds cleanly even on AVX2 build hosts such as `e2-standard-2`); `portable` disables AVX2/FMA/F16C. Ignored when `ACCEL=cuda` or on non-x86-64 dev builds. |
 | `ACCEL` | `cpu` | `cpu` for Intel TDX CPU VMs (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=0`), or `cuda` for NVIDIA Confidential H100 GPU VMs (`ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1`). |
 
 Example build with a larger embedding model (`bge-large-en-v1.5`, 1024-dim), a

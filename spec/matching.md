@@ -85,12 +85,17 @@ change.
 
 For each candidate pair, one judge call reads both people's visible lines
 for the candidate types and gives `{"fit_a", "fit_b", "type"}`, where each
-fit is `fit` or `pass`. The enclave asks twice, with the order of the two
-people swapped. When the two answers do not agree, or when the returned
-`type` is not a candidate type for the pair, there is no decision
-(the audit counts it). The judge gives enums only, never free text. The
-enclave makes one decision for each pair and each material change of
-either pack.
+fit is `fit` or `pass`. When the first call cleanly returns a non-mutual
+decision (`fit_a` or `fit_b` is `pass`), the pair cannot be proposed
+regardless of the swapped order, so the enclave records that non-mutual
+decision without making a second call. When the first call is mutual
+(`fit_a` and `fit_b` are both `fit`), the enclave asks a second time with
+the order of the two people swapped. When the two answers do not agree, or
+when the returned `type` is not a candidate type for the pair, there is no
+decision (the audit counts it). The judge gives enums only, never free
+text. The enclave records one decision for each pair and each material
+change of either pack once the judge completes without a transient runtime
+or transport error.
 
 ### 3.4 Rules before a proposal
 

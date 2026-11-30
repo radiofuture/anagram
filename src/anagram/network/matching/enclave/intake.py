@@ -38,7 +38,7 @@ from anagram.network.formats.strict import (
     unpad,
 )
 from anagram.network.matching.enclave.archive import ArchiveStore
-from anagram.network.matching.enclave.funnel import line_digest
+from anagram.network.matching.enclave.funnel import Vectors, line_digest
 from anagram.network.matching.enclave.ledger import Ledger
 from anagram.network.matching.enclave.vector_index import VectorIndex
 from anagram.network.matching.trust.issuance import Issuance, check_join
@@ -71,6 +71,7 @@ class Gate:
     issuance_limit: int  # `new_members_per_month` of the network policy
     archive: ArchiveStore | None = None  # Tier-2 sealed archive store (pack.v2)
     vector_index: VectorIndex | None = None  # in-TEE quantized archive vector index
+    vectors: Vectors | None = None  # in-TEE Tier-1 line/reading vector cache
 
     @property
     def now(self) -> int:
@@ -184,6 +185,8 @@ def _take_pack(body: bytes, gate: Gate) -> None:
         or old.pack is None
         or line_digest(old.pack, old_root) != line_digest(stored_pack, new_root)
     )
+    if changed and gate.vectors is not None:
+        gate.vectors.purge_subject(subject)
     gate.ledger.keep_pack(
         subject,
         stored_pack,
@@ -222,6 +225,8 @@ def _take_withdrawal(body: bytes, gate: Gate) -> None:
         gate.archive.delete_archive(erased_archive)
     if gate.vector_index is not None:
         gate.vector_index.purge_subject(subject)
+    if gate.vectors is not None:
+        gate.vectors.purge_subject(subject)
 
 
 def take_known(body: bytes, gate: Gate) -> None:

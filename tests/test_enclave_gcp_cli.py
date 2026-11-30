@@ -975,12 +975,22 @@ def test_node_setup_preserves_gcp_cs_profile_and_suppresses_dev_banner(
 def test_dockerfile_enclave_security_invariants() -> None:
     text = (REPO_ROOT / "deploy" / "Dockerfile.enclave").read_text(encoding="utf-8")
     assert "ARG ACCEL=cpu" in text
+    assert "ARG CPU_SIMD=avx2" in text
+    assert "portable|avx2|avx512" in text
+    assert "-DGGML_AVX2=on -DGGML_FMA=on -DGGML_F16C=on" in text
+    assert "-DGGML_AVX512=on -DGGML_AVX512_VNNI=on" in text
     assert "ARG PYTHON_PATCH_VERSION=" in text
     assert "ARG EMBED_DIM=384" in text
     assert "ARG EMBED_MODEL_SHA256=" in text
-    assert "ARG JUDGE_CTX=4096" in text
+    assert "ARG JUDGE_CTX=8192" in text
+    assert "ARG MIN_SCORE=0.30" in text
+    assert "ARG STAGE1_MAX_PEERS=30" in text
+    assert "ARG JUDGE_TIMEOUT=60.0" in text
     assert 'ANAGRAM_ENCLAVE_EMBED_DIM="${EMBED_DIM}"' in text
     assert 'ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}"' in text
+    assert 'ANAGRAM_ENCLAVE_MIN_SCORE="${MIN_SCORE}"' in text
+    assert 'ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS="${STAGE1_MAX_PEERS}"' in text
+    assert 'ANAGRAM_ENCLAVE_JUDGE_TIMEOUT="${JUDGE_TIMEOUT}"' in text
     assert "factory is not simulated_engines" in text
     assert 'emb.embed("warmup")' in text
     assert "debugonly|never" in text

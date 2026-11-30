@@ -50,16 +50,28 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
+import threading
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto.hashing import tagged_hash
 from anagram.network.matching.enclave.decisions import Decisions, Row
-from anagram.network.matching.enclave.ledger import Ledger, pair_key
-from anagram.network.matching.enclave.vector_index import VectorIndex
+from anagram.network.matching.enclave.ledger import (
+    NOT_NOW_GAP,
+    Ledger,
+    decline_id,
+    pair_key,
+    tombstone_id,
+)
+from anagram.network.matching.enclave.vector_index import (
+    VectorIndex,
+    VectorIndexSnapshot,
+    VectorIndexView,
+)
 
 PROTOCOL_ID = "anagram_pack_match.v1"
 # The domain tag of the evidence hash of a decision row (spec/matching.md
@@ -68,10 +80,12 @@ TAG_EVIDENCE = "anagram/v1/room/evidence"
 INPUT_KEY = "pack"
 STAGE1_K = 50  # stage-1 default; the harness can override it
 MAX_REASONS = 4  # spec/enclave-messages.md 6.4
+MAX_JUDGE_READINGS = 10  # constant-size Stage-2 prompt bound for visible readings
 MAX_JUDGE_ARCHIVE_CARDS = 5  # constant-size Stage-2 prompt bound for Tier-2 archive cards
 # Positive cosine floors for complementarity Stage 1 tracks (Tracks B and C).
 TRACK_B_MIN_PROBLEM = 0.35
 TRACK_B_MAX_METHOD_SIM = 0.85
+TRACK_B_MAX_DIVERGENCE_PENALTY = 0.15
 TRACK_C_MIN_SCORE = 0.35
 # A waiting pair keeps its score in the sealed snapshot, and canonical JSON
 # has no floats, so the ledger keeps it in millionths.
@@ -240,35 +254,96 @@ def _unit_dot(u: tuple[float, ...], v: tuple[float, ...]) -> float:
 
 
 class Vectors:
-    """Line unit vectors made inside the enclave, cached by text or class+text.
+    """Thread-safe line unit vectors made inside the enclave, cached by text or
+    class+text with per-subject ownership tracking so erased subjects' Tier-1
+    texts and vectors are purged from RAM (`purge_subject`).
     Not state: a restart makes them again from the packs."""
 
     def __init__(self, embedder: Embedder) -> None:
         self.embedder = embedder
+        self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, ...]] = {}
+        self._by_subject: dict[str, set[str]] = {}
+        self._key_owners: dict[str, set[str]] = {}
 
-    def of(self, text: str) -> tuple[float, ...]:
-        vec = self._cache.get(text)
-        if vec is None:
-            vec = _unit(self.embedder.embed(text))
-            self._cache[text] = vec
-        return vec
+    def _track_locked(self, key: str, subject: str | None) -> None:
+        if subject is None:
+            return
+        self._by_subject.setdefault(subject, set()).add(key)
+        self._key_owners.setdefault(key, set()).add(subject)
 
-    def of_line(self, line: JsonObject) -> tuple[float, ...]:
+    def of(self, text: str, *, subject: str | None = None) -> tuple[float, ...]:
+        with self._lock:
+            vec = self._cache.get(text)
+            if vec is not None:
+                self._track_locked(text, subject)
+                return vec
+        computed = _unit(self.embedder.embed(text))
+        with self._lock:
+            vec = self._cache.setdefault(text, computed)
+            self._track_locked(text, subject)
+            return vec
+
+    def of_line(self, line: JsonObject, *, subject: str | None = None) -> tuple[float, ...]:
         cls = line.get("class")
         text: str = line["text"]
         key = f"[{cls}] {text}" if isinstance(cls, str) and cls else text
-        vec = self._cache.get(key)
-        if vec is None:
-            vec = _unit(self.embedder.embed_line(line))
-            self._cache[key] = vec
-        return vec
+        with self._lock:
+            vec = self._cache.get(key)
+            if vec is not None:
+                self._track_locked(key, subject)
+                return vec
+        computed = _unit(self.embedder.embed_line(line))
+        with self._lock:
+            vec = self._cache.setdefault(key, computed)
+            self._track_locked(key, subject)
+            return vec
 
-    def score(self, a: JsonObject, b: JsonObject) -> float:
-        return _unit_dot(self.of_line(a), self.of_line(b))
+    def score(
+        self,
+        a: JsonObject,
+        b: JsonObject,
+        *,
+        subject_a: str | None = None,
+        subject_b: str | None = None,
+    ) -> float:
+        return _unit_dot(self.of_line(a, subject=subject_a), self.of_line(b, subject=subject_b))
 
-    def score_text(self, first: str, second: str) -> float:
-        return _unit_dot(self.of(first), self.of(second))
+    def score_text(
+        self,
+        first: str,
+        second: str,
+        *,
+        subject_a: str | None = None,
+        subject_b: str | None = None,
+    ) -> float:
+        return _unit_dot(self.of(first, subject=subject_a), self.of(second, subject=subject_b))
+
+    def tracked_subjects(self) -> set[str]:
+        with self._lock:
+            return set(self._by_subject)
+
+    def purge_subject(self, subject: str) -> bool:
+        """Remove all Tier-1 cache entries owned solely by `subject`."""
+        with self._lock:
+            keys = self._by_subject.pop(subject, None)
+            if keys is None:
+                return False
+            for key in keys:
+                owners = self._key_owners.get(key)
+                if owners is not None:
+                    owners.discard(subject)
+                    if not owners:
+                        self._key_owners.pop(key, None)
+                        self._cache.pop(key, None)
+            return True
+
+    def clear(self) -> None:
+        """Drop all cached Tier-1 texts and vectors from RAM."""
+        with self._lock:
+            self._cache.clear()
+            self._by_subject.clear()
+            self._key_owners.clear()
 
 
 @dataclass(frozen=True)
@@ -293,6 +368,11 @@ class JointJudge(ABC):
     def decide(self, first: Side, second: Side, kinds: list[str]) -> JsonObject:
         """Return {"fit_a": "fit" | "pass", "fit_b": ..., "type": <kind>}."""
 
+    def decide_checked(self, first: Side, second: Side, kinds: list[str]) -> tuple[JsonObject, str]:
+        """Return `(verdict, status)` where `status` is `'ok'`, `'invalid_reply'`,
+        or `'transient_error'`. Default delegates to `decide()` for mock/simulated judges."""
+        return self.decide(first, second, kinds), "ok"
+
 
 @dataclass
 class Engines:
@@ -305,6 +385,7 @@ class Engines:
     vectors: Vectors
     judge: JointJudge
     min_score: float = 0.0
+    stage1_max_peers: int | None = None
 
 
 # The port: the `model` descriptors of a release -> its engines.
@@ -362,6 +443,162 @@ class Sweep:
     disagreements: int = 0
 
 
+@dataclass(frozen=True)
+class MayProposeSnapshot:
+    """Immutable read-only view of ledger proposal eligibility (`open_pairs`,
+    `declines`, `history`) for off-lock Stage-2 pre-filtering."""
+
+    open_pairs: frozenset[tuple[str, str, str]]
+    declines: dict[str, dict[str, int]]
+    history: dict[str, JsonObject]
+
+    @classmethod
+    def from_ledger(cls, ledger: Ledger) -> MayProposeSnapshot:
+        open_pairs = frozenset(
+            (min(p.a, p.b), max(p.a, p.b), p.type)
+            for p in ledger.pairs.values()
+            if p.state == "open"
+        )
+        declines = {k: dict(v) for k, v in ledger.declines.items()}
+        history = {k: dict(v) for k, v in ledger.history.items()}
+        return cls(open_pairs=open_pairs, declines=declines, history=history)
+
+    def _declined(self, decliner: str, other: str, kind: str, now: int) -> bool:
+        records = self.declines.get(tombstone_id(decliner), {})
+        expiry = records.get(decline_id(decliner, other, kind))
+        return expiry is not None and expiry > now
+
+    def may_propose(self, a: str, b: str, kind: str, now: int) -> bool:
+        lo, hi = (a, b) if a < b else (b, a)
+        if (lo, hi, kind) in self.open_pairs:
+            return False
+        if self._declined(a, b, kind, now) or self._declined(b, a, kind, now):
+            return False
+        h = self.history.get(pair_key(a, b, kind))
+        if h is None or h["outcome"] == "no":
+            return True
+        return bool(h["outcome"] == "not_now" and now - h["time"] >= NOT_NOW_GAP)
+
+
+@dataclass(frozen=True)
+class SweepPlan:
+    """Immutable snapshot captured under `EnclaveHost.lock` for off-lock sweep compute."""
+
+    day: int
+    now: int
+    journal_ref: object
+    ledger_ref: object
+    state_gen: int
+    parties: dict[str, Party]
+    changed: frozenset[str]
+    digests: dict[str, str]
+    decided: dict[str, list[str]]
+    may_propose: MayProposeSnapshot
+    vector_snapshot: VectorIndexSnapshot
+
+
+@dataclass
+class ComputedSweep:
+    """Off-lock Stage-1 + Stage-2 results ready for fenced commit under `EnclaveHost.lock`."""
+
+    decided_updates: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    rows: list[tuple[str, str, list[str], Row]] = field(default_factory=list)
+    mutual: list[tuple[str, str, list[str], str, dict[str, list[str]], float]] = field(
+        default_factory=list
+    )
+    retry_subjects: set[str] = field(default_factory=set)
+    disagreements: int = 0
+    transient_errors: int = 0
+    cancelled: bool = False
+
+
+def _select_diverse_top_k[T: tuple[Any, ...]](
+    found: list[T],
+    k: int,
+    parties: dict[str, Party],
+    peer_index: int,
+    *,
+    diverse: bool,
+) -> list[T]:
+    """Select up to `k` hits; when `diverse=True` (when `stage1_max_peers` is
+    active), pick round-robin across peer nodes so a single Sybil node with
+    `>= k` high-scoring members cannot crowd out honest institutions before
+    `_cap_user_candidates()` runs."""
+    if not diverse or len(found) <= k:
+        return sorted(found, reverse=True)[:k]
+    by_node: dict[str, list[T]] = {}
+    for item in found:
+        node_id = parties[str(item[peer_index])].node_id
+        by_node.setdefault(node_id, []).append(item)
+    for bucket in by_node.values():
+        bucket.sort(reverse=True)
+    ordered_nodes = sorted(by_node, key=lambda nid: (-float(by_node[nid][0][0]), nid))
+    picked: list[T] = []
+    round_idx = 0
+    while len(picked) < k:
+        added_any = False
+        for node_id in ordered_nodes:
+            bucket = by_node[node_id]
+            if round_idx < len(bucket):
+                picked.append(bucket[round_idx])
+                added_any = True
+                if len(picked) >= k:
+                    break
+        if not added_any:
+            break
+        round_idx += 1
+    return picked
+
+
+def _cap_user_candidates(
+    me_subject: str,
+    user_hits: Candidates,
+    parties: dict[str, Party],
+    max_peers: int,
+) -> Candidates:
+    """Cap one changed user's Stage-1 candidate peers to `max_peers` using
+    per-node round-robin fairness so a single Sybil node cannot crowd out
+    honest institutions."""
+    peer_best: dict[str, float] = {}
+    for (a, b, _kind), vals in user_hits.items():
+        peer = b if a == me_subject else a
+        top = max(score for score, _, _ in vals)
+        prev = peer_best.get(peer)
+        if prev is None or top > prev:
+            peer_best[peer] = top
+    if len(peer_best) <= max_peers:
+        return user_hits
+
+    by_node: dict[str, list[tuple[float, str]]] = {}
+    for peer, score in peer_best.items():
+        node_id = parties[peer].node_id
+        by_node.setdefault(node_id, []).append((score, peer))
+    for bucket in by_node.values():
+        bucket.sort(key=lambda item: (-item[0], item[1]))
+    ordered_nodes = sorted(by_node, key=lambda nid: (-by_node[nid][0][0], nid))
+
+    selected: set[str] = set()
+    round_idx = 0
+    while len(selected) < max_peers:
+        added_any = False
+        for node_id in ordered_nodes:
+            bucket = by_node[node_id]
+            if round_idx < len(bucket):
+                selected.add(bucket[round_idx][1])
+                added_any = True
+                if len(selected) >= max_peers:
+                    break
+        if not added_any:
+            break
+        round_idx += 1
+
+    return {
+        key: vals
+        for key, vals in user_hits.items()
+        if (key[1] if key[0] == me_subject else key[0]) in selected
+    }
+
+
 def _topic_ids(party: Party) -> frozenset[int]:
     raw = party.pack.get("topics")
     if not isinstance(raw, list):
@@ -414,7 +651,14 @@ class PackMatch:
 
     # Stage 1.
 
-    def stage1(self, parties: dict[str, Party], changed: set[str]) -> Candidates:
+    def stage1(
+        self,
+        parties: dict[str, Party],
+        changed: set[str],
+        *,
+        vector_index: VectorIndexView | None = None,
+        cancel: threading.Event | None = None,
+    ) -> Candidates:
         """Candidate (a, b, type) with a < b, each with its hits
         (score, owner of the line, line ID), best first.
 
@@ -427,16 +671,33 @@ class PackMatch:
           * changed evergreen archive cards -> eligible peers' active wants/blockers
           (never cross-matches dormant evergreen x evergreen pairs)
         """
+        vi: VectorIndexView | None = self.vector_index if vector_index is None else vector_index
+        max_peers = self.engines.stage1_max_peers
         hits: Candidates = {}
         for x in sorted(changed & set(parties)):
+            if cancel is not None and cancel.is_set():
+                return {}
             me = parties[x]
+            user_hits: Candidates = {}
             for kind in me.pack["charter"]["protocols"]:
+                if cancel is not None and cancel.is_set():
+                    return {}
                 for side, other in (("wants", "offers"), ("offers", "wants")):
-                    self._nearest(me, parties, side, other, kind, hits)
-                self._track_b_subproblems(me, parties, kind, hits)
-                self._track_c_negative_results(me, parties, kind, hits)
-                self._track_archive_from_active(me, parties, kind, hits)
-                self._track_archive_to_active(me, parties, kind, hits)
+                    self._nearest(me, parties, side, other, kind, user_hits)
+                self._track_b_subproblems(me, parties, kind, user_hits)
+                self._track_c_negative_results(me, parties, kind, user_hits)
+                self._track_archive_from_active(me, parties, kind, user_hits, vector_index=vi)
+                self._track_archive_to_active(me, parties, kind, user_hits, vector_index=vi)
+            valid_user_hits: Candidates = {}
+            for key, vals in user_hits.items():
+                a, b, _ = key
+                owners = {owner for _, owner, _ in vals}
+                if a in owners and b in owners:
+                    valid_user_hits[key] = vals
+            if max_peers is not None:
+                valid_user_hits = _cap_user_candidates(x, valid_user_hits, parties, max_peers)
+            for key, vals in valid_user_hits.items():
+                hits.setdefault(key, []).extend(vals)
         out: Candidates = {}
         for key, vals in hits.items():
             a, b, _ = key
@@ -445,15 +706,26 @@ class PackMatch:
                 out[key] = sorted(set(vals), reverse=True)
         return out
 
-    def _text_sim(self, first: str, second: str) -> float:
-        return self.engines.vectors.score_text(first, second)
+    def _text_sim(
+        self,
+        first: str,
+        second: str,
+        *,
+        subject_a: str | None = None,
+        subject_b: str | None = None,
+    ) -> float:
+        return self.engines.vectors.score_text(
+            first, second, subject_a=subject_a, subject_b=subject_b
+        )
 
-    def _anchor_line_id(self, text: str, vis_lines: list[JsonObject]) -> str:
+    def _anchor_line_id(
+        self, text: str, vis_lines: list[JsonObject], *, subject: str | None = None
+    ) -> str:
         """Pick the visible line ID closest to `text` (tie-break ascending ID)."""
         best = max(
             vis_lines,
             key=lambda ln: (
-                self._text_sim(text, str(ln["text"])),
+                self._text_sim(text, str(ln["text"]), subject_a=subject, subject_b=subject),
                 -ord(str(ln["id"])[0]),
                 ln["id"],
             ),
@@ -508,7 +780,7 @@ class PackMatch:
             best_p: tuple[str, str | None] | None = None
             for ma in me_probs:
                 for pa in p_probs:
-                    sim = self._text_sim(ma[0], pa[0])
+                    sim = self._text_sim(ma[0], pa[0], subject_a=me.subject, subject_b=p.subject)
                     if sim > best_sim:
                         best_sim, best_me, best_p = sim, ma, pa
             if best_sim < problem_floor or best_me is None or best_p is None:
@@ -516,18 +788,31 @@ class PackMatch:
             me_methods = self._approach_texts(me, p, me_vis, kind)
             p_methods = self._approach_texts(p, me, p_vis, kind)
             if me_methods and p_methods:
-                method_sim = max(self._text_sim(a, b) for a in me_methods for b in p_methods)
+                method_sim = max(
+                    self._text_sim(a, b, subject_a=me.subject, subject_b=p.subject)
+                    for a in me_methods
+                    for b in p_methods
+                )
                 if method_sim >= TRACK_B_MAX_METHOD_SIM:
                     continue
-                score = best_sim * (1.0 - 0.5 * max(0.0, method_sim))
+                div = max(0.0, method_sim) / TRACK_B_MAX_METHOD_SIM
+                score = best_sim * (1.0 - TRACK_B_MAX_DIVERGENCE_PENALTY * (div * div))
             else:
-                score = best_sim * 0.75
+                score = best_sim * (1.0 - TRACK_B_MAX_DIVERGENCE_PENALTY)
             me_lid = (
-                best_me[1] if best_me[1] is not None else self._anchor_line_id(best_me[0], me_vis)
+                best_me[1]
+                if best_me[1] is not None
+                else self._anchor_line_id(best_me[0], me_vis, subject=me.subject)
             )
-            p_lid = best_p[1] if best_p[1] is not None else self._anchor_line_id(best_p[0], p_vis)
+            p_lid = (
+                best_p[1]
+                if best_p[1] is not None
+                else self._anchor_line_id(best_p[0], p_vis, subject=p.subject)
+            )
             found.append((score, _topic_overlap(me_topics, p), p.subject, me_lid, p_lid))
-        for score, _overlap, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+        for score, _overlap, peer, me_lid, p_lid in _select_diverse_top_k(
+            found, self.k, parties, 2, diverse=self.engines.stage1_max_peers is not None
+        ):
             a, b = sorted((me.subject, peer))
             bucket = hits.setdefault((a, b, kind), [])
             bucket.append((score, me.subject, me_lid))
@@ -568,14 +853,18 @@ class PackMatch:
         for r in neg_readings:
             r_text = str(r["text"])
             for target in targets:
-                sim = self._text_sim(r_text, target[0])
+                sim = self._text_sim(
+                    r_text, target[0], subject_a=neg.subject, subject_b=tgt.subject
+                )
                 if sim > best_sim:
                     best_sim, best_neg, best_tgt = sim, r_text, target
         if best_sim < floor or best_tgt is None:
             return None
-        neg_lid = self._anchor_line_id(best_neg, neg_vis)
+        neg_lid = self._anchor_line_id(best_neg, neg_vis, subject=neg.subject)
         tgt_lid = (
-            best_tgt[1] if best_tgt[1] is not None else self._anchor_line_id(best_tgt[0], tgt_vis)
+            best_tgt[1]
+            if best_tgt[1] is not None
+            else self._anchor_line_id(best_tgt[0], tgt_vis, subject=tgt.subject)
         )
         return best_sim, neg_lid, tgt_lid
 
@@ -605,7 +894,9 @@ class PackMatch:
             rev = self._neg_bridge_best(p, me, p_vis, me_vis, kind, floor)
             if rev is not None:
                 found.append((rev[0], overlap, p.subject, rev[2], rev[1]))
-        for score, _overlap, peer, me_lid, p_lid in sorted(found, reverse=True)[: self.k]:
+        for score, _overlap, peer, me_lid, p_lid in _select_diverse_top_k(
+            found, self.k, parties, 2, diverse=self.engines.stage1_max_peers is not None
+        ):
             a, b = sorted((me.subject, peer))
             bucket = hits.setdefault((a, b, kind), [])
             bucket.append((score, me.subject, me_lid))
@@ -629,11 +920,15 @@ class PackMatch:
                     continue
                 overlap = _topic_overlap(me_topics, p)
                 for o in visible(p, me, other, kind):
-                    score = self.engines.vectors.score(line, o)
+                    score = self.engines.vectors.score(
+                        line, o, subject_a=me.subject, subject_b=p.subject
+                    )
                     if self.min_score > 0.0 and score < self.min_score:
                         continue
                     found.append((score, overlap, p.subject, o["id"]))
-            for score, _overlap, peer, peer_line in sorted(found, reverse=True)[: self.k]:
+            for score, _overlap, peer, peer_line in _select_diverse_top_k(
+                found, self.k, parties, 2, diverse=self.engines.stage1_max_peers is not None
+            ):
                 a, b = sorted((me.subject, peer))
                 bucket = hits.setdefault((a, b, kind), [])
                 bucket.append((score, me.subject, line["id"]))
@@ -649,10 +944,11 @@ class PackMatch:
         vis_wants = visible(me, peer, "wants", kind)
         vis_offers = visible(me, peer, "offers", kind)
         out: list[tuple[tuple[float, ...], str]] = [
-            (self.engines.vectors.of_line(ln), str(ln["id"])) for ln in vis_wants
+            (self.engines.vectors.of_line(ln, subject=me.subject), str(ln["id"]))
+            for ln in vis_wants
         ]
         out += [
-            (self.engines.vectors.of_line(ln), str(ln["id"]))
+            (self.engines.vectors.of_line(ln, subject=me.subject), str(ln["id"]))
             for ln in vis_offers
             if ln.get("class") == "problem"
         ]
@@ -662,7 +958,10 @@ class PackMatch:
                 if r.get("kind") == "stuck_on":
                     r_text = str(r["text"])
                     out.append(
-                        (self.engines.vectors.of(r_text), self._anchor_line_id(r_text, me_vis))
+                        (
+                            self.engines.vectors.of(r_text, subject=me.subject),
+                            self._anchor_line_id(r_text, me_vis, subject=me.subject),
+                        )
                     )
         return out
 
@@ -675,20 +974,28 @@ class PackMatch:
         archive_peers: dict[str, Party],
         same_node_peers: set[str],
         hits: Candidates,
+        *,
+        vector_index: VectorIndexView | None,
     ) -> None:
-        if self.vector_index is None or kind not in line["types"]:
+        if vector_index is None or kind not in line["types"]:
             return
         allowed = {s for s, p in archive_peers.items() if line in visible(me, p, side, kind)}
         if not allowed:
             return
-        q = self.engines.vectors.of_line(line)
-        found = self.vector_index.query(
+        q = self.engines.vectors.of_line(line, subject=me.subject)
+        subject_nodes = (
+            {s: archive_peers[s].node_id for s in allowed}
+            if self.engines.stage1_max_peers is not None
+            else None
+        )
+        found = vector_index.query(
             q,
             top_k=self.k,
             min_score=self._archive_floor(),
             kind=kind,
             allowed_subjects=allowed,
             same_node_subjects=same_node_peers & allowed,
+            subject_nodes=subject_nodes,
         )
         for score, peer_subj, card_id in found:
             a, b = sorted((me.subject, peer_subj))
@@ -702,17 +1009,20 @@ class PackMatch:
         parties: dict[str, Party],
         kind: str,
         hits: Candidates,
+        *,
+        vector_index: VectorIndexView | None = None,
     ) -> None:
         """Asymmetric sweep (active -> archive): changed `me`'s active wants and
         blockers query `VectorIndex` across eligible peers' evergreen archive cards."""
-        if self.vector_index is None or self.vector_index.card_count() == 0:
+        vi = self.vector_index if vector_index is None else vector_index
+        if vi is None or vi.card_count() == 0:
             return
         archive_peers = {
             p.subject: p
             for p in parties.values()
             if eligible(me, p)
             and both_allow(me, p, kind)
-            and self.vector_index.has_subject(p.subject)
+            and vi.has_subject(p.subject)
             and not _has_hidden_line_for(p, me)
         }
         if not archive_peers:
@@ -720,14 +1030,23 @@ class PackMatch:
         same_node_peers = {s for s, p in archive_peers.items() if p.node_id == me.node_id}
         for line in me.pack["lines"]["wants"]:
             self._query_archive_for_line(
-                me, line, "wants", kind, archive_peers, same_node_peers, hits
+                me, line, "wants", kind, archive_peers, same_node_peers, hits, vector_index=vi
             )
         for line in me.pack["lines"]["offers"]:
             if line.get("class") == "problem":
                 self._query_archive_for_line(
-                    me, line, "offers", kind, archive_peers, same_node_peers, hits
+                    me,
+                    line,
+                    "offers",
+                    kind,
+                    archive_peers,
+                    same_node_peers,
+                    hits,
+                    vector_index=vi,
                 )
-        self._query_archive_for_blockers(me, kind, archive_peers, same_node_peers, hits)
+        self._query_archive_for_blockers(
+            me, kind, archive_peers, same_node_peers, hits, vector_index=vi
+        )
 
     def _query_archive_for_blockers(
         self,
@@ -736,8 +1055,10 @@ class PackMatch:
         archive_peers: dict[str, Party],
         same_node_peers: set[str],
         hits: Candidates,
+        *,
+        vector_index: VectorIndexView | None,
     ) -> None:
-        if self.vector_index is None:
+        if vector_index is None:
             return
         blockers = [
             r
@@ -757,20 +1078,26 @@ class PackMatch:
         if not allowed:
             return
         floor = self._archive_floor()
+        subject_nodes = (
+            {s: archive_peers[s].node_id for s in allowed}
+            if self.engines.stage1_max_peers is not None
+            else None
+        )
         for reading in blockers:
             r_text = str(reading["text"])
-            found = self.vector_index.query(
-                self.engines.vectors.of(r_text),
+            found = vector_index.query(
+                self.engines.vectors.of(r_text, subject=me.subject),
                 top_k=self.k,
                 min_score=floor,
                 kind=kind,
                 allowed_subjects=allowed,
                 same_node_subjects=same_node_peers & allowed,
+                subject_nodes=subject_nodes,
             )
             for score, peer_subj, card_id in found:
                 peer_p = archive_peers[peer_subj]
                 me_vis = visible(me, peer_p, "wants", kind) + visible(me, peer_p, "offers", kind)
-                me_lid = self._anchor_line_id(r_text, me_vis)
+                me_lid = self._anchor_line_id(r_text, me_vis, subject=me.subject)
                 a, b = sorted((me.subject, peer_subj))
                 bucket = hits.setdefault((a, b, kind), [])
                 bucket.append((score, me.subject, me_lid))
@@ -782,11 +1109,14 @@ class PackMatch:
         parties: dict[str, Party],
         kind: str,
         hits: Candidates,
+        *,
+        vector_index: VectorIndexView | None = None,
     ) -> None:
         """Asymmetric sweep (archive -> active): changed `me`'s archive cards
         query eligible peers' Tier-1 active wants/blockers. Never cross-matches
         dormant `(evergreen x evergreen)` pairs."""
-        if self.vector_index is None or not self.vector_index.has_subject(me.subject):
+        vi = self.vector_index if vector_index is None else vector_index
+        if vi is None or not vi.has_subject(me.subject):
             return
         peers = [
             p
@@ -802,7 +1132,7 @@ class PackMatch:
             if not active:
                 continue
             q_vecs = [qv for qv, _ in active]
-            scored = self.vector_index.score_subject(
+            scored = vi.score_subject(
                 me.subject,
                 q_vecs,
                 kinds=[kind],
@@ -817,25 +1147,32 @@ class PackMatch:
                 if per_peer >= MAX_JUDGE_ARCHIVE_CARDS:
                     break
         found.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
-        for score, peer_subj, card_id, peer_lid in found[: self.k]:
+        selected_archive = (
+            _select_diverse_top_k(found, self.k, parties, 1, diverse=True)
+            if self.engines.stage1_max_peers is not None
+            else found[: self.k]
+        )
+        for score, peer_subj, card_id, peer_lid in selected_archive:
             a, b = sorted((me.subject, peer_subj))
             bucket = hits.setdefault((a, b, kind), [])
             bucket.append((score, me.subject, card_id))
             bucket.append((score, peer_subj, peer_lid))
 
     def _select_archive_cards(
-        self, me: Party, peer: Party, kinds: Sequence[str]
+        self,
+        me: Party,
+        peer: Party,
+        kinds: Sequence[str],
+        *,
+        vector_index: VectorIndexView | None = None,
     ) -> tuple[JsonObject, ...]:
         """Deterministically select up to `MAX_JUDGE_ARCHIVE_CARDS` (`<= 5`) of
         `me`'s visible archive cards matching `peer`'s active wants/blockers.
 
         Depends solely on `(me, peer, sorted(kinds))`, so the selected cards are
         identical regardless of `(a, b)` vs `(b, a)` judge swap order."""
-        if (
-            self.vector_index is None
-            or not self.vector_index.has_subject(me.subject)
-            or _has_hidden_line_for(me, peer)
-        ):
+        vi = self.vector_index if vector_index is None else vector_index
+        if vi is None or not vi.has_subject(me.subject) or _has_hidden_line_for(me, peer):
             return ()
         ordered_kinds = sorted(kinds)
         q_vecs: list[tuple[float, ...]] = []
@@ -844,7 +1181,7 @@ class PackMatch:
         if not q_vecs:
             return ()
         floor = self._archive_floor()
-        scored = self.vector_index.score_subject(
+        scored = vi.score_subject(
             me.subject,
             q_vecs,
             kinds=ordered_kinds,
@@ -860,23 +1197,111 @@ class PackMatch:
                     break
         return tuple(picked)
 
+    def _select_readings(
+        self,
+        me: Party,
+        peer: Party,
+        kinds: Sequence[str],
+        *,
+        peer_wants: tuple[JsonObject, ...],
+        peer_offers: tuple[JsonObject, ...],
+        peer_readings: tuple[JsonObject, ...],
+    ) -> tuple[JsonObject, ...]:
+        """Select up to `MAX_JUDGE_READINGS` (`<= 10`) visible readings of `me`,
+        ranked by max cosine similarity against `peer`'s visible lines and
+        readings with deterministic tie-breaking."""
+        ordered_kinds = sorted(kinds)
+        raw = visible_readings(me, peer, ordered_kinds)
+        if len(raw) <= MAX_JUDGE_READINGS:
+            return raw
+        peer_vecs = [
+            self.engines.vectors.of_line(ln, subject=peer.subject)
+            for ln in (*peer_wants, *peer_offers)
+        ]
+        peer_vecs += [
+            self.engines.vectors.of(str(r["text"]), subject=peer.subject) for r in peer_readings
+        ]
+        scored: list[tuple[float, str, str, int, JsonObject]] = []
+        for idx, reading in enumerate(raw):
+            r_text = str(reading["text"])
+            r_vec = self.engines.vectors.of(r_text, subject=me.subject)
+            best = max((_unit_dot(r_vec, pv) for pv in peer_vecs), default=0.0)
+            scored.append((-best, str(reading.get("kind", "")), r_text, idx, reading))
+        scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        return tuple(item[4] for item in scored[:MAX_JUDGE_READINGS])
+
     # Judge and rules.
 
-    def judge(self, a: Party, b: Party, kinds: list[str]) -> JsonObject | None:
-        """Ask twice with the order swapped; None if the orders disagree."""
+    def _build_sides(
+        self,
+        a: Party,
+        b: Party,
+        kinds: list[str],
+        *,
+        vector_index: VectorIndexView | None = None,
+    ) -> tuple[Side, Side]:
+        ordered_kinds = sorted(kinds)
+        wants_a = _unique(tuple(w for k in ordered_kinds for w in visible(a, b, "wants", k)))
+        offers_a = _unique(tuple(o for k in ordered_kinds for o in visible(a, b, "offers", k)))
+        wants_b = _unique(tuple(w for k in ordered_kinds for w in visible(b, a, "wants", k)))
+        offers_b = _unique(tuple(o for k in ordered_kinds for o in visible(b, a, "offers", k)))
+        raw_readings_a = visible_readings(a, b, ordered_kinds)
+        raw_readings_b = visible_readings(b, a, ordered_kinds)
+        readings_a = self._select_readings(
+            a,
+            b,
+            ordered_kinds,
+            peer_wants=wants_b,
+            peer_offers=offers_b,
+            peer_readings=raw_readings_b,
+        )
+        readings_b = self._select_readings(
+            b,
+            a,
+            ordered_kinds,
+            peer_wants=wants_a,
+            peer_offers=offers_a,
+            peer_readings=raw_readings_a,
+        )
+        cards_a = self._select_archive_cards(a, b, ordered_kinds, vector_index=vector_index)
+        cards_b = self._select_archive_cards(b, a, ordered_kinds, vector_index=vector_index)
+        return (
+            Side(wants_a, offers_a, readings_a, cards_a),
+            Side(wants_b, offers_b, readings_b, cards_b),
+        )
 
-        def side(me: Party, peer: Party) -> Side:
-            wants = tuple(w for k in kinds for w in visible(me, peer, "wants", k))
-            offers = tuple(o for k in kinds for o in visible(me, peer, "offers", k))
-            readings = visible_readings(me, peer, kinds)
-            archive_cards = self._select_archive_cards(me, peer, kinds)
-            return Side(_unique(wants), _unique(offers), readings, archive_cards)
-
-        sa, sb = side(a, b), side(b, a)
-        first = self.engines.judge.decide(sa, sb, kinds)
-        second = self.engines.judge.decide(sb, sa, kinds)
+    def _judge_checked(
+        self,
+        a: Party,
+        b: Party,
+        kinds: list[str],
+        *,
+        vector_index: VectorIndexView | None = None,
+        cancel: threading.Event | None = None,
+    ) -> tuple[JsonObject | None, str]:
+        """Order-swapped joint judge with early exit on clean non-mutual call 1
+        and structured error classification (`ok`, `invalid_reply`, `disagreement`,
+        `transient_error`, `cancelled`)."""
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
+        sa, sb = self._build_sides(a, b, kinds, vector_index=vector_index)
+        first, status1 = self.engines.judge.decide_checked(sa, sb, kinds)
+        if status1 != "ok":
+            return None, status1
+        if first["fit_a"] != "fit" or first["fit_b"] != "fit":
+            return first, "ok"
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
+        second, status2 = self.engines.judge.decide_checked(sb, sa, kinds)
+        if status2 != "ok":
+            return None, status2
         swapped = {"fit_a": second["fit_b"], "fit_b": second["fit_a"], "type": second["type"]}
-        return first if first == swapped else None
+        return (first, "ok") if first == swapped else (None, "disagreement")
+
+    def judge(self, a: Party, b: Party, kinds: list[str]) -> JsonObject | None:
+        """Ask with order swap for mutual matches; None on error or disagreement."""
+        verdict, _ = self._judge_checked(a, b, kinds)
+        return verdict
 
     def anonymous_enough(self, me: Party, parties: dict[str, Party], kind: str) -> bool:
         """Check that after my filters, the eligible set for the type holds
@@ -947,11 +1372,76 @@ class PackMatch:
 
     # The sweep.
 
+    def compute_sweep(
+        self,
+        plan: SweepPlan,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> ComputedSweep:
+        """Run Stage 1 + Stage 2 judge strictly off `EnclaveHost.lock` against
+        the immutable `SweepPlan` and `VectorIndexSnapshot`."""
+        computed = ComputedSweep()
+        if cancel is not None and cancel.is_set():
+            computed.cancelled = True
+            return computed
+        candidates = self.stage1(
+            plan.parties,
+            set(plan.changed),
+            vector_index=plan.vector_snapshot,
+            cancel=cancel,
+        )
+        if cancel is not None and cancel.is_set():
+            computed.cancelled = True
+            return computed
+        for a, b in sorted({(a, b) for a, b, _ in candidates}):
+            if cancel is not None and cancel.is_set():
+                computed.cancelled = True
+                return computed
+            digests = [plan.digests[a], plan.digests[b]]
+            if plan.decided.get(pair_key(a, b)) == digests:
+                continue  # one decision for each pair and material change
+            candidate_kinds = sorted(k for x, y, k in candidates if (x, y) == (a, b))
+            kinds = [k for k in candidate_kinds if plan.may_propose.may_propose(a, b, k, plan.now)]
+            if not kinds:
+                continue
+            verdict, status = self._judge_checked(
+                plan.parties[a],
+                plan.parties[b],
+                kinds,
+                vector_index=plan.vector_snapshot,
+                cancel=cancel,
+            )
+            if status == "cancelled":
+                computed.cancelled = True
+                return computed
+            if status == "transient_error":
+                computed.transient_errors += 1
+                computed.retry_subjects.update({a, b} & plan.changed)
+                continue
+            computed.decided_updates.append((a, b, digests))
+            if verdict is None:
+                computed.disagreements += 1
+                continue
+            kind = verdict["type"]
+            if kind not in kinds or (a, b, kind) not in candidates:
+                computed.disagreements += 1
+                continue
+            mutual = verdict["fit_a"] == verdict["fit_b"] == "fit"
+            row = Row.make(a, b, mutual, kind, kind, _evidence(plan.parties[a], plan.parties[b]))
+            computed.rows.append((a, b, digests, row))
+            if mutual:
+                hits = candidates[(a, b, kind)]
+                reasons = {s: _reasons(hits, s) for s in (a, b)}
+                if all(reasons[s] for s in (a, b)):
+                    computed.mutual.append((a, b, digests, kind, reasons, hits[0][0]))
+        return computed
+
     def sweep(self, ledger: Ledger, parties: dict[str, Party], now: int) -> Sweep:
         changed = {s for s in parties if ledger.subjects[s].changed}
         out = Sweep()
         rows = []
         ready: list[Proposal] = []
+        retry_subjects: set[str] = set()
         candidates = self.stage1(parties, changed)
         for a, b in sorted({(a, b) for a, b, _ in candidates}):
             digests = [
@@ -964,8 +1454,11 @@ class PackMatch:
             kinds = [k for k in candidate_kinds if ledger.may_propose(a, b, k, now)]
             if not kinds:
                 continue
+            verdict, status = self._judge_checked(parties[a], parties[b], kinds)
+            if status == "transient_error":
+                retry_subjects.update({a, b} & changed)
+                continue
             ledger.decided[pair_key(a, b)] = digests
-            verdict = self.judge(parties[a], parties[b], kinds)
             if verdict is None:
                 out.disagreements += 1
                 continue
@@ -975,21 +1468,21 @@ class PackMatch:
                 continue
             mutual = verdict["fit_a"] == verdict["fit_b"] == "fit"
             rows.append(Row.make(a, b, mutual, kind, kind, _evidence(parties[a], parties[b])))
-            if mutual and self._may(ledger, parties, a, b, kind, now):
+            if mutual and self.may_propose_pair(ledger, parties, a, b, kind, now):
                 hits = candidates[(a, b, kind)]
                 reasons = {s: _reasons(hits, s) for s in (a, b)}
                 if not all(reasons[s] for s in (a, b)):
                     continue
                 nodes = {s: parties[s].node_id for s in (a, b)}
                 ready.append(Proposal(a, b, kind, reasons, nodes, hits[0][0]))
-        for s in changed:
+        for s in changed - retry_subjects:
             ledger.subjects[s].changed = False
         ready += self.waiting(ledger, parties, now, {(p.a, p.b, p.kind) for p in ready})
         out.proposals = self.rank(ledger, parties, ready, now)
         out.decisions = Decisions.of(rows)
         return out
 
-    def _may(
+    def may_propose_pair(
         self, ledger: Ledger, parties: dict[str, Party], a: str, b: str, kind: str, now: int
     ) -> bool:
         pa, pb = parties[a], parties[b]
@@ -998,6 +1491,11 @@ class PackMatch:
             and self.anonymous_enough(pa, parties, kind)
             and self.anonymous_enough(pb, parties, kind)
         )
+
+    def _may(
+        self, ledger: Ledger, parties: dict[str, Party], a: str, b: str, kind: str, now: int
+    ) -> bool:
+        return self.may_propose_pair(ledger, parties, a, b, kind, now)
 
     def waiting(
         self, ledger: Ledger, parties: dict[str, Party], now: int, fresh: set[tuple[str, str, str]]

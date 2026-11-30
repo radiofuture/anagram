@@ -51,7 +51,7 @@ from anagram.core.crypto.signing import SigningKey
 from anagram.core.files import atomic_write
 from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.archive import BLOB_KEY
-from anagram.network.matching.enclave.funnel import EngineFactory
+from anagram.network.matching.enclave.funnel import ComputedSweep, EngineFactory, SweepPlan
 from anagram.network.matching.enclave.http import FrontEnd, relay_router
 from anagram.network.matching.enclave.instance import RENEW_COOLDOWN, EnclaveInstance
 from anagram.network.matching.enclave.real_engines import engines_from_env
@@ -70,6 +70,7 @@ from anagram.network.matching.trust.profiles.simulated import PROFILE, Simulated
 from anagram.network.matching.trust.roots import Roots
 
 TICK_SECONDS = 2.0
+SWEEP_FAIL_COOLDOWN = 30  # minimum seconds before respawning a failing background sweep
 RECORD_AAD = b"anagram/v1/enclave/simulated-record"
 log = logging.getLogger("anagram.services.enclave")
 
@@ -308,6 +309,13 @@ class EnclaveHost:
     _role: str = field(init=False, default="")
     _health: JsonObject = field(init=False, default_factory=dict)
     _last_cold_boot_attempt: int | None = field(default=None, init=False, repr=False)
+    _sweep_in_flight: bool = field(default=False, init=False, repr=False)
+    _sweep_thread: threading.Thread | None = field(default=None, init=False, repr=False)
+    _sweep_cancel: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _sweep_ledger_ref: object | None = field(default=None, init=False, repr=False)
+    _sweep_state_gen: int | None = field(default=None, init=False, repr=False)
+    _last_sweep_failure: int | None = field(default=None, init=False, repr=False)
+    _closing: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.front = LockedFront(self.instance.release, [self.instance], self.lock)
@@ -430,8 +438,103 @@ class EnclaveHost:
         if ask and self.standby_of is not None and document is not None:
             self._ask_for_standby(self.standby_of, document)
         with self.lock:
-            self.instance.tick()
+            if isinstance(self.instance, EnclaveInstance):
+                signed_now = self.instance.tick_host()
+                self._cancel_stale_sweep_locked()
+                if signed_now is not None and not self._closing and not self._sweep_in_flight:
+                    effective_now = max(signed_now, self.instance.host.clock())
+                    in_backoff = (
+                        self._last_sweep_failure is not None
+                        and effective_now - self._last_sweep_failure < SWEEP_FAIL_COOLDOWN
+                    )
+                    if not in_backoff:
+                        plan = self.instance.prepare_sweep(signed_now)
+                        if plan is not None:
+                            self._launch_sweep_locked(plan)
+            else:
+                self.instance.tick()
             self.save()
+
+    def _cancel_stale_sweep_locked(self) -> None:
+        if not self._sweep_in_flight or not isinstance(self.instance, EnclaveInstance):
+            return
+        inst = self.instance
+        if (
+            inst.role != Role.WRITER
+            or inst.journal is None
+            or inst.journal.ledger is not self._sweep_ledger_ref
+            or inst.state_gen != self._sweep_state_gen
+        ):
+            self._sweep_cancel.set()
+
+    def _launch_sweep_locked(self, plan: SweepPlan) -> None:
+        self._sweep_in_flight = True
+        self._sweep_ledger_ref = plan.ledger_ref
+        self._sweep_state_gen = plan.state_gen
+        self._sweep_cancel.clear()
+        thread = threading.Thread(
+            target=self._run_sweep,
+            args=(plan,),
+            name="anagram-enclave-sweep",
+            daemon=True,
+        )
+        self._sweep_thread = thread
+        try:
+            thread.start()
+        except BaseException:
+            self._sweep_in_flight = False
+            self._sweep_thread = None
+            self._sweep_ledger_ref = None
+            self._sweep_state_gen = None
+            plan.vector_snapshot.wipe()
+            raise
+
+    def _run_sweep(self, plan: SweepPlan) -> None:
+        computed: ComputedSweep | None = None
+        failed = False
+        try:
+            computed = self.instance.matching.match.compute_sweep(plan, cancel=self._sweep_cancel)
+        except Exception:
+            failed = True
+            log.warning("enclave background sweep failed", exc_info=True)
+        finally:
+            plan.vector_snapshot.wipe()
+            with self.lock:
+                try:
+                    if computed is not None and not self._closing:
+                        self.instance.commit_sweep(plan, computed)
+                    else:
+                        self.instance.purge_erased_vectors(plan)
+                except Exception:
+                    failed = True
+                    log.warning("enclave sweep commit failed", exc_info=True)
+                finally:
+                    self._sweep_in_flight = False
+                    self._sweep_ledger_ref = None
+                    self._sweep_state_gen = None
+                    if failed:
+                        now_mark = max(plan.now, self.instance.host.clock())
+                        self._last_sweep_failure = (
+                            now_mark
+                            if self._last_sweep_failure is None
+                            else max(self._last_sweep_failure, now_mark)
+                        )
+                    elif computed is not None and not computed.cancelled:
+                        self._last_sweep_failure = None
+                    if not self._closing:
+                        try:
+                            self.save()
+                        except Exception:
+                            log.warning("enclave host save after sweep failed", exc_info=True)
+
+    def wait_for_sweep(self, timeout: float = 10.0) -> bool:
+        """Wait for any in-flight background sweep thread to complete."""
+        with self.lock:
+            thread = self._sweep_thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        thread.join(timeout=timeout)
+        return not thread.is_alive()
 
     # ---- standby handoff (5.3) ---------------------------------------------
 
@@ -474,21 +577,38 @@ class EnclaveHost:
 
     def give_standby(self, document: JsonObject) -> JsonObject:
         with self.lock:
-            msg = self.instance.hand_off(document, self.instance.release.entry, standby=True)
+            try:
+                msg = self.instance.hand_off(document, self.instance.release.entry, standby=True)
+            finally:
+                self._cancel_stale_sweep_locked()
             self.save()
             return msg
 
     def finish_standby(self, note: object) -> None:
         with self.lock:
-            sid = self.instance.check_ready(note)
-            self.instance.finish_hand_off(sid)
+            try:
+                sid = self.instance.check_ready(note)
+                self.instance.finish_hand_off(sid)
+            finally:
+                self._cancel_stale_sweep_locked()
             self.save()
 
     def close(self) -> None:
-        """Close the HTTP clients and drop any ephemeral in-RAM record."""
+        """Cooperatively cancel/join any in-flight sweep, close HTTP clients
+        and judge resources, and drop any ephemeral in-RAM record."""
+        with self.lock:
+            self._closing = True
+            self._sweep_cancel.set()
+            sweep_thread = self._sweep_thread
+        if sweep_thread is not None and sweep_thread is not threading.current_thread():
+            sweep_thread.join(timeout=10.0)
         callbacks = list(self.closers)
         if self.standby_of is not None:
             callbacks.append(self.standby_of.close)
+        if isinstance(self.instance, EnclaveInstance):
+            judge_close = getattr(self.instance.matching.match.engines.judge, "close", None)
+            if callable(judge_close):
+                callbacks.append(judge_close)
         try:
             for cb in callbacks:
                 try:

@@ -35,7 +35,9 @@ import logging
 import math
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -65,14 +67,19 @@ MIN_EMBED_DIM = 1
 MAX_EMBED_DIM = 16_384
 MAX_EMBED_MODEL_NAME = 128
 DEFAULT_MIN_SCORE = 0.30
-DEFAULT_TIMEOUT = 30.0
-MAX_TIMEOUT = 3600.0
+DEFAULT_STAGE1_MAX_PEERS = 30
+MIN_STAGE1_MAX_PEERS = 1
+MAX_STAGE1_MAX_PEERS = 500
+DEFAULT_TIMEOUT = 60.0
+MIN_TIMEOUT = 1.0
+MAX_TIMEOUT = 600.0
 DEFAULT_JUDGE_GPU_LAYERS = 0
 MAX_JUDGE_GPU_LAYERS = 1024
-DEFAULT_JUDGE_CTX = 4096
+DEFAULT_JUDGE_CTX = 8192
 MIN_JUDGE_CTX = 512
 MAX_JUDGE_CTX = 131_072
 MAX_JUDGE_THREADS = 1024
+MAX_JUDGE_TOKENS = 96
 JUDGE_DESCRIPTOR_PREFIX = "anagram-llm-judge-v1:"
 MAX_JUDGE_DESCRIPTOR_NAME = 128
 JUDGE_PROMPT_VERSION = "coffeehouse.v2"
@@ -96,9 +103,9 @@ JUDGE_SYSTEM_PROMPT = (
     " advances both.\n"
     "  3. Negative-result bridge: one person's negative/null result reading directly"
     " informs or prevents wasted effort on the other's active problem, want, or bottleneck.\n"
-    '- Set `fit_a` to "fit" ONLY if Person B\'s offers, wants, or readings provide a'
+    '- Set `fit_a` to "fit" ONLY if Person B\'s offers, wants, readings, or archive cards provide a'
     " concrete benefit to Person A via one of the three mechanisms above.\n"
-    '- Set `fit_b` to "fit" ONLY if Person A\'s offers, wants, or readings provide a'
+    '- Set `fit_b` to "fit" ONLY if Person A\'s offers, wants, readings, or archive cards provide a'
     " concrete benefit to Person B via one of the three mechanisms above.\n"
     '- REJECT vague topical overlap: return "pass" if both people merely work in'
     " the same broad area (for example, both study cancer, both use machine learning,"
@@ -117,6 +124,27 @@ _FIT_VALUES = frozenset({"fit", "pass"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LOOPBACK_ERR = "judge must run inside the enclave on loopback only (127.0.0.1 / ::1 / localhost)"
 _CHUNK_BYTES = 65536
+# Thread-local one-shot startup digest cache scoped strictly to `engines_from_env()`
+# so external callers cannot pass precomputed digests to bypass disk verification.
+_STARTUP_DIGESTS = threading.local()
+
+
+@contextmanager
+def _with_startup_digests(digests: dict[Path, str]) -> Iterator[None]:
+    prev = getattr(_STARTUP_DIGESTS, "map", None)
+    _STARTUP_DIGESTS.map = dict(digests)
+    try:
+        yield
+    finally:
+        _STARTUP_DIGESTS.map = prev
+
+
+def _fingerprint_or_startup_cached(path: Path) -> str:
+    cached: dict[Path, str] | None = getattr(_STARTUP_DIGESTS, "map", None)
+    if cached is not None and path in cached:
+        return cached.pop(path)
+    return fingerprint_model_path(path)
+
 
 type EmbedFn = Callable[[Sequence[str]], list[list[float]]]
 type CompleteFn = Callable[[str, str], str]
@@ -269,9 +297,9 @@ def _check_timeout(timeout: float) -> None:
         isinstance(timeout, bool)
         or not isinstance(timeout, int | float)
         or not math.isfinite(timeout)
-        or not 0.0 < float(timeout) <= MAX_TIMEOUT
+        or not MIN_TIMEOUT <= float(timeout) <= MAX_TIMEOUT
     ):
-        raise ValueError(f"timeout must be a finite number in (0, {MAX_TIMEOUT}]")
+        raise ValueError(f"timeout must be a finite number in {MIN_TIMEOUT}..{MAX_TIMEOUT}")
 
 
 def _check_min_score(min_score: float) -> None:
@@ -284,6 +312,19 @@ def _check_min_score(min_score: float) -> None:
         raise ValueError("min_score must be a finite float in 0.0..1.0")
 
 
+def _check_stage1_max_peers(stage1_max_peers: int | None) -> None:
+    if stage1_max_peers is None:
+        return
+    if (
+        type(stage1_max_peers) is not int
+        or not MIN_STAGE1_MAX_PEERS <= stage1_max_peers <= MAX_STAGE1_MAX_PEERS
+    ):
+        raise ValueError(
+            f"stage1_max_peers must be an integer in "
+            f"{MIN_STAGE1_MAX_PEERS}..{MAX_STAGE1_MAX_PEERS} when set"
+        )
+
+
 @dataclass
 class OnnxEmbedder(Embedder):
     """Semantic stage-1 embedder backed by offline `FastEmbedder` (ONNX Runtime)
@@ -291,7 +332,7 @@ class OnnxEmbedder(Embedder):
 
     Always loads weights from the exact `model_path` directory that was
     fingerprinted (`digest == weights_sha256` per `spec/enclave-trust.md`
-    section 3.6).
+    section 3.6). Thread-safe for concurrent archive uploads and off-lock sweeps.
     """
 
     model: str = DEFAULT_EMBED_MODEL
@@ -302,6 +343,7 @@ class OnnxEmbedder(Embedder):
     weights_sha256: str | None = field(init=False)
     digest: str = field(init=False)
     _backend: FastEmbedder | None = field(default=None, init=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         _check_embed_model(self.model)
@@ -318,7 +360,7 @@ class OnnxEmbedder(Embedder):
                 )
         self.name = self.model
         self.weights_sha256 = (
-            fingerprint_model_path(self.model_path) if self.model_path is not None else None
+            _fingerprint_or_startup_cached(self.model_path) if self.model_path is not None else None
         )
         if self.weights_sha256 is not None:
             self.digest = self.weights_sha256
@@ -327,32 +369,34 @@ class OnnxEmbedder(Embedder):
             self.digest = "sha256:" + hashlib.sha256(meta).hexdigest()
 
     def _raw_embed(self, texts: Sequence[str]) -> list[list[float]]:
-        if self.embed_fn is not None:
-            return self.embed_fn(texts)
-        if self._backend is None:
-            offline_flag = os.environ.get("HF_HUB_OFFLINE", "").strip().lower()
-            if offline_flag and offline_flag not in ("1", "true", "yes"):
-                raise ValueError(
-                    "enclave embedder requires offline mode (HF_HUB_OFFLINE=1); downloads disabled"
+        with self._lock:
+            if self.embed_fn is not None:
+                return self.embed_fn(texts)
+            if self._backend is None:
+                offline_flag = os.environ.get("HF_HUB_OFFLINE", "").strip().lower()
+                if offline_flag and offline_flag not in ("1", "true", "yes"):
+                    raise ValueError(
+                        "enclave embedder requires offline mode (HF_HUB_OFFLINE=1); "
+                        "downloads disabled"
+                    )
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                if self.model_path is None or not self.model_path.is_dir():
+                    raise ValueError(
+                        "OnnxEmbedder requires model_path pointing to a local model directory"
+                    )
+                self._backend = FastEmbedder(
+                    model=self.model,
+                    dim=self.dim,
+                    cache_dir=self.model_path,
+                    local_files_only=True,
                 )
-            os.environ.setdefault("HF_HUB_OFFLINE", "1")
-            if self.model_path is None or not self.model_path.is_dir():
+            try:
+                return self._backend.embed(texts)
+            except EmbedderError as exc:
                 raise ValueError(
-                    "OnnxEmbedder requires model_path pointing to a local model directory"
-                )
-            self._backend = FastEmbedder(
-                model=self.model,
-                dim=self.dim,
-                cache_dir=self.model_path,
-                local_files_only=True,
-            )
-        try:
-            return self._backend.embed(texts)
-        except EmbedderError as exc:
-            raise ValueError(
-                f"embedder {self.model!r} failed (configured dim={self.dim}; "
-                f"check ANAGRAM_ENCLAVE_EMBED_DIM): {exc}"
-            ) from exc
+                    f"embedder {self.model!r} failed (configured dim={self.dim}; "
+                    f"check ANAGRAM_ENCLAVE_EMBED_DIM): {exc}"
+                ) from exc
 
     def _quantize_checked(self, vec: Sequence[float]) -> list[int]:
         if len(vec) != self.dim:
@@ -430,14 +474,48 @@ def _format_side(label: str, side: Side) -> str:
     return "\n".join(lines)
 
 
-def build_judge_prompt(first: Side, second: Side, kinds: Sequence[str]) -> str:
-    """Build the deterministic user message for the joint judge."""
+def _format_side_bounded(label: str, side: Side, budget: int) -> str:
+    """Deterministically fit one `Side` within `budget` chars, dropping tail
+    (lowest-ranked) readings first, then tail archive cards, then slicing."""
+    rendered = _format_side(label, side)
+    if len(rendered) <= budget:
+        return rendered
+    readings = list(side.readings)
+    cards = list(side.archive_cards)
+    while readings and len(rendered) > budget:
+        readings.pop()
+        rendered = _format_side(label, Side(side.wants, side.offers, tuple(readings), tuple(cards)))
+    while cards and len(rendered) > budget:
+        cards.pop()
+        rendered = _format_side(label, Side(side.wants, side.offers, tuple(readings), tuple(cards)))
+    if len(rendered) > budget:
+        return rendered[: max(0, budget)]
+    return rendered
+
+
+def build_judge_prompt(
+    first: Side,
+    second: Side,
+    kinds: Sequence[str],
+    *,
+    max_chars: int | None = None,
+) -> str:
+    """Build the deterministic user message for the joint judge.
+
+    When `max_chars` is provided and the full prompt exceeds it, both sides are
+    symmetrically bounded to stay strictly within `max_chars`.
+    """
     allowed = ", ".join(sorted(kinds))
-    return (
-        f"Allowed match types: {allowed}\n\n"
-        f"{_format_side('Person A', first)}\n\n"
-        f"{_format_side('Person B', second)}"
-    )
+    header = f"Allowed match types: {allowed}\n\n"
+    full = f"{header}{_format_side('Person A', first)}\n\n{_format_side('Person B', second)}"
+    if max_chars is None or len(full) <= max_chars:
+        return full
+    if max_chars <= len(header) + 2:
+        return full[: max(0, max_chars)]
+    side_budget = (max_chars - len(header) - 2) // 2
+    side_a = _format_side_bounded("Person A", first, side_budget)
+    side_b = _format_side_bounded("Person B", second, side_budget)
+    return f"{header}{side_a}\n\n{side_b}"
 
 
 def _fail_closed(kinds: Sequence[str]) -> JsonObject:
@@ -571,6 +649,7 @@ class LlmJointJudge(JointJudge):
     error_reasons: dict[str, int] = field(default_factory=dict, init=False)
     _client: httpx.Client | None = field(default=None, init=False, repr=False)
     _local_llm: object | None = field(default=None, init=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         _check_judge_runtime_opts(self.n_gpu_layers, self.n_ctx, self.n_threads)
@@ -584,7 +663,7 @@ class LlmJointJudge(JointJudge):
         if self.base_url is None and self.complete_fn is None:
             _require_in_process_runtime(self.model_path)
         if self.model_path is not None:
-            self.weights_sha256 = fingerprint_model_path(self.model_path)
+            self.weights_sha256 = _fingerprint_or_startup_cached(self.model_path)
         if not self.name:
             self.name = judge_descriptor_name(self.model)
         if not self.digest:
@@ -602,11 +681,12 @@ class LlmJointJudge(JointJudge):
 
     def stats(self) -> dict[str, object]:
         """Privacy-safe health counters distinguishing broken judge from no matches."""
-        return {
-            "decisions": self.decisions,
-            "error_reasons": dict(self.error_reasons),
-            "errors": self.errors,
-        }
+        with self._lock:
+            return {
+                "decisions": self.decisions,
+                "error_reasons": dict(self.error_reasons),
+                "errors": self.errors,
+            }
 
     def _record_error(self, reason: str, kinds: Sequence[str]) -> JsonObject:
         self.errors += 1
@@ -618,6 +698,14 @@ class LlmJointJudge(JointJudge):
             self.decisions,
         )
         return _fail_closed(kinds)
+
+    def _prompt_char_budget(self) -> int:
+        """Derive a conservative user-prompt character cap from `self.n_ctx`
+        leaving headroom for `JUDGE_SYSTEM_PROMPT`, chat template tokens, and
+        the bounded `MAX_JUDGE_TOKENS` JSON reply."""
+        sys_tokens = math.ceil(len(JUDGE_SYSTEM_PROMPT) / 3.0)
+        remaining_tokens = self.n_ctx - sys_tokens - MAX_JUDGE_TOKENS - 128
+        return max(256, int(remaining_tokens * 2.5))
 
     def _endpoint(self) -> str:
         if self.base_url is None:
@@ -637,10 +725,11 @@ class LlmJointJudge(JointJudge):
         return self._client
 
     def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
-            self._client = None
-        self._local_llm = None
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+            self._local_llm = None
 
     def _decide_local_runtime(self, user_prompt: str) -> object:
         if self.model_path is None or not self.model_path.is_file():
@@ -660,6 +749,7 @@ class LlmJointJudge(JointJudge):
         if not callable(completion_fn):
             raise TypeError("local judge runtime lacks create_chat_completion")
         body = completion_fn(
+            max_tokens=MAX_JUDGE_TOKENS,
             messages=[
                 {"content": JUDGE_SYSTEM_PROMPT, "role": "system"},
                 {"content": user_prompt, "role": "user"},
@@ -669,26 +759,20 @@ class LlmJointJudge(JointJudge):
         )
         return _extract_choice_content(body)
 
-    def decide(self, first: Side, second: Side, kinds: list[str]) -> JsonObject:
-        self.decisions += 1
-        if not kinds:
-            return self._record_error("empty_kinds", kinds)
-        user_prompt = build_judge_prompt(first, second, kinds)
+    def _invoke_backend(self, user_prompt: str) -> tuple[object, str | None]:
+        """Run the configured inference backend. Returns `(content, error_reason)`."""
         if self.complete_fn is not None:
             try:
-                content: object = self.complete_fn(JUDGE_SYSTEM_PROMPT, user_prompt)
+                return self.complete_fn(JUDGE_SYSTEM_PROMPT, user_prompt), None
             except (RuntimeError, ValueError, OSError, TypeError, KeyError):
-                return self._record_error("runtime_error", kinds)
-            result, ok = _parse_judge_reply_checked(content, kinds)
-            return result if ok else self._record_error("invalid_reply", kinds)
+                return None, "runtime_error"
         if self.base_url is None:
             try:
-                content = self._decide_local_runtime(user_prompt)
+                return self._decide_local_runtime(user_prompt), None
             except (RuntimeError, ValueError, OSError, TypeError, KeyError):
-                return self._record_error("runtime_error", kinds)
-            result, ok = _parse_judge_reply_checked(content, kinds)
-            return result if ok else self._record_error("invalid_reply", kinds)
+                return None, "runtime_error"
         payload: JsonObject = {
+            "max_tokens": MAX_JUDGE_TOKENS,
             "messages": [
                 {"content": JUDGE_SYSTEM_PROMPT, "role": "system"},
                 {"content": user_prompt, "role": "user"},
@@ -700,11 +784,43 @@ class LlmJointJudge(JointJudge):
         try:
             response = self._http().post(self._endpoint(), json=payload)
             response.raise_for_status()
-            content = _extract_choice_content(response.json())
+            return _extract_choice_content(response.json()), None
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            return self._record_error("http_error", kinds)
-        result, ok = _parse_judge_reply_checked(content, kinds)
-        return result if ok else self._record_error("invalid_reply", kinds)
+            return None, "http_error"
+
+    def decide_checked(self, first: Side, second: Side, kinds: list[str]) -> tuple[JsonObject, str]:
+        """Run one judge call and return `(verdict, status)` where `status` is:
+        - `"ok"`: valid enum-only verdict parsed cleanly;
+        - `"invalid_reply"`: deterministic malformed/non-JSON model output;
+        - `"transient_error"`: runtime exception or loopback HTTP/timeout failure.
+        """
+        overridden_decide = (
+            type(self).decide is not LlmJointJudge.decide or "decide" in self.__dict__
+        )
+        overridden_checked = (
+            type(self).decide_checked is not LlmJointJudge.decide_checked
+            or "decide_checked" in self.__dict__
+        )
+        if overridden_decide and not overridden_checked:
+            return self.decide(first, second, kinds), "ok"
+        with self._lock:
+            self.decisions += 1
+            if not kinds:
+                return self._record_error("empty_kinds", kinds), "invalid_reply"
+            user_prompt = build_judge_prompt(
+                first, second, kinds, max_chars=self._prompt_char_budget()
+            )
+            content, err_reason = self._invoke_backend(user_prompt)
+            if err_reason is not None:
+                return self._record_error(err_reason, kinds), "transient_error"
+            result, ok = _parse_judge_reply_checked(content, kinds)
+            if ok:
+                return result, "ok"
+            return self._record_error("invalid_reply", kinds), "invalid_reply"
+
+    def decide(self, first: Side, second: Side, kinds: list[str]) -> JsonObject:
+        result, _ = self.decide_checked(first, second, kinds)
+        return result
 
 
 def real_model_descriptors(embedder: OnnxEmbedder, judge: LlmJointJudge) -> list[JsonObject]:
@@ -723,7 +839,7 @@ def real_model_descriptors(embedder: OnnxEmbedder, judge: LlmJointJudge) -> list
     ]
 
 
-def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and judge
+def _build_real_engines(  # noqa: PLR0913 - internal shared factory builder
     judge_model: str,
     *,
     judge_url: str | None = None,
@@ -736,18 +852,20 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     judge_transport: httpx.BaseTransport | None = None,
     judge_timeout: float = DEFAULT_TIMEOUT,
     min_score: float = DEFAULT_MIN_SCORE,
+    stage1_max_peers: int | None = DEFAULT_STAGE1_MAX_PEERS,
     strict_descriptors: bool = True,
     n_gpu_layers: int = DEFAULT_JUDGE_GPU_LAYERS,
     n_ctx: int = DEFAULT_JUDGE_CTX,
     n_threads: int | None = None,
+    startup_digests: dict[Path, str] | None = None,
 ) -> EngineFactory:
-    """Build an `EngineFactory` backed by `OnnxEmbedder` and `LlmJointJudge`."""
     _check_embed_model(embed_model)
     _check_embed_dim(embed_dim)
     judge_descriptor_name(judge_model)
     _check_timeout(judge_timeout)
     _check_judge_runtime_opts(n_gpu_layers, n_ctx, n_threads)
     _check_min_score(min_score)
+    _check_stage1_max_peers(stage1_max_peers)
     validated_url = check_local_judge_url(judge_url) if judge_url is not None else None
     if embed_fn is None:
         if embed_model_path is None:
@@ -764,24 +882,50 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
     if validated_url is None and judge_complete_fn is None:
         _require_in_process_runtime(judge_model_path)
 
+    # Consume startup-fingerprinted digests at most once; subsequent calls re-hash from disk.
+    pending_digests = dict(startup_digests) if startup_digests else None
+
     def factory(models: Iterable[JsonObject]) -> Engines:
-        embedder = OnnxEmbedder(
-            model=embed_model,
-            dim=embed_dim,
-            model_path=embed_model_path,
-            embed_fn=embed_fn,
-        )
-        judge = LlmJointJudge(
-            model=judge_model,
-            model_path=judge_model_path,
-            base_url=validated_url,
-            complete_fn=judge_complete_fn,
-            timeout=judge_timeout,
-            transport=judge_transport,
-            n_gpu_layers=n_gpu_layers,
-            n_ctx=n_ctx,
-            n_threads=n_threads,
-        )
+        nonlocal pending_digests
+        digests_for_call = pending_digests
+        pending_digests = None
+        if digests_for_call:
+            with _with_startup_digests(digests_for_call):
+                embedder = OnnxEmbedder(
+                    model=embed_model,
+                    dim=embed_dim,
+                    model_path=embed_model_path,
+                    embed_fn=embed_fn,
+                )
+                judge = LlmJointJudge(
+                    model=judge_model,
+                    model_path=judge_model_path,
+                    base_url=validated_url,
+                    complete_fn=judge_complete_fn,
+                    timeout=judge_timeout,
+                    transport=judge_transport,
+                    n_gpu_layers=n_gpu_layers,
+                    n_ctx=n_ctx,
+                    n_threads=n_threads,
+                )
+        else:
+            embedder = OnnxEmbedder(
+                model=embed_model,
+                dim=embed_dim,
+                model_path=embed_model_path,
+                embed_fn=embed_fn,
+            )
+            judge = LlmJointJudge(
+                model=judge_model,
+                model_path=judge_model_path,
+                base_url=validated_url,
+                complete_fn=judge_complete_fn,
+                timeout=judge_timeout,
+                transport=judge_transport,
+                n_gpu_layers=n_gpu_layers,
+                n_ctx=n_ctx,
+                n_threads=n_threads,
+            )
         if strict_descriptors:
             by_role = {d["body"]["role"]: d["body"] for d in models}
             embed_body = by_role.get("embed")
@@ -794,9 +938,54 @@ def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and
                 raise ValueError("the release names no judge that this build runs")
             if judge_body["digest"] != judge.digest:
                 raise ValueError("judge digest differs from the descriptor")
-        return Engines(Vectors(embedder), judge, min_score=min_score)
+        return Engines(
+            Vectors(embedder),
+            judge,
+            min_score=min_score,
+            stage1_max_peers=stage1_max_peers,
+        )
 
     return factory
+
+
+def real_engines(  # noqa: PLR0913 - explicit configuration of real embedder and judge
+    judge_model: str,
+    *,
+    judge_url: str | None = None,
+    judge_model_path: Path | None = None,
+    judge_complete_fn: CompleteFn | None = None,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    embed_dim: int = DEFAULT_EMBED_DIM,
+    embed_model_path: Path | None = None,
+    embed_fn: EmbedFn | None = None,
+    judge_transport: httpx.BaseTransport | None = None,
+    judge_timeout: float = DEFAULT_TIMEOUT,
+    min_score: float = DEFAULT_MIN_SCORE,
+    stage1_max_peers: int | None = DEFAULT_STAGE1_MAX_PEERS,
+    strict_descriptors: bool = True,
+    n_gpu_layers: int = DEFAULT_JUDGE_GPU_LAYERS,
+    n_ctx: int = DEFAULT_JUDGE_CTX,
+    n_threads: int | None = None,
+) -> EngineFactory:
+    """Build an `EngineFactory` backed by `OnnxEmbedder` and `LlmJointJudge`."""
+    return _build_real_engines(
+        judge_model,
+        judge_url=judge_url,
+        judge_model_path=judge_model_path,
+        judge_complete_fn=judge_complete_fn,
+        embed_model=embed_model,
+        embed_dim=embed_dim,
+        embed_model_path=embed_model_path,
+        embed_fn=embed_fn,
+        judge_transport=judge_transport,
+        judge_timeout=judge_timeout,
+        min_score=min_score,
+        stage1_max_peers=stage1_max_peers,
+        strict_descriptors=strict_descriptors,
+        n_gpu_layers=n_gpu_layers,
+        n_ctx=n_ctx,
+        n_threads=n_threads,
+    )
 
 
 def _parse_env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -835,13 +1024,16 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
     `FastEmbedder`), and `ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH` (plus optional
     loopback-only `ANAGRAM_ENCLAVE_JUDGE_URL`; omit to run the local GGUF
     weights directly in-process via `llama_cpp`, which refuses to start if
-    `llama_cpp` is not installed). Optional embedder tuning:
+    `llama_cpp` is not installed). Optional embedder & Stage-1 tuning:
     `ANAGRAM_ENCLAVE_EMBED_MODEL` (default `BAAI/bge-small-en-v1.5`),
     `ANAGRAM_ENCLAVE_EMBED_DIM` (default `384`; must match the model's vector
-    dimension), and `ANAGRAM_ENCLAVE_MIN_SCORE` (default `0.30`). Optional
-    llama.cpp runtime tuning: `ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS` (default 0 for
-    CPU, -1 for full GPU), `ANAGRAM_ENCLAVE_JUDGE_CTX` (default 4096), and
-    `ANAGRAM_ENCLAVE_JUDGE_THREADS` (positive integer when set).
+    dimension), `ANAGRAM_ENCLAVE_MIN_SCORE` (default `0.30`), and
+    `ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS` (default `30`, integer in `1..500`).
+    Optional llama.cpp / judge tuning: `ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS`
+    (default 0 for CPU, -1 for full GPU), `ANAGRAM_ENCLAVE_JUDGE_CTX` (default
+    8192), `ANAGRAM_ENCLAVE_JUDGE_THREADS` (positive integer when set), and
+    `ANAGRAM_ENCLAVE_JUDGE_TIMEOUT` (default `60.0`, finite float in
+    `1.0..600.0`).
     """
     source = os.environ if env is None else env
     mode = source.get("ANAGRAM_ENCLAVE_ENGINE", "simulated").strip().lower()
@@ -859,28 +1051,36 @@ def engines_from_env(env: Mapping[str, str] | None = None) -> EngineFactory:
         )
     embed_model_path = Path(embed_path_raw)
     judge_model_path = Path(judge_path_raw)
-    # Fail closed immediately on missing/empty/escaping model weight files.
-    fingerprint_model_path(embed_model_path)
-    fingerprint_model_path(judge_model_path)
+    # Fail closed immediately on missing/empty/escaping model weight files,
+    # and reuse the freshly computed startup digests once in `_build_real_engines`.
+    embed_digest = fingerprint_model_path(embed_model_path)
+    judge_digest = fingerprint_model_path(judge_model_path)
     judge_url_raw = source.get("ANAGRAM_ENCLAVE_JUDGE_URL", "").strip()
     judge_url = check_local_judge_url(judge_url_raw) if judge_url_raw else None
     embed_model = source.get("ANAGRAM_ENCLAVE_EMBED_MODEL", DEFAULT_EMBED_MODEL).strip()
     embed_dim = _parse_env_int(source, "ANAGRAM_ENCLAVE_EMBED_DIM", DEFAULT_EMBED_DIM)
     min_score = _parse_env_float(source, "ANAGRAM_ENCLAVE_MIN_SCORE", DEFAULT_MIN_SCORE)
+    stage1_max_peers = _parse_env_int(
+        source, "ANAGRAM_ENCLAVE_STAGE1_MAX_PEERS", DEFAULT_STAGE1_MAX_PEERS
+    )
+    judge_timeout = _parse_env_float(source, "ANAGRAM_ENCLAVE_JUDGE_TIMEOUT", DEFAULT_TIMEOUT)
     n_gpu_layers = _parse_env_int(
         source, "ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS", DEFAULT_JUDGE_GPU_LAYERS
     )
     n_ctx = _parse_env_int(source, "ANAGRAM_ENCLAVE_JUDGE_CTX", DEFAULT_JUDGE_CTX)
     n_threads = _parse_optional_env_int(source, "ANAGRAM_ENCLAVE_JUDGE_THREADS")
-    return real_engines(
+    return _build_real_engines(
         judge_model=judge_model,
         judge_url=judge_url,
         judge_model_path=judge_model_path,
         embed_model=embed_model or DEFAULT_EMBED_MODEL,
         embed_dim=embed_dim,
         embed_model_path=embed_model_path,
+        judge_timeout=judge_timeout,
         min_score=min_score,
+        stage1_max_peers=stage1_max_peers,
         n_gpu_layers=n_gpu_layers,
         n_ctx=n_ctx,
         n_threads=n_threads,
+        startup_digests={embed_model_path: embed_digest, judge_model_path: judge_digest},
     )

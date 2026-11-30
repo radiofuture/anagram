@@ -20,7 +20,7 @@ def test_the_model_and_assistant_flows():
         assert "other people wrote" in f["what"]
     assert "off by default" in model["to"] and "local model" in model["can_see"]
     assert f"{access.DAILY_CHARS:,}" in assistant["when"]
-    assert "lab permits" in assistant["when"]
+    assert "team permits" in assistant["when"]
     text = " ".join(" ".join(f.values()) for f in (model, assistant))
     for word in ("MCP", "API", "token", "profile", "keystore", "stdio"):
         assert word not in text, word

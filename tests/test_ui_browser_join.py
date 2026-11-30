@@ -194,7 +194,9 @@ def test_new_person_joins_a_lab_from_the_link(browser, site, app_of, tmp_path):
     expect(
         page.get_by_role("heading", name=copy("welcome.join_title", name="Chen Lab"))
     ).to_be_visible()
-    expect(page.get_by_text(f"A lab in {COMMUNITY}.", exact=False)).to_be_visible()
+    expect(
+        page.get_by_text(copy("welcome.join_lab_lead", community=COMMUNITY, host="127.0.0.1"))
+    ).to_be_visible()
     expect(page.get_by_label(copy("welcome.invite_label"))).to_be_hidden()  # no paste
     shot(page, "2-welcome")
     fill_name(page, "Ada Okafor")

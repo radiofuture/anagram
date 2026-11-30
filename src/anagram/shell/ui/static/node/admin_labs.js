@@ -130,11 +130,11 @@
       el('summary', {}, summary.join(', ')),
       facts([
         ['Started', date(row.created_at)],
-        ['PI and admins', row.admins],
-        ['Lab space', `${size(row.bytes)} of ${size(row.quota)}, ${count(row.records, 'record')}`],
+        ['Team lead and admins', row.admins],
+        ['Team space', `${size(row.bytes)} of ${size(row.quota)}, ${count(row.records, 'record')}`],
         ['Open invite links', row.open_invites],
         ['Last change', date(row.last_change_at)],
-        ['Changes', row.suspended ? 'Read-only. Members read; nobody adds to the lab space.' : 'Open'],
+        ['Changes', row.suspended ? 'Read-only. Members read; nobody adds to the team space.' : 'Open'],
       ]),
       form,
       el('div', { class: 'ag-node-inline' }, toggle),
@@ -145,7 +145,9 @@
   async function refresh() {
     const open = new Set([...mount.querySelectorAll('details[open]')].map((d) => d.dataset.lab));
     const rows = await call('GET', '/admin/api/labs');
-    const list = rows.length ? rows.map((r) => lab(r, refresh)) : [el('p', { class: 'ag-node-empty' }, 'No labs yet.')];
+    const list = rows.length
+      ? rows.map((r) => lab(r, refresh))
+      : [el('p', { class: 'ag-node-empty' }, 'No teams yet.')];
     for (const d of list) if (d.dataset && open.has(d.dataset.lab)) d.open = true;
     mount.replaceChildren(...list);
   }

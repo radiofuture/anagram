@@ -64,7 +64,7 @@ def test_a_lab_of_another_person_is_refused(world, tmp_path):
     _, p, _, other = world
     chen, okafor = p["chen"], p["okafor"]
     root = commit(chen, tmp_path, {"r.md": b"x"}, claim="A result")
-    with pytest.raises(ClientError, match="lab that you are in"):
+    with pytest.raises(ClientError, match="team that you are in"):
         chen.shares.share(root, [okafor.device.subject, "lab:" + other])
     # Nothing was sent, also not to the person in the same call.
     okafor.labs.lab_sync(other)

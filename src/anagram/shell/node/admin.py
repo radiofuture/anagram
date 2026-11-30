@@ -406,14 +406,14 @@ def dashboard(status: dict, subject: str, csrf: str, new_invite: str | None = No
         ("Members", status["members"]),
         ("Organizers", status["organizers"]),
         ("Open invites", status["open_invites"]),
-        ("Labs", len(status["labs"])),
+        ("Teams", len(status["labs"])),
     ]
     if "log_size" in status:
         rows.append(("Log entries", status["log_size"]))
     labs = (
         _facts((lab["name"], _count(lab["members"], "member")) for lab in status["labs"])
         if status["labs"]
-        else "<p class=ag-node-empty>No labs yet.</p>"
+        else "<p class=ag-node-empty>No teams yet.</p>"
     )
     match_html = (
         "<p class=ag-node-empty>Matching runs in the matching enclave of the network, not on "
@@ -458,7 +458,7 @@ def dashboard(status: dict, subject: str, csrf: str, new_invite: str | None = No
         f"{status['community']}: organizer page",
         "<p class=ag-node-eyebrow>Organizer page</p>"
         f"<h1 class=ag-node-title>{esc(status['community'])}</h1>"
-        "<p class=ag-node-lead>This page shows counts and lab names. It never shows findings, "
+        "<p class=ag-node-lead>This page shows counts and team names. It never shows findings, "
         "profiles, or match results.</p>"
         f"<h2 class=ag-node-section>Invite a member</h2>{invite}"
         f"<form class=ag-node-form method=post action=/admin/invites>{token}"
@@ -467,7 +467,7 @@ def dashboard(status: dict, subject: str, csrf: str, new_invite: str | None = No
         "value=7></p><button class=rf-ui-button>Make an invite link</button></div></form>"
         f"<h2 class=ag-node-section>Community</h2>{_facts(rows)}"
         f"<h2 class=ag-node-section>Who invited whom</h2>{chain_html}"
-        f"<h2 class=ag-node-section>Labs</h2><div id=ag-admin-labs data-csrf='{esc(csrf)}'>{labs}</div><script type=module src=/brand/node/admin_labs.js></script>"
+        f"<h2 class=ag-node-section>Teams</h2><div id=ag-admin-labs data-csrf='{esc(csrf)}'>{labs}</div><script type=module src=/brand/node/admin_labs.js></script>"
         f"<h2 class=ag-node-section>Matching</h2>{match_html}"
         f"<h2 class=ag-node-section>Time anchors</h2>{anchor_html}"
         f"<form class='ag-node-form ag-node-foot' method=post action=/admin/logout>{token}"

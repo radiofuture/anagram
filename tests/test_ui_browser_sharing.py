@@ -293,3 +293,88 @@ def test_reader_invite_ends_on_shared_with_me(browser, tmp_path):
         if rt is not None:
             rt.stop()
         site.stop()
+
+
+def test_my_lab_ring_displays_as_my_team_and_shares_cleanly(browser, demo, tmp_path):
+    """An existing vault storing the canonical 'My lab' ring primary key renders
+    'My team' in both Sharing -> Rings and the Finding Share sheet, and still
+    adds/removes members and shares/revokes via /api/rings/My%20lab/... with no
+    duplicate ring."""
+    chen_p, okafor_p = demo.person("chen"), demo.person("okafor")
+    ring_names_before = [r["name"] for r in chen_p.service.sharing.rings()]
+    assert "My lab" in ring_names_before
+    assert "My team" not in ring_names_before
+
+    with chen_p.service.session() as c:
+        root = commit(c, tmp_path, FILES, claim="Team ring display alias check")
+
+    chen = Person(browser, chen_p)
+    page = chen.page
+    try:
+        # 1. Sharing -> Rings renders 'My team' everywhere, never 'My lab'.
+        chen.go("#/sharing/rings", "sharing")
+        expect(page.get_by_role("heading", name="My team", exact=True)).to_be_visible()
+        assert "My lab" not in page.locator("main").inner_text()
+
+        # Add Okafor via 'Add a person to My team' (routes to /api/rings/My%20lab/members).
+        ring_card = page.locator("li.ag-ring").first
+        ring_card.locator("summary", has_text=copy("sharing.add_to", ring="My team")).click()
+        ring_card.get_by_label(copy("sharing.add_label")).fill("Okafor")
+        ring_card.locator(".rf-ui-search-result", has_text="Chidi Okafor").click()
+        ring_card.get_by_role("button", name=copy("sharing.add_action", ring="My team")).click()
+        members_list = ring_card.get_by_role("list", name=copy("sharing.people_in", ring="My team"))
+        expect(members_list).to_contain_text("Chidi Okafor")
+
+        # Stored ring primary key stays 'My lab'; no duplicate 'My team' ring created.
+        rings_mid = chen_p.service.sharing.rings()
+        assert [r["name"] for r in rings_mid] == ring_names_before
+        my_lab = next(r for r in rings_mid if r["name"] == "My lab")
+        assert any(m["label"] == "Chidi Okafor" for m in my_lab["members"])
+
+        # Remove Okafor via UI, then re-add so the ring has a recipient to share with.
+        ring_card.get_by_role(
+            "button", name=copy("sharing.remove", name="Chidi Okafor", ring="My team")
+        ).click()
+        expect(members_list).not_to_contain_text("Chidi Okafor")
+
+        ring_card.get_by_label(copy("sharing.add_label")).fill("Okafor")
+        ring_card.locator(".rf-ui-search-result", has_text="Chidi Okafor").click()
+        ring_card.get_by_role("button", name=copy("sharing.add_action", ring="My team")).click()
+        expect(members_list).to_contain_text("Chidi Okafor")
+
+        # 2. Finding -> Share sheet displays 'My team' in quick-pick, search, chip, and submit.
+        chen.go(f"#/finding/{root}", "finding")
+        page.get_by_role("button", name=copy("sharing.share"), exact=True).click()
+        dialog = page.locator("dialog")
+        expect(dialog.get_by_role("button", name="My team", exact=True)).to_be_visible()
+        assert "My lab" not in dialog.inner_text()
+
+        # Search matches both 'My team' and legacy 'My lab', displaying 'My team'.
+        dialog.get_by_label(copy("sharing.share_field")).fill("My team")
+        expect(dialog.locator(".rf-ui-search-result", has_text="My team")).to_be_visible()
+        dialog.get_by_label(copy("sharing.share_field")).fill("My lab")
+        dialog.locator(".rf-ui-search-result", has_text="My team").click()
+
+        expect(dialog.get_by_role("list", name=copy("sharing.chosen"))).to_contain_text("My team")
+        share_btn = dialog.get_by_role("button", name=copy("sharing.share_action", name="My team"))
+        expect(share_btn).to_be_visible()
+        share_btn.click()
+        expect(dialog).to_be_hidden()
+
+        # Sharing delivered to Okafor via stored ring 'My lab', and revokes cleanly.
+        shared_with = page.locator("section[aria-labelledby=shared-with-title]")
+        row = shared_with.locator(".ag-rows-item", has_text="Chidi Okafor")
+        expect(row).to_contain_text(copy("sharing.state_delivered"))
+        row.get_by_role("button", name=copy("sharing.stop_name", name="Chidi Okafor")).click()
+        dialog.get_by_role("button", name=copy("sharing.stop_action")).click()
+        dialog.get_by_role("button", name=copy("sharing.done")).click()
+        expect(dialog).to_be_hidden()
+        expect(row).to_contain_text(copy("sharing.state_stopped"))
+
+        # Clean up membership and assert stored rings were never duplicated.
+        okafor_subject = okafor_p.service.account.overview()["details"]["subject"]
+        chen_p.service.sharing.ring_remove("My lab", okafor_subject)
+        assert [r["name"] for r in chen_p.service.sharing.rings()] == ring_names_before
+        assert not chen.faults, chen.faults
+    finally:
+        chen.ctx.close()

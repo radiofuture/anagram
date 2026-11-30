@@ -38,7 +38,7 @@ two labs use the real client over HTTPS, each with a separate client folder:
 
 1. Chen and Okafor join with the `anagram join` CLI, and each makes a lab.
 2. Ruiz joins the node and the Chen Lab with one lab invite link from Chen.
-3. Lab space: Ruiz writes a note, Chen reads it, Okafor cannot.
+3. Team space: Ruiz writes a note, Chen reads it, Okafor cannot.
 4. Chen shares a finding with Okafor (the other lab). Okafor opens it, and
    Chen gets the read receipt.
 5. Chen timestamps one finding with the CLI and verifies its file proof.

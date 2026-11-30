@@ -101,7 +101,7 @@ def test_a_lab_item_is_in_no_checkpoint_draft_or_lens_item(pair):
     assert lens_items(ib) == []  # the input of the matching lines draft
     # A lab item never goes back into the lab space.
     key = ib.items(sid)[0].key
-    with pytest.raises(LabError, match="lab space already"):
+    with pytest.raises(LabError, match="team space already"):
         labspace.publish_index_item(b.lab_context, ib, lab_id, sid, key)
 
 

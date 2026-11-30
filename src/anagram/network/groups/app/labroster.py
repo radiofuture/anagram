@@ -83,7 +83,7 @@ class LabRoster:
         try:
             return validate_lab_id(lab_id)
         except FormatError as exc:
-            raise LabError("This is not a lab.") from exc
+            raise LabError("This is not a team.") from exc
 
     def lab_state(self, lab_id: str) -> labfmt.LabState:
         """Pull the roster after the pinned head and verify it. Return the
@@ -97,7 +97,7 @@ class LabRoster:
             if exc.status == 404:
                 if pinned is not None:
                     self.labcache.set_left(lab_id)
-                raise LabError("You are not in this lab.") from exc
+                raise LabError("You are not in this team.") from exc
             raise
         state = pinned.copy() if pinned else self.new_state(lab_id)
         try:
@@ -150,7 +150,7 @@ class LabRoster:
                 raise
             self.labcache.append(trial, [entry], {})
             return trial
-        raise LabError("The lab changed while you worked. Try again.")
+        raise LabError("The team changed while you worked. Try again.")
 
     def view(self, state: labfmt.LabState) -> dict:
         """The roster as the person sees it, with the role of this person."""
@@ -179,7 +179,7 @@ class LabRoster:
         raises `LabError`."""
         state = self.labcache.state(lab_id)
         if state is None or self.labcache.left(lab_id) or self.device.subject not in state.members:
-            raise LabError("You are not in this lab.")
+            raise LabError("You are not in this team.")
         return state
 
     def state_at(self, lab_id: str, seq: int) -> labfmt.LabState:
@@ -205,9 +205,9 @@ class LabRoster:
 def _rule_text(op: str, detail: str) -> str:
     """One sentence for a refused action (experience rule 8)."""
     if op == "leave" and "PI" in detail:
-        return "You are the PI. Give the PI role to another member, then leave."
+        return "You are the team lead. Give the team lead role to another member, then leave."
     if "not permitted" in detail or "only the PI" in detail:
-        return "Your role in this lab does not permit this."
+        return "Your role in this team does not permit this."
     if "in the lab" in detail:
-        return "This person is not in the lab, or is in it already."
-    return "This lab change is not possible."
+        return "This person is not in the team, or is in it already."
+    return "This team change is not possible."

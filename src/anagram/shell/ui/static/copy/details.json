@@ -1,5 +1,5 @@
 {
-  "setup_title": "Your institution and lab",
+  "setup_title": "Your institution and team",
   "title": "Change your details",
   "back": "Account",
   "lead": "Members of your community see these details, and so do the people you match with.",
@@ -9,10 +9,10 @@
   "institution_placeholder": "University or company",
   "institution_now": "Current institution: {name}",
   "institution_clear": "Clear institution",
-  "lab_legend": "Your lab",
-  "lab_lead": "You lead this lab",
+  "lab_legend": "Your team",
+  "lab_lead": "You lead this team",
   "lab_member": "You are a member",
-  "lab_new": "Make a new lab",
+  "lab_new": "Make a new team",
   "lab_new_help": "You lead it. You add members later.",
   "lab_later": "Skip team for now (solo or join later)",
   "lab_later_help": "Optional. You can match across the network without being on a team, and join or create one anytime.",
@@ -24,10 +24,10 @@
   "role_program_director_help": "Tracks shifting funding theses and open scopes, and keeps incoming grant applications confidential.",
   "role_field_strategist": "Field strategist",
   "role_field_strategist_help": "Fastest refresh for evolving gap maps and tiling trees, and keeps incoming submissions confidential.",
-  "new_lab": "Name of the new lab",
-  "new_lab_placeholder": "For example: Chen Lab",
+  "new_lab": "Name of the new team",
+  "new_lab_placeholder": "For example: Chen Lab or Biosecurity Program",
   "save_setup": "Save and continue",
   "save": "Save details",
   "save_busy": "Saving your details…",
-  "need_lab": "Enter a name for the new lab."
+  "need_lab": "Enter a name for the new team."
 }

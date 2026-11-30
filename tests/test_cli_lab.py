@@ -81,7 +81,7 @@ def test_roles_remove_leave_transfer_rename_rotate(cli, people, capsys):
     code, out, _ = cli(capsys, pi, "role", lab_id, b.device.subject, "admin")
     assert code == 0 and f"{b.device.subject} (admin)" in out
     code, _, err = cli(capsys, pi, "leave", lab_id)
-    assert code == 1 and "You are the PI" in err
+    assert code == 1 and "You are the team lead" in err
     code, out, _ = cli(capsys, pi, "rename", lab_id, "Renamed Lab")
     assert code == 0 and "name changed" in out
     code, out, _ = cli(capsys, pi, "rotate", "Renamed Lab")

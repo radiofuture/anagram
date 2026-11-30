@@ -208,7 +208,7 @@ class LabService:
     def create(self, subject: str, entry: dict) -> dict:
         self.identity.require_member(subject)
         if not self.may_create(subject):
-            raise Forbidden("To start a lab on this node, ask the node organizer for an invite.")
+            raise Forbidden("To start a team on this node, ask the node organizer for an invite.")
         try:
             labfmt.validate_roster_entry(entry, self.admission_check)
         except FormatError as exc:
@@ -448,14 +448,14 @@ class LabService:
         self, state: labfmt.LabState, subject: str, lab_id: str, doc: dict, topic: str
     ) -> int:
         if state.closed:
-            raise Forbidden("this lab is closed")
+            raise Forbidden("this team is closed")
         if not state.can(subject, "publish"):
-            raise Forbidden("your role in this lab does not permit this")
+            raise Forbidden("your role in this team does not permit this")
         quota, suspended = self._quota(lab_id)
         if suspended:
-            raise Forbidden("This lab is read-only now. Ask the node organizer.")
+            raise Forbidden("This team is read-only now. Ask the node organizer.")
         if topic == "settings" and not state.can(subject, "settings"):
-            raise Forbidden("only the PI or an admin changes lab settings")
+            raise Forbidden("only the team lead or an admin changes team settings")
         if doc["version"] > 2**31 - 1:
             raise NodeError("record version is too large")
         return quota
@@ -492,7 +492,7 @@ class LabService:
                     rid,
                 )
                 if row is not None and row[3] != subject and not keeper:
-                    raise Forbidden("only the author, the PI, or an admin changes this item")
+                    raise Forbidden("only the author, the team lead, or an admin changes this item")
                 return row
 
             old = owned(record_id)
@@ -512,14 +512,14 @@ class LabService:
             elif self._one("SELECT COUNT(*) FROM lab_records WHERE lab_id = ?", lab_id)[0] >= (
                 MAX_LAB_RECORDS
             ):
-                raise QuotaExceeded("too many records in this lab space")
+                raise QuotaExceeded("too many records in this team space")
             if topic == "settings" and doc["version"] > (old[0] if old else 0) + 1:
                 raise NodeError("settings version must increment by 1")
             if topic != "settings" and doc["version"] > (old[0] if old else 0) + 1000:
                 raise NodeError("record version jump is too large")
             freed = (old[1] if old else 0) + sum(r[1] for r in gone)
             if self._used(lab_id) - freed + size > quota:
-                raise QuotaExceeded("The lab space is full. Ask the node organizer.")
+                raise QuotaExceeded("The team space is full. Ask the node organizer.")
             author = subject if (old is None or topic == "settings") else old[3]
             change = self._write_record(lab_id, doc, author, blobs, topic, drop)
             self._drop_orphans(before - set(blobs))

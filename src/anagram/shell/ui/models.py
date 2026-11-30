@@ -282,7 +282,7 @@ class ModelsUI:
         if p is None:
             raise UIError(404, MESSAGES["invalid_profile_id"])
         if p.origin != "member":
-            raise UIError(400, "Your lab set up this model. You cannot change it here.")
+            raise UIError(400, "Your team set up this model. You cannot change it here.")
         return p
 
     def ask_model(self, client: Any, cfg: profile.ModelConfig) -> tuple[Any, str | None]:
@@ -425,7 +425,7 @@ class ModelsUI:
                 raise ModelError("not_loopback")
             existing = cfg.profiles.get(p.id)
             if existing is not None and existing.origin != "member":
-                raise UIError(409, "Your lab already defines a model with this name.")
+                raise UIError(409, "Your team already defines a model with this name.")
             has_new_key = api_key is not None and (
                 not isinstance(api_key, str) or bool(api_key.strip())
             )

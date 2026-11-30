@@ -141,11 +141,11 @@ class LabSpace:
         so that a write after a rotation uses the new key)."""
         state = self.roster.lab_state(lab_id)
         if not state.can(self.device.subject, "publish"):
-            raise LabError("Your role in this lab does not permit this.")
+            raise LabError("Your role in this team does not permit this.")
         self.keys.pull_keys(lab_id, state)
         sks = self.space_keys(lab_id)
         if not sks:
-            raise LabError("This computer has no key for this lab yet. Sync, then try again.")
+            raise LabError("This computer has no key for this team yet. Sync, then try again.")
         return state, sks[max(sks)]
 
     def put_record(self, lab_id: str, sk: labkey.LabStoreKeys, rec: SpaceRecord) -> dict:
@@ -167,17 +167,17 @@ class LabSpace:
                     "This item changed on another computer. Sync, then try again."
                 ) from exc
             if exc.status == 403:
-                raise LabError("The lab space does not accept this change now.") from exc
+                raise LabError("The team space does not accept this change now.") from exc
             if exc.status == 413:
                 raise LabError(
-                    "The lab space is full. Ask the organizer of your node for more space."
+                    "The team space is full. Ask the organizer of your node for more space."
                 ) from exc
             raise
 
     def _cached_item(self, lab_id: str, item_id: str) -> dict:
         got = self.roster.labcache.item(lab_id, item_id) if isinstance(item_id, str) else None
         if got is None or got[0]["deleted"]:
-            raise LabError("This item is not in the lab space.")
+            raise LabError("This item is not in the team space.")
         return got[0]
 
     def _finding_ref(self, root: str) -> dict:
@@ -200,7 +200,7 @@ class LabSpace:
         Return the item ID."""
         lab_id = self.roster.check_lab_id(lab_id)
         if item.kind not in labitem.ITEM_KINDS:
-            raise LabError("This kind of item cannot go into the lab space.")
+            raise LabError("This kind of item cannot go into the team space.")
         state, sk = self.writer(lab_id)
         old = None
         if item.item_id is not None:
@@ -262,7 +262,7 @@ class LabSpace:
                 attachments=attachments,
             )
         except FormatError as exc:
-            raise LabError("This item has a field that the lab space does not accept.") from exc
+            raise LabError("This item has a field that the team space does not accept.") from exc
 
     def _attach(self, lab_id: str, item_id: str, files: tuple[Path, ...]) -> list[dict]:
         """Encrypt each file with its own key and upload it as a blob. The
@@ -311,7 +311,7 @@ class LabSpace:
         value = self._cached_item(lab_id, item_id)
         atts = value.get("attachments") or []
         if not isinstance(n, int) or not 0 <= n < len(atts):
-            raise LabError("This file is not in the lab item.")
+            raise LabError("This file is not in the team item.")
         a = atts[n]
         data = self.device.http.call("GET", f"/blobs/{a['blob_id']}", auth=True)
         out = io.BytesIO()
@@ -340,7 +340,7 @@ class LabSpace:
         state, sk = self.writer(lab_id)
         old = self._cached_item(lab_id, item_id)
         if old["author"] != self.device.subject and not state.can(self.device.subject, "tombstone"):
-            raise LabError("Your role in this lab does not permit this.")
+            raise LabError("Your role in this team does not permit this.")
         value = labitem.make_lab_item(
             lab_id=lab_id,
             item_id=item_id,
@@ -553,7 +553,7 @@ class LabSpace:
         if not isinstance(changes, dict) or not changes:
             raise LabError("Choose a setting to change.")
         if any(name not in labsettings.SECTIONS for name in changes):
-            raise LabError("This is not a lab setting.")
+            raise LabError("This is not a team setting.")
         try:
             for name, value in changes.items():
                 labsettings.validate_section(name, value)
@@ -561,7 +561,7 @@ class LabSpace:
             raise LabError("A value of this setting is not valid.") from exc
         state, sk = self.writer(lab_id)
         if not state.can(self.device.subject, "settings"):
-            raise LabError("Your role in this lab does not permit this.")
+            raise LabError("Your role in this team does not permit this.")
         self._sync_records(lab_id, state)
         state = self.roster.labcache.state(lab_id) or state
         old = self.roster.labcache.settings(lab_id) or {}

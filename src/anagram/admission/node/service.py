@@ -558,7 +558,7 @@ class AdmissionService:
                 return _joined(state, subject)
             if subject in state.removed or request["device"] in state.barred:
                 raise Gone(
-                    "You were removed from this lab. Ask a PI or admin of the lab to add you."
+                    "You were removed from this team. Ask a team lead or admin of the team to add you."
                 )
             iid = request["invite"]
             inv = state.invites.get(iid)

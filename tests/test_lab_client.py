@@ -51,7 +51,7 @@ def test_create_add_and_roles(net, trio):
     pi.labs.lab_set_role(lab_id, pd.device.subject, "admin")
     pd.labs.lab_rename(lab_id, "Chen Group")
     assert pi.lab_roster.lab_state(lab_id).name == "Chen Group"
-    with pytest.raises(LabError, match="PI"):
+    with pytest.raises(LabError, match="team lead"):
         pi.labs.lab_leave(lab_id)
     pi.labs.lab_transfer(lab_id, pd.device.subject)
     pi.labs.lab_leave(lab_id)

@@ -79,7 +79,7 @@ class LabKeys:
             keys = self.epoch_keys(lab_id)
         n = max(keys, default=0) if epoch is None else epoch
         if n not in keys:
-            raise LabError("This computer has no key for this part of the lab space.")
+            raise LabError("This computer has no key for this part of the team space.")
         return n, keys[n]
 
     def readable_labs(self) -> list[str]:
@@ -264,11 +264,11 @@ class LabKeys:
         for _ in range(RETRIES):
             state = self.roster.lab_state(lab_id)
             if not state.can(self.device.subject, "rotate"):
-                raise LabError("Your role in this lab does not permit this.")
+                raise LabError("Your role in this team does not permit this.")
             current, _ = self.pull_keys(lab_id, state)
             keys = self.epoch_keys(lab_id)
             if sorted(keys) != list(range(1, current + 1)):
-                raise LabError("This computer does not have all keys of this lab. Sync first.")
+                raise LabError("This computer does not have all keys of this team. Sync first.")
             n = current + 1
             keys = {**keys, n: aead.new_key()}
             packages = self.epoch_packages(state, n, keys)
@@ -286,7 +286,7 @@ class LabKeys:
                 continue
             self.keep_lab_keys(lab_id, keys, state.seq)
             return n
-        raise LabError("The lab changed while you worked. Try again.")
+        raise LabError("The team changed while you worked. Try again.")
 
     def epoch_packages(self, state: labfmt.LabState, n: int, keys: dict[int, bytes]) -> list:
         """The packages of epoch `n`: one for each member with an active

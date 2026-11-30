@@ -1311,3 +1311,503 @@ def test_vector_index_thread_safety_under_concurrent_stress() -> None:
     for t in threads:
         t.join(timeout=10.0)
     assert errors == []
+
+
+# ---- 8. Review regression tests (HIGH-1..LOW-3) -----------------------------
+
+
+def test_commit_sweep_fences_against_in_place_restart() -> None:
+    """HIGH-1: `EnclaveInstance.restart()` replaces `journal.ledger` in place
+    on the same `Journal` object; `commit_sweep()` MUST fence on `ledger_ref`
+    and `state_gen` and discard the stale sweep cleanly."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingJudge(LlmJointJudge):
+        def decide_checked(
+            self, first: Side, second: Side, kinds: list[str]
+        ) -> tuple[JsonObject, str]:
+            entered.set()
+            release.wait(timeout=3.0)
+            return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}, "ok"
+
+    w = World()
+    writer = w.writer()
+    base_judge = writer.matching.match.engines.judge
+    writer.matching.match.engines.judge = BlockingJudge(
+        model="restart-fence",
+        complete_fn=lambda _s, _u: '{"fit_a":"fit","fit_b":"fit","type":"research_fit"}',
+        name=base_judge.name,
+        digest=base_judge.digest,
+    )
+    a = w.person(
+        "a", "A", {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]}
+    )
+    b = w.person(
+        "b", "B", {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]}
+    )
+    w.upload(a)
+    w.upload(b)
+    w.advance(HOUR)  # writes and cosigns an epoch holding Alice & Bob
+
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    orig_journal = writer.journal
+    assert orig_journal is not None
+
+    day = w.t // DAY + 1
+    w.t = cut(day)
+    w.publish()
+    host.tick()
+    assert entered.wait(timeout=3.0)
+
+    # Trigger in-place restart while sweep is in flight (same Journal, new Ledger & state_gen!).
+    with host.lock:
+        old_gen = writer.state_gen
+        writer.restart()
+        assert writer.journal is orig_journal
+        assert writer.state_gen == old_gen + 1
+
+    release.set()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert str(day) not in writer.ledger.batches
+    assert writer.ledger.pairs == {}
+    assert writer.ledger.decided == {}
+    host.close()
+
+
+def test_commit_sweep_fences_against_mid_sweep_node_move_pid_and_roster_deny() -> None:
+    """HIGH-2: Mid-sweep node/roster/pid mutation (without changing pack
+    `line_digest`) MUST prevent stale proposals, stale `ledger.decided` writes,
+    and clearing `changed` for the mutated party."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingJudge(LlmJointJudge):
+        def decide_checked(
+            self, first: Side, second: Side, kinds: list[str]
+        ) -> tuple[JsonObject, str]:
+            entered.set()
+            release.wait(timeout=3.0)
+            return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}, "ok"
+
+    w = World()
+    writer = w.writer()
+    base_judge = writer.matching.match.engines.judge
+    writer.matching.match.engines.judge = BlockingJudge(
+        model="node-fence",
+        complete_fn=lambda _s, _u: '{"fit_a":"fit","fit_b":"fit","type":"research_fit"}',
+        name=base_judge.name,
+        digest=base_judge.digest,
+    )
+    alice = w.person(
+        "alice",
+        "A",
+        {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]},
+    )
+    bob = w.person(
+        "bob",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]},
+    )
+    w.upload(alice)
+    w.upload(bob)
+    w.advance(HOUR)
+
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    day = w.t // DAY + 1
+    w.t = cut(day)
+    w.publish()
+    host.tick()
+    assert entered.wait(timeout=3.0)
+
+    # Mutate Bob's live roster node domain & pid mid-sweep (leaving pack line_digest identical!).
+    with host.lock:
+        writer.net.nodes[bob.node.id]["domain"] = "changed-domain.example.org"
+        assert writer.ledger.subjects[bob.subject].facts is not None
+        writer.ledger.subjects[bob.subject].facts["pid"] = alice.pid  # type: ignore[index]
+
+    release.set()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert writer.ledger.pairs == {}
+    assert pair_key(alice.subject, bob.subject) not in writer.ledger.decided
+    # Bob's party metadata changed mid-sweep -> changed stays True; Alice's didn't -> False.
+    assert writer.ledger.subjects[bob.subject].changed is True
+    assert writer.ledger.subjects[alice.subject].changed is False
+    host.close()
+
+
+def test_track_d_sybil_archive_diversity_prevents_card_flood_crowding() -> None:
+    """MEDIUM-3: A single Sybil subject with 60 high-cosine archive cards on
+    one malicious node cannot crowd out honest institutions on Track D
+    (`_query_archive_for_line` AND `_query_archive_for_blockers`)."""
+
+    def scored_embed(texts: Sequence[str]) -> list[list[float]]:
+        out: list[list[float]] = []
+        for raw in texts:
+            low = raw.lower()
+            if "sybil" in low or "target" in low:
+                out.append([1.0, 0.0, 0.0, 0.0])
+            elif "honest" in low:
+                out.append([0.707, 0.707, 0.0, 0.0])
+            else:
+                out.append([0.0, 0.0, 1.0, 0.0])
+        return out
+
+    emb = OnnxEmbedder(dim=4, embed_fn=scored_embed)
+    vecs = Vectors(emb)
+    vi = VectorIndex()
+
+    target = _party(
+        "f" * 64,
+        "target",
+        _pack(
+            offers=[_line("o01", "unrelated offer")],
+            wants=[_line("w01", "target active want")],
+            readings=[
+                {
+                    "concepts": [],
+                    "confidence": "high",
+                    "kind": "stuck_on",
+                    "text": "target blocker stuck_on",
+                }
+            ],
+        ),
+    )
+    # 1 Sybil subject with 60 high-scoring (1.0) archive cards (> STAGE1_K=50!).
+    sybil = _party(
+        "1" * 64,
+        "evil",
+        _pack(offers=[_line("o01", "unrelated")], wants=[_line("w01", "unrelated")]),
+    )
+    sybil_cards = {
+        f"s{i:03d}": {
+            "class": "method",
+            "concepts": [],
+            "id": f"s{i:03d}",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": f"sybil archive card {i:03d}",
+            "types": [T],
+            "year": 2025,
+        }
+        for i in range(60)
+    }
+    vi.upsert_subject(
+        sybil.subject,
+        sybil_cards,
+        int8_matrix([emb.embed_line(sybil_cards[k]) for k in sorted(sybil_cards)], 4),
+    )
+
+    # 3 honest subjects on distinct honest nodes with lower-scoring (0.707) archive cards.
+    honest = [
+        _party(
+            ch * 64,
+            f"honest-{ch}",
+            _pack(offers=[_line("o01", "unrelated")], wants=[_line("w01", "unrelated")]),
+        )
+        for ch in ("a", "b", "c")
+    ]
+    for h in honest:
+        card: JsonObject = {
+            "class": "method",
+            "concepts": [],
+            "id": "h001",
+            "kind": "solved_problem",
+            "scope": "both",
+            "text": "honest archive card",
+            "types": [T],
+            "year": 2025,
+        }
+        vi.upsert_subject(h.subject, {"h001": card}, int8_matrix([emb.embed_line(card)], 4))
+
+    parties = {p.subject: p for p in (target, sybil, *honest)}
+    pm = PackMatch(
+        Engines(vecs, FakeJointJudge(vecs), min_score=0.30, stage1_max_peers=10),
+        Rules(1, 1, 3, 7),
+        k=50,
+        vector_index=vi,
+    )
+    cands = pm.stage1(parties, {target.subject})
+    selected_peers = {b if a == target.subject else a for a, b, _ in cands}
+    for h in honest:
+        assert h.subject in selected_peers
+
+    # Also test blocker-only target (no matching active want, only stuck_on reading).
+    blocker_target = _party(
+        "e" * 64,
+        "target",
+        _pack(
+            offers=[_line("o01", "unrelated offer")],
+            wants=[_line("w01", "unrelated want")],
+            readings=[
+                {
+                    "concepts": [],
+                    "confidence": "high",
+                    "kind": "stuck_on",
+                    "text": "target blocker stuck_on",
+                }
+            ],
+        ),
+    )
+    parties2 = {p.subject: p for p in (blocker_target, sybil, *honest)}
+    cands2 = pm.stage1(parties2, {blocker_target.subject})
+    selected_peers2 = {b if a == blocker_target.subject else a for a, b, _ in cands2}
+    for h in honest:
+        assert h.subject in selected_peers2
+
+
+def test_vectors_evicted_on_pack_update_and_mid_sweep_withdraw_then_reupload() -> None:
+    """MEDIUM-4:
+    1. Uploading a materially updated pack evicts stale Tier-1 text from `Vectors._cache`.
+    2. Withdrawing & re-uploading a new pack mid-sweep evicts the old pack's text
+       embedded off-lock when the sweep finishes."""
+    # Part 1: Normal pack update evicts stale Tier-1 text immediately at intake.
+    w1 = World()
+    alice = w1.person(
+        "alice",
+        "A",
+        {
+            "offers": [line("o01", "OLD_PACK_V1_CANARY_314 cryo-EM")],
+            "wants": [line("w01", "Mass spec")],
+        },
+    )
+    bob = w1.person(
+        "bob",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Electron microscopy")]},
+    )
+    w1.upload(alice)
+    w1.upload(bob)
+    w1.advance(DAY)
+    vecs1 = w1.writer().matching.match.engines.vectors
+    assert any("OLD_PACK_V1_CANARY_314" in k for k in vecs1._cache)
+
+    # Next day: Alice updates her pack replacing OLD_PACK_V1_CANARY_314.
+    w1.advance(DAY)
+    alice.lines = {
+        "offers": [line("o01", "NEW_PACK_V2_TEXT_271 NMR spectroscopy")],
+        "wants": [line("w01", "Mass spec")],
+    }
+    w1.upload(alice)
+    assert not any("OLD_PACK_V1_CANARY_314" in k for k in vecs1._cache)
+
+    # Part 2: Mid-sweep withdraw then re-upload evicts old text embedded during sweep.
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingJudge(LlmJointJudge):
+        def decide_checked(
+            self, first: Side, second: Side, kinds: list[str]
+        ) -> tuple[JsonObject, str]:
+            entered.set()
+            release.wait(timeout=3.0)
+            return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}, "ok"
+
+    w2 = World()
+    writer2 = w2.writer()
+    base_judge = writer2.matching.match.engines.judge
+    writer2.matching.match.engines.judge = BlockingJudge(
+        model="reupload",
+        complete_fn=lambda _s, _u: '{"fit_a":"fit","fit_b":"fit","type":"research_fit"}',
+        name=base_judge.name,
+        digest=base_judge.digest,
+    )
+    carol = w2.person(
+        "carol",
+        "A",
+        {
+            "offers": [line("o01", "MIDSWEEP_OLD_CANARY_555 cryo-EM")],
+            "wants": [line("w01", "Mass spec")],
+        },
+    )
+    dan = w2.person(
+        "dan",
+        "B",
+        {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "cryo-EM")]},
+    )
+    w2.upload(carol)
+    w2.upload(dan)
+    w2.advance(HOUR)
+    writer2.host.log = _WorldLogAdapter(w2.log)  # type: ignore[assignment]
+    host2 = EnclaveHost(writer2, EphemeralSeal())
+    day2 = w2.t // DAY + 1
+    w2.t = cut(day2)
+    w2.publish()
+    host2.tick()
+    assert entered.wait(timeout=3.0)
+
+    # Mid-sweep: Carol's old text was embedded into Vectors._cache by Stage 1;
+    # now replace Carol's pack in ledger (simulating withdraw + reupload with new consent).
+    vecs2 = writer2.matching.match.engines.vectors
+    assert any("MIDSWEEP_OLD_CANARY_555" in k for k in vecs2._cache)
+    with host2.lock:
+        rec = writer2.ledger.subjects[carol.subject]
+        assert rec.pack is not None
+        new_pack = json.loads(json.dumps(rec.pack))
+        new_pack["lines"]["offers"][0]["text"] = "MIDSWEEP_NEW_PACK_999 NMR"
+        rec.pack = new_pack
+
+    release.set()
+    assert host2.wait_for_sweep(timeout=5.0)
+    assert not any("MIDSWEEP_OLD_CANARY_555" in k for k in vecs2._cache)
+    host2.close()
+
+
+def test_retire_cancels_in_flight_sweep_between_call1_and_call2() -> None:
+    """MEDIUM-5: When `host.tick()` sees a retire/restart while a sweep is in
+    flight, it sets `_sweep_cancel` and `_judge_checked` aborts between Call 1
+    and Call 2 without running Call 2."""
+    call1_entered = threading.Event()
+    call1_release = threading.Event()
+    calls = 0
+
+    class TwoCallJudge(LlmJointJudge):
+        def decide_checked(
+            self, first: Side, second: Side, kinds: list[str]
+        ) -> tuple[JsonObject, str]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                call1_entered.set()
+                call1_release.wait(timeout=3.0)
+            return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}, "ok"
+
+    w = World()
+    writer = w.writer()
+    base_judge = writer.matching.match.engines.judge
+    writer.matching.match.engines.judge = TwoCallJudge(
+        model="cancel-mid-pair",
+        complete_fn=lambda _s, _u: '{"fit_a":"fit","fit_b":"fit","type":"research_fit"}',
+        name=base_judge.name,
+        digest=base_judge.digest,
+    )
+    a = w.person(
+        "a", "A", {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]}
+    )
+    b = w.person(
+        "b", "B", {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]}
+    )
+    w.upload(a)
+    w.upload(b)
+    w.advance(HOUR)
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    day = w.t // DAY + 1
+    w.t = cut(day)
+    w.publish()
+    host.tick()
+    assert call1_entered.wait(timeout=3.0)
+
+    # Retire instance and run host.tick() -> cancels in-flight sweep before Call 2!
+    with host.lock:
+        writer._retire()
+    host.tick()
+    assert host._sweep_cancel.is_set()
+    call1_release.set()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert calls == 1  # Call 2 was skipped due to cooperative cancellation!
+    host.close()
+
+
+def test_host_sweep_failure_backoff_and_launch_exception_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LOW-1 & LOW-3:
+    1. A crashing background sweep backs off for `SWEEP_FAIL_COOLDOWN` (30s)
+       instead of respawning on every 2s tick, then retries after cooldown.
+    2. A failure in `Thread.start()` resets `_sweep_in_flight` and wipes the
+       snapshot cleanly."""
+    from anagram.network.matching.hosting.enclave import SWEEP_FAIL_COOLDOWN
+
+    w = World()
+    writer = w.writer()
+    a = w.person(
+        "a", "A", {"offers": [line("o01", "Cryo-EM")], "wants": [line("w01", "Mass spec")]}
+    )
+    b = w.person(
+        "b", "B", {"offers": [line("o01", "Mass spec")], "wants": [line("w01", "Cryo-EM")]}
+    )
+    w.upload(a)
+    w.upload(b)
+    w.advance(HOUR)
+    writer.host.log = _WorldLogAdapter(w.log)  # type: ignore[assignment]
+    host = EnclaveHost(writer, EphemeralSeal())
+    day = w.t // DAY + 1
+    w.t = cut(day)
+    w.publish()
+
+    # Part A: Thread.start() failure cleans up in-flight flags & wipes snapshot.
+    def boom_start(self: threading.Thread) -> None:
+        raise RuntimeError("thread limit reached")
+
+    monkeypatch.setattr(threading.Thread, "start", boom_start)
+    with pytest.raises(RuntimeError, match="thread limit"):
+        host.tick()
+    assert host._sweep_in_flight is False
+    assert host._sweep_thread is None
+    assert host._sweep_ledger_ref is None
+    assert host._sweep_state_gen is None
+    monkeypatch.undo()
+
+    # Part B: Background sweep crash triggers 30s failure backoff, then recovers.
+    orig_compute = writer.matching.match.compute_sweep
+    attempts = 0
+    should_fail = True
+
+    def flaky_compute(plan: Any, *, cancel: Any = None) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if should_fail:
+            raise RuntimeError("transient compute crash")
+        return orig_compute(plan, cancel=cancel)
+
+    monkeypatch.setattr(writer.matching.match, "compute_sweep", flaky_compute)
+    host.tick()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert attempts == 1
+    assert str(day) not in writer.ledger.batches
+
+    # 10 seconds later (< SWEEP_FAIL_COOLDOWN): tick() does NOT respawn sweep!
+    w.t += 10
+    w.publish()
+    host.tick()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert attempts == 1
+
+    # After SWEEP_FAIL_COOLDOWN: tick() retries and succeeds!
+    should_fail = False
+    w.t += SWEEP_FAIL_COOLDOWN
+    w.publish()
+    host.tick()
+    assert host.wait_for_sweep(timeout=5.0)
+    assert attempts == 2
+    assert str(day) in writer.ledger.batches
+    assert host._last_sweep_failure is None
+    host.close()
+
+
+def test_llm_judge_instance_level_decide_monkeypatch_respected(tmp_path: Path) -> None:
+    """LOW-2: Instance-level monkeypatching of `judge.decide` is respected by
+    `LlmJointJudge.decide_checked()`."""
+    _, judge_file = _make_weights(tmp_path)
+    judge = LlmJointJudge(
+        model="test",
+        model_path=judge_file,
+        complete_fn=lambda _s, _u: '{"fit_a": "pass", "fit_b": "pass", "type": "research_fit"}',
+    )
+    called = 0
+
+    def patched_decide(_first: Side, _second: Side, kinds: list[str]) -> JsonObject:
+        nonlocal called
+        called += 1
+        return {"fit_a": "fit", "fit_b": "fit", "type": kinds[0]}
+
+    judge.decide = patched_decide  # type: ignore[method-assign]
+    sa = Side(wants=(_line("w01", "Cryo-EM"),), offers=())
+    sb = Side(wants=(), offers=(_line("o01", "Cryo-EM"),))
+    verdict, status = judge.decide_checked(sa, sb, [T])
+    assert called == 1
+    assert status == "ok"
+    assert verdict == {"fit_a": "fit", "fit_b": "fit", "type": T}

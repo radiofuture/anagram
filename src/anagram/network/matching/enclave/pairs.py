@@ -29,6 +29,7 @@ from anagram.network.matching.enclave.funnel import (
     Party,
     Proposal,
     SweepPlan,
+    both_allow,
     eligible,
     line_digest,
 )
@@ -108,7 +109,15 @@ class Matching:
 
     # ---- the sweep and the reveal --------------------------------------------
 
-    def prepare_sweep(self, ledger: Ledger, now: int, day: int, journal_ref: object) -> SweepPlan:
+    def prepare_sweep(
+        self,
+        ledger: Ledger,
+        now: int,
+        day: int,
+        journal_ref: object,
+        *,
+        state_gen: int = 0,
+    ) -> SweepPlan:
         """Capture an immutable `SweepPlan` under `EnclaveHost.lock` so Stage 1
         and Stage 2 can execute completely off-lock."""
         live_parties = {
@@ -136,6 +145,8 @@ class Matching:
             day=day,
             now=now,
             journal_ref=journal_ref,
+            ledger_ref=ledger,
+            state_gen=state_gen,
             parties=snap_parties,
             changed=changed,
             digests=snap_digests,
@@ -145,12 +156,17 @@ class Matching:
         )
 
     def purge_erased_vectors(self, ledger: Ledger, plan: SweepPlan) -> None:
-        """Purge any subject in `plan` whose pack was erased/withdrawn/expired
-        while the sweep ran off-lock so Tier-1 text cannot linger in RAM."""
+        """Purge any subject in `plan` whose pack was erased, withdrawn,
+        expired, or materially replaced while the sweep ran off-lock so stale
+        Tier-1 text cannot linger in RAM."""
         vectors = self.match.engines.vectors
         for s in plan.parties:
             rec = ledger.subjects.get(s)
-            if rec is None or rec.pack is None:
+            if (
+                rec is None
+                or rec.pack is None
+                or line_digest(rec.pack, rec.archive_root) != plan.digests[s]
+            ):
                 vectors.purge_subject(s)
 
     def commit_sweep(
@@ -161,17 +177,29 @@ class Matching:
         live_now: int,
     ) -> None:
         """Reconcile off-lock Stage-1/Stage-2 results against live `ledger` and
-        live `parties`, preserving erasure (`spec/enclave-trust.md` 7.1)."""
+        live `parties`, preserving erasure (`spec/enclave-trust.md` 7.1) and
+        fencing against mid-sweep node moves, `pid` changes, and roster updates."""
         self.purge_erased_vectors(ledger, plan)
         live_parties = {
             s: p for s in ledger.subjects if (p := self.party(ledger, s, live_now)) is not None
         }
         live_digests = {s: line_digest(p.pack, p.archive_root) for s, p in live_parties.items()}
 
+        def _party_unchanged(s: str) -> bool:
+            live = live_parties.get(s)
+            snap = plan.parties.get(s)
+            if live is None or snap is None:
+                return False
+            return (
+                live_digests[s] == plan.digests[s]
+                and live.node == snap.node
+                and live.pid == snap.pid
+            )
+
         def _still_matching(a: str, b: str, digests: list[str]) -> bool:
             return (
-                a in live_parties
-                and b in live_parties
+                _party_unchanged(a)
+                and _party_unchanged(b)
                 and [live_digests[a], live_digests[b]] == digests
             )
 
@@ -180,11 +208,7 @@ class Matching:
                 ledger.decided[pair_key(a, b)] = digests
 
         for s in plan.changed:
-            if (
-                s not in computed.retry_subjects
-                and s in live_parties
-                and live_digests[s] == plan.digests[s]
-            ):
+            if s not in computed.retry_subjects and _party_unchanged(s):
                 ledger.subjects[s].changed = False
 
         live_rows = [row for a, b, digests, row in computed.rows if _still_matching(a, b, digests)]
@@ -192,7 +216,12 @@ class Matching:
         for a, b, digests, kind, reasons, score in computed.mutual:
             if not _still_matching(a, b, digests):
                 continue
-            if not self.match.may_propose_pair(ledger, live_parties, a, b, kind, plan.now):
+            pa, pb = live_parties[a], live_parties[b]
+            if not (
+                eligible(pa, pb)
+                and both_allow(pa, pb, kind)
+                and self.match.may_propose_pair(ledger, live_parties, a, b, kind, plan.now)
+            ):
                 continue
             nodes = {s: live_parties[s].node_id for s in (a, b)}
             ready.append(Proposal(a, b, kind, reasons, nodes, score))

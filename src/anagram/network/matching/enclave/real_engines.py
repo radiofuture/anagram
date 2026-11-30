@@ -794,10 +794,14 @@ class LlmJointJudge(JointJudge):
         - `"invalid_reply"`: deterministic malformed/non-JSON model output;
         - `"transient_error"`: runtime exception or loopback HTTP/timeout failure.
         """
-        if (
-            type(self).decide is not LlmJointJudge.decide
-            and type(self).decide_checked is LlmJointJudge.decide_checked
-        ):
+        overridden_decide = (
+            type(self).decide is not LlmJointJudge.decide or "decide" in self.__dict__
+        )
+        overridden_checked = (
+            type(self).decide_checked is not LlmJointJudge.decide_checked
+            or "decide_checked" in self.__dict__
+        )
+        if overridden_decide and not overridden_checked:
             return self.decide(first, second, kinds), "ok"
         with self._lock:
             self.decisions += 1

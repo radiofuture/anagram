@@ -70,6 +70,7 @@ from anagram.network.matching.trust.profiles.simulated import PROFILE, Simulated
 from anagram.network.matching.trust.roots import Roots
 
 TICK_SECONDS = 2.0
+SWEEP_FAIL_COOLDOWN = 30  # minimum seconds before respawning a failing background sweep
 RECORD_AAD = b"anagram/v1/enclave/simulated-record"
 log = logging.getLogger("anagram.services.enclave")
 
@@ -311,6 +312,9 @@ class EnclaveHost:
     _sweep_in_flight: bool = field(default=False, init=False, repr=False)
     _sweep_thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _sweep_cancel: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _sweep_ledger_ref: object | None = field(default=None, init=False, repr=False)
+    _sweep_state_gen: int | None = field(default=None, init=False, repr=False)
+    _last_sweep_failure: int | None = field(default=None, init=False, repr=False)
     _closing: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -436,16 +440,37 @@ class EnclaveHost:
         with self.lock:
             if isinstance(self.instance, EnclaveInstance):
                 signed_now = self.instance.tick_host()
+                self._cancel_stale_sweep_locked()
                 if signed_now is not None and not self._closing and not self._sweep_in_flight:
-                    plan = self.instance.prepare_sweep(signed_now)
-                    if plan is not None:
-                        self._launch_sweep_locked(plan)
+                    effective_now = max(signed_now, self.instance.host.clock())
+                    in_backoff = (
+                        self._last_sweep_failure is not None
+                        and effective_now - self._last_sweep_failure < SWEEP_FAIL_COOLDOWN
+                    )
+                    if not in_backoff:
+                        plan = self.instance.prepare_sweep(signed_now)
+                        if plan is not None:
+                            self._launch_sweep_locked(plan)
             else:
                 self.instance.tick()
             self.save()
 
+    def _cancel_stale_sweep_locked(self) -> None:
+        if not self._sweep_in_flight or not isinstance(self.instance, EnclaveInstance):
+            return
+        inst = self.instance
+        if (
+            inst.role != Role.WRITER
+            or inst.journal is None
+            or inst.journal.ledger is not self._sweep_ledger_ref
+            or inst.state_gen != self._sweep_state_gen
+        ):
+            self._sweep_cancel.set()
+
     def _launch_sweep_locked(self, plan: SweepPlan) -> None:
         self._sweep_in_flight = True
+        self._sweep_ledger_ref = plan.ledger_ref
+        self._sweep_state_gen = plan.state_gen
         self._sweep_cancel.clear()
         thread = threading.Thread(
             target=self._run_sweep,
@@ -454,13 +479,23 @@ class EnclaveHost:
             daemon=True,
         )
         self._sweep_thread = thread
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            self._sweep_in_flight = False
+            self._sweep_thread = None
+            self._sweep_ledger_ref = None
+            self._sweep_state_gen = None
+            plan.vector_snapshot.wipe()
+            raise
 
     def _run_sweep(self, plan: SweepPlan) -> None:
         computed: ComputedSweep | None = None
+        failed = False
         try:
             computed = self.instance.matching.match.compute_sweep(plan, cancel=self._sweep_cancel)
         except Exception:
+            failed = True
             log.warning("enclave background sweep failed", exc_info=True)
         finally:
             plan.vector_snapshot.wipe()
@@ -471,9 +506,21 @@ class EnclaveHost:
                     else:
                         self.instance.purge_erased_vectors(plan)
                 except Exception:
+                    failed = True
                     log.warning("enclave sweep commit failed", exc_info=True)
                 finally:
                     self._sweep_in_flight = False
+                    self._sweep_ledger_ref = None
+                    self._sweep_state_gen = None
+                    if failed:
+                        now_mark = max(plan.now, self.instance.host.clock())
+                        self._last_sweep_failure = (
+                            now_mark
+                            if self._last_sweep_failure is None
+                            else max(self._last_sweep_failure, now_mark)
+                        )
+                    elif computed is not None and not computed.cancelled:
+                        self._last_sweep_failure = None
                     if not self._closing:
                         try:
                             self.save()
@@ -530,14 +577,20 @@ class EnclaveHost:
 
     def give_standby(self, document: JsonObject) -> JsonObject:
         with self.lock:
-            msg = self.instance.hand_off(document, self.instance.release.entry, standby=True)
+            try:
+                msg = self.instance.hand_off(document, self.instance.release.entry, standby=True)
+            finally:
+                self._cancel_stale_sweep_locked()
             self.save()
             return msg
 
     def finish_standby(self, note: object) -> None:
         with self.lock:
-            sid = self.instance.check_ready(note)
-            self.instance.finish_hand_off(sid)
+            try:
+                sid = self.instance.check_ready(note)
+                self.instance.finish_hand_off(sid)
+            finally:
+                self._cancel_stale_sweep_locked()
             self.save()
 
     def close(self) -> None:

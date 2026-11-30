@@ -136,6 +136,7 @@ class VectorIndexView(Protocol):
         kind: str | None = None,
         allowed_subjects: set[str] | None = None,
         same_node_subjects: set[str] | None = None,
+        subject_nodes: Mapping[str, str] | None = None,
     ) -> list[tuple[float, str, str]]: ...
 
     def score_subject(
@@ -222,12 +223,79 @@ def _row_mask(
     return mask
 
 
+def _round_robin(
+    buckets: Sequence[Sequence[tuple[float, str, str]]],
+    limit: int,
+) -> list[tuple[float, str, str]]:
+    out: list[tuple[float, str, str]] = []
+    idx = 0
+    while len(out) < limit:
+        added = False
+        for bucket in buckets:
+            if idx < len(bucket):
+                out.append(bucket[idx])
+                added = True
+                if len(out) >= limit:
+                    break
+        if not added:
+            break
+        idx += 1
+    return out
+
+
+def _select_diverse_top_k(
+    packed: _PackedIndex,
+    scores: Float32Array,
+    top_k: int,
+    min_score: float,
+    subject_nodes: Mapping[str, str],
+) -> list[tuple[float, str, str]]:
+    """Select up to `top_k` `(score, subject, card_id)` hits using two-level
+    per-node / per-subject round-robin fairness so neither one Sybil subject
+    with hundreds of archive cards nor one Sybil node with dozens of subjects
+    can consume all `top_k` slots and crowd out honest institutions."""
+    floor = max(min_score, -1.5)
+    by_node: dict[str, list[list[tuple[float, str, str]]]] = {}
+    for subject, (start, end) in packed.slices.items():
+        sub_scores = scores[start:end]
+        rel_idx = (
+            np.flatnonzero(sub_scores >= floor)
+            if min_score > 0.0
+            else np.flatnonzero(sub_scores > -1.5)
+        )
+        if int(rel_idx.size) == 0:
+            continue
+        subj_hits = [
+            (float(sub_scores[int(r)]), subject, packed.card_ids_by_row[start + int(r)])
+            for r in rel_idx
+        ]
+        subj_hits.sort(key=lambda item: (-item[0], item[1], item[2]))
+        node_id = subject_nodes.get(subject, subject)
+        by_node.setdefault(node_id, []).append(subj_hits[:top_k])
+
+    if not by_node:
+        return []
+
+    node_streams: dict[str, list[tuple[float, str, str]]] = {}
+    for node_id, subj_lists in by_node.items():
+        subj_lists.sort(key=lambda hits: (-hits[0][0], hits[0][1]))
+        node_streams[node_id] = _round_robin(subj_lists, top_k)
+
+    ordered_nodes = sorted(node_streams, key=lambda nid: (-node_streams[nid][0][0], nid))
+    results = _round_robin([node_streams[nid] for nid in ordered_nodes], top_k)
+    results.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return results[:top_k]
+
+
 def _select_top_k(
     packed: _PackedIndex,
     scores: Float32Array,
     top_k: int,
     min_score: float,
+    subject_nodes: Mapping[str, str] | None = None,
 ) -> list[tuple[float, str, str]]:
+    if subject_nodes is not None:
+        return _select_diverse_top_k(packed, scores, top_k, min_score, subject_nodes)
     floor = max(min_score, -1.5)
     if min_score > 0.0:
         eligible_idx = np.flatnonzero(scores >= floor)
@@ -271,6 +339,7 @@ def _query_packed(
     kind: str | None,
     allowed_subjects: set[str] | None,
     same_node_subjects: set[str] | None,
+    subject_nodes: Mapping[str, str] | None = None,
 ) -> list[tuple[float, str, str]]:
     if top_k <= 0 or packed is None:
         return []
@@ -288,7 +357,7 @@ def _query_packed(
     scores: Float32Array = packed.vectors_unit @ q
     if mask is not None:
         scores[~mask] = -2.0
-    return _select_top_k(packed, scores, top_k, min_score)
+    return _select_top_k(packed, scores, top_k, min_score, subject_nodes=subject_nodes)
 
 
 def _score_subject_block(
@@ -390,6 +459,7 @@ class VectorIndexSnapshot:
         kind: str | None = None,
         allowed_subjects: set[str] | None = None,
         same_node_subjects: set[str] | None = None,
+        subject_nodes: Mapping[str, str] | None = None,
     ) -> list[tuple[float, str, str]]:
         return _query_packed(
             self._packed,
@@ -399,6 +469,7 @@ class VectorIndexSnapshot:
             kind=kind,
             allowed_subjects=allowed_subjects,
             same_node_subjects=same_node_subjects,
+            subject_nodes=subject_nodes,
         )
 
     def score_subject(
@@ -594,6 +665,7 @@ class VectorIndex:
         kind: str | None = None,
         allowed_subjects: set[str] | None = None,
         same_node_subjects: set[str] | None = None,
+        subject_nodes: Mapping[str, str] | None = None,
     ) -> list[tuple[float, str, str]]:
         """Return up to `top_k` `(score, subject, card_id)` hits sorted deterministically."""
         with self._lock:
@@ -605,6 +677,7 @@ class VectorIndex:
                 kind=kind,
                 allowed_subjects=allowed_subjects,
                 same_node_subjects=same_node_subjects,
+                subject_nodes=subject_nodes,
             )
 
     def score_subject(

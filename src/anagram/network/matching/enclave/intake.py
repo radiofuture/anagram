@@ -185,6 +185,8 @@ def _take_pack(body: bytes, gate: Gate) -> None:
         or old.pack is None
         or line_digest(old.pack, old_root) != line_digest(stored_pack, new_root)
     )
+    if changed and gate.vectors is not None:
+        gate.vectors.purge_subject(subject)
     gate.ledger.keep_pack(
         subject,
         stored_pack,

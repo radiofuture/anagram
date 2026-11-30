@@ -487,6 +487,8 @@ class SweepPlan:
     day: int
     now: int
     journal_ref: object
+    ledger_ref: object
+    state_gen: int
     parties: dict[str, Party]
     changed: frozenset[str]
     digests: dict[str, str]
@@ -655,6 +657,7 @@ class PackMatch:
         changed: set[str],
         *,
         vector_index: VectorIndexView | None = None,
+        cancel: threading.Event | None = None,
     ) -> Candidates:
         """Candidate (a, b, type) with a < b, each with its hits
         (score, owner of the line, line ID), best first.
@@ -672,9 +675,13 @@ class PackMatch:
         max_peers = self.engines.stage1_max_peers
         hits: Candidates = {}
         for x in sorted(changed & set(parties)):
+            if cancel is not None and cancel.is_set():
+                return {}
             me = parties[x]
             user_hits: Candidates = {}
             for kind in me.pack["charter"]["protocols"]:
+                if cancel is not None and cancel.is_set():
+                    return {}
                 for side, other in (("wants", "offers"), ("offers", "wants")):
                     self._nearest(me, parties, side, other, kind, user_hits)
                 self._track_b_subproblems(me, parties, kind, user_hits)
@@ -976,6 +983,11 @@ class PackMatch:
         if not allowed:
             return
         q = self.engines.vectors.of_line(line, subject=me.subject)
+        subject_nodes = (
+            {s: archive_peers[s].node_id for s in allowed}
+            if self.engines.stage1_max_peers is not None
+            else None
+        )
         found = vector_index.query(
             q,
             top_k=self.k,
@@ -983,6 +995,7 @@ class PackMatch:
             kind=kind,
             allowed_subjects=allowed,
             same_node_subjects=same_node_peers & allowed,
+            subject_nodes=subject_nodes,
         )
         for score, peer_subj, card_id in found:
             a, b = sorted((me.subject, peer_subj))
@@ -1065,6 +1078,11 @@ class PackMatch:
         if not allowed:
             return
         floor = self._archive_floor()
+        subject_nodes = (
+            {s: archive_peers[s].node_id for s in allowed}
+            if self.engines.stage1_max_peers is not None
+            else None
+        )
         for reading in blockers:
             r_text = str(reading["text"])
             found = vector_index.query(
@@ -1074,6 +1092,7 @@ class PackMatch:
                 kind=kind,
                 allowed_subjects=allowed,
                 same_node_subjects=same_node_peers & allowed,
+                subject_nodes=subject_nodes,
             )
             for score, peer_subj, card_id in found:
                 peer_p = archive_peers[peer_subj]
@@ -1258,27 +1277,26 @@ class PackMatch:
         kinds: list[str],
         *,
         vector_index: VectorIndexView | None = None,
+        cancel: threading.Event | None = None,
     ) -> tuple[JsonObject | None, str]:
         """Order-swapped joint judge with early exit on clean non-mutual call 1
         and structured error classification (`ok`, `invalid_reply`, `disagreement`,
-        `transient_error`)."""
+        `transient_error`, `cancelled`)."""
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
         sa, sb = self._build_sides(a, b, kinds, vector_index=vector_index)
         first, status1 = self.engines.judge.decide_checked(sa, sb, kinds)
-        if status1 == "transient_error":
-            return None, "transient_error"
-        if status1 == "invalid_reply":
-            return None, "invalid_reply"
+        if status1 != "ok":
+            return None, status1
         if first["fit_a"] != "fit" or first["fit_b"] != "fit":
             return first, "ok"
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
         second, status2 = self.engines.judge.decide_checked(sb, sa, kinds)
-        if status2 == "transient_error":
-            return None, "transient_error"
-        if status2 == "invalid_reply":
-            return None, "invalid_reply"
+        if status2 != "ok":
+            return None, status2
         swapped = {"fit_a": second["fit_b"], "fit_b": second["fit_a"], "type": second["type"]}
-        if first != swapped:
-            return None, "disagreement"
-        return first, "ok"
+        return (first, "ok") if first == swapped else (None, "disagreement")
 
     def judge(self, a: Party, b: Party, kinds: list[str]) -> JsonObject | None:
         """Ask with order swap for mutual matches; None on error or disagreement."""
@@ -1370,7 +1388,11 @@ class PackMatch:
             plan.parties,
             set(plan.changed),
             vector_index=plan.vector_snapshot,
+            cancel=cancel,
         )
+        if cancel is not None and cancel.is_set():
+            computed.cancelled = True
+            return computed
         for a, b in sorted({(a, b) for a, b, _ in candidates}):
             if cancel is not None and cancel.is_set():
                 computed.cancelled = True
@@ -1383,8 +1405,15 @@ class PackMatch:
             if not kinds:
                 continue
             verdict, status = self._judge_checked(
-                plan.parties[a], plan.parties[b], kinds, vector_index=plan.vector_snapshot
+                plan.parties[a],
+                plan.parties[b],
+                kinds,
+                vector_index=plan.vector_snapshot,
+                cancel=cancel,
             )
+            if status == "cancelled":
+                computed.cancelled = True
+                return computed
             if status == "transient_error":
                 computed.transient_errors += 1
                 computed.retry_subjects.update({a, b} & plan.changed)

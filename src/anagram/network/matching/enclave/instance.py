@@ -110,6 +110,7 @@ class EnclaveInstance(HandoffSteps):
     archive: ArchiveStore = field(init=False)
     matching: Matching = field(init=False)
     _last_register_attempt: int | None = field(default=None, init=False, repr=False)
+    _state_gen: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         body = self.release.matching
@@ -148,6 +149,10 @@ class EnclaveInstance(HandoffSteps):
     @property
     def document(self) -> JsonObject | None:
         return self.keys.document
+
+    @property
+    def state_gen(self) -> int:
+        return self._state_gen
 
     @property
     def ledger(self) -> Ledger:
@@ -190,6 +195,7 @@ class EnclaveInstance(HandoffSteps):
             self.journal = None
             raise
         self.role = Role.WRITER
+        self._state_gen += 1
 
     def _journal(self, ledger: Ledger) -> Journal:
         key = self.state_key
@@ -220,6 +226,7 @@ class EnclaveInstance(HandoffSteps):
         """The line state came back from a snapshot: run the removal pass
         again, because the restored epoch may be older than an erasure, and
         rebuild the in-RAM archive vector index from sealed Tier-2 blobs."""
+        self._state_gen += 1
         self.matching.removals_at = -1
         self.vector_index.clear()
         self.matching.match.engines.vectors.clear()
@@ -233,6 +240,7 @@ class EnclaveInstance(HandoffSteps):
 
     def _retire(self) -> None:
         """Stop for good: purge in-RAM archive and Tier-1 vectors and drop line state."""
+        self._state_gen += 1
         self.vector_index.clear()
         self.matching.match.engines.vectors.clear()
         super()._retire()
@@ -404,7 +412,9 @@ class EnclaveInstance(HandoffSteps):
         day = now // DAY + 1
         if now < cut(day) or str(day) in ledger.batches:
             return None
-        return self.matching.prepare_sweep(ledger, now, day, self.journal)
+        return self.matching.prepare_sweep(
+            ledger, now, day, self.journal, state_gen=self._state_gen
+        )
 
     def purge_erased_vectors(self, plan: SweepPlan) -> None:
         """Purge any subject in `plan` that was erased/withdrawn/expired mid-sweep."""
@@ -417,13 +427,20 @@ class EnclaveInstance(HandoffSteps):
         """Fence-commit off-lock sweep results against the live ledger.
 
         Discards results cleanly if the instance is no longer the writer, its
-        journal was replaced (restart/failover), the day batch already exists,
-        or the sweep was cancelled on shutdown.
+        journal or ledger was replaced (restart/failover), its state generation
+        advanced, the day batch already exists, or the sweep was cancelled on
+        shutdown.
         """
         if computed.cancelled:
             self.purge_erased_vectors(plan)
             return False
-        if self.role != Role.WRITER or self.journal is None or self.journal is not plan.journal_ref:
+        if (
+            self.role != Role.WRITER
+            or self.journal is None
+            or self.journal is not plan.journal_ref
+            or self.journal.ledger is not plan.ledger_ref
+            or self._state_gen != plan.state_gen
+        ):
             self.purge_erased_vectors(plan)
             return False
         ledger = self.journal.ledger

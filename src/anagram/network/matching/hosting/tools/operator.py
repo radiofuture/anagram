@@ -34,6 +34,7 @@ from anagram.core.files import atomic_write
 from anagram.network.formats.strict import HEX16, HEX32, Refused
 from anagram.network.matching.enclave.real_engines import (
     DEFAULT_EMBED_MODEL,
+    check_screen_model,
     judge_descriptor_name,
 )
 from anagram.network.matching.enclave.simulated_engines import model_descriptors
@@ -162,6 +163,8 @@ def gcp_descriptors(
     judge_digest: str,
     embed_model: str = DEFAULT_EMBED_MODEL,
     judge_model: str = DEFAULT_GCP_JUDGE_MODEL,
+    screen_model: str | None = None,
+    screen_digest: str | None = None,
     answer_day: int = 2,
     min_people: int = 2,
     min_nodes: int = 1,
@@ -169,8 +172,9 @@ def gcp_descriptors(
     accepted_schemas: Sequence[str] | None = None,
 ) -> list[JsonObject]:
     """The descriptor set of a `gcp-cs` release (spec/enclave-trust.md 3.6):
-    matching rules (including `anagram.pack.v2`), vocabulary, and real embedder
-    + LLM judge model descriptors using `judge_descriptor_name(judge_model)`."""
+    matching rules (including `anagram.pack.v2`), vocabulary, real embedder +
+    LLM judge model descriptors using `judge_descriptor_name(judge_model)`,
+    and an optional `role="screen"` cross-encoder reranker descriptor."""
     schemas = (
         sorted(set(accepted_schemas))
         if accepted_schemas is not None
@@ -180,6 +184,14 @@ def gcp_descriptors(
         raise ValueError("embed_digest must be 'sha256:<64 lowercase hex chars>'")
     if not _IMAGE_DIGEST_RE.match(judge_digest):
         raise ValueError("judge_digest must be 'sha256:<64 lowercase hex chars>'")
+    if (screen_model is None) != (screen_digest is None):
+        raise ValueError(
+            "screen_model and screen_digest must both be provided when configuring a screen reranker"
+        )
+    if screen_model is not None:
+        check_screen_model(screen_model)
+    if screen_digest is not None and not _IMAGE_DIGEST_RE.match(screen_digest):
+        raise ValueError("screen_digest must be 'sha256:<64 lowercase hex chars>'")
     judge_name = judge_descriptor_name(judge_model)
     docs: list[JsonObject] = [
         {
@@ -213,6 +225,14 @@ def gcp_descriptors(
             "schema": dsc.SCHEMA,
         },
     ]
+    if screen_model is not None and screen_digest is not None:
+        docs.append(
+            {
+                "body": {"digest": screen_digest, "name": screen_model, "role": "screen"},
+                "kind": "model",
+                "schema": dsc.SCHEMA,
+            }
+        )
     return [dsc.check_descriptor(d) for d in docs]
 
 
@@ -624,6 +644,8 @@ class Operator:
         judge_digest: str,
         embed_model: str = DEFAULT_EMBED_MODEL,
         judge_model: str = DEFAULT_GCP_JUDGE_MODEL,
+        screen_model: str | None = None,
+        screen_digest: str | None = None,
         container_args: Sequence[str] = DEFAULT_GCP_CONTAINER_ARGS,
         container_env: Mapping[str, str] | None = None,
         hwmodel: str = DEFAULT_GCP_HWMODEL,
@@ -700,6 +722,8 @@ class Operator:
             judge_digest=judge_digest,
             embed_model=embed_model,
             judge_model=judge_model,
+            screen_model=screen_model,
+            screen_digest=screen_digest,
             answer_day=answer_day,
             min_people=min_people,
             min_nodes=min_nodes,

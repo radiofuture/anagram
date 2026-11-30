@@ -41,6 +41,9 @@ UNIVERSITY = {
 HAIKU = {"label": "Claude Haiku", "model": "claude-haiku-5-5", "provider": "anthropic"}
 ROUTES = (
     ("GET", "/api/models"),
+    ("GET", "/api/models/local/detect"),
+    ("POST", "/api/models/local/test"),
+    ("POST", "/api/models/local/connect"),
     ("PUT", "/api/models/profiles/some-id"),
     ("DELETE", "/api/models/profiles/some-id"),
     ("PUT", "/api/models/profiles/some-id/key"),

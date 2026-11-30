@@ -2,6 +2,9 @@
 suggestions.
 
     GET    /api/models                          state, profiles, use, budget
+    GET    /api/models/local/detect             probe loopback local LLM servers
+    POST   /api/models/local/test               validate loopback URL + live JSON ping
+    POST   /api/models/local/connect            save loopback local profile + assign tasks
     PUT    /api/models/profiles/{id}            make ("new") or change a profile
     DELETE /api/models/profiles/{id}            also deletes the key and the opt-ins
     PUT    /api/models/profiles/{id}/key        store the key; the answer has no key
@@ -56,6 +59,18 @@ def register(app: FastAPI, ctx: UIContext) -> None:
     @app.get("/api/models")
     def models() -> dict:
         return models_ui.models()
+
+    @app.get("/api/models/local/detect")
+    def detect_local_models() -> dict:
+        return models_ui.detect_local()
+
+    @app.post("/api/models/local/test")
+    def test_local_model_route(body: dict = Body(...)) -> dict:
+        return models_ui.test_local(body_dict(body))
+
+    @app.post("/api/models/local/connect")
+    def connect_local_model_route(body: dict = Body(...)) -> dict:
+        return models_ui.connect_local(body_dict(body))
 
     @app.put("/api/models/profiles/{pid}")
     def put_profile(pid: str, body: dict = Body(...)) -> dict:

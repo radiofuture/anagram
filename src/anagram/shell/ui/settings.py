@@ -15,7 +15,6 @@ from anagram.local.api import LocalIndex
 from anagram.models import ModelError
 from anagram.models import profile as mprofile
 from anagram.models.ollama_client import DEFAULT_MODEL as OLLAMA_DEFAULT_MODEL
-from anagram.models.ollama_client import OllamaClient, OllamaError
 from anagram.shell.ui.errors import UIError
 
 if TYPE_CHECKING:
@@ -27,10 +26,6 @@ DRAFTING_LABELS = {
     "ollama": "Local model (Ollama)",
     "off": "Off",
 }
-
-
-def _no_ollama(method, url, body, timeout):
-    raise OllamaError("Ollama detection is off in this UI")
 
 
 class SettingsUI:
@@ -102,9 +97,16 @@ class SettingsUI:
         pid = cfg.use.get("draft")
         if pid is None:
             return None, None
-        clients = {"ollama": self.ui.ollama or OllamaClient(transport=_no_ollama)}
+        clients = self.ui.models.provider_clients()
         try:
-            model = mprofile.resolve(cfg, "draft", c.keystore, self.ui.home, clients=clients)
+            model = mprofile.resolve(
+                cfg,
+                "draft",
+                c.keystore,
+                self.ui.home,
+                transport=self.ui.models.transport,
+                clients=clients,
+            )
         except ModelError:
             return None, None
         return model, cfg.profiles.get(pid)

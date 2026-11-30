@@ -95,6 +95,7 @@ from anagram.local.understanding.kinds import (
 from anagram.local.understanding.kinds import label as kind_name
 from anagram.local.understanding.kinds import set_override as set_kind_override
 from anagram.local.understanding.links import BUILDS_ON, RELATED, SUPPORTS
+from anagram.local.understanding.profile.fallback import DeterministicProfileModel
 from anagram.local.understanding.profile.items import from_index as lens_items
 from anagram.local.understanding.profile.lens import ProfileLens, SqliteLensCache
 from anagram.local.understanding.titles import humanize as humanize_title
@@ -179,6 +180,7 @@ __all__ = [
     "RELATED",
     "SEED_KINDS",
     "SUPPORTS",
+    "DeterministicProfileModel",
     "ProfileLens",
     "SqliteLensCache",
     "answer_question",

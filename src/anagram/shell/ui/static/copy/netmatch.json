@@ -38,6 +38,8 @@
     "other": "{n} sources"
   },
   "manage_sources": "Manage sources",
+  "basic_mode_note": "Using basic local mode (offline rules). {link} such as Ollama or LM Studio for richer matching.",
+  "basic_mode_link": "Connect a local model",
   "reach_label": "Matching reach",
   "reach_both": "Across network",
   "reach_inside": "My institution only",

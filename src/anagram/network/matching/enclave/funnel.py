@@ -2559,9 +2559,63 @@ class PackMatch:
                 )
         for s in changed - retry_subjects:
             ledger.subjects[s].changed = False
+        fresh = {(p.a, p.b, p.kind) for p in ready}
+        ready += self.consume_prejudged(ledger, parties, now, fresh)
         ready += self.waiting(ledger, parties, now, {(p.a, p.b, p.kind) for p in ready})
         out.proposals = self.rank(ledger, parties, ready, now)
         out.decisions = Decisions.of(rows)
+        return out
+
+    def consume_prejudged(
+        self,
+        ledger: Ledger,
+        parties: dict[str, Party],
+        now: int,
+        fresh: set[tuple[str, str, str]],
+    ) -> list[Proposal]:
+        """Load still-valid live pre-judged mutual pairs from `ledger.prejudged`,
+        re-checking live `digests`, `node`, `pid`, `eligible`, `both_allow`, and
+        `may_propose_pair`. Consumed, erased, and stale entries are removed;
+        pairs with a temporarily dormant credential stay until live or erased."""
+        out: list[Proposal] = []
+        for key, entry in sorted(ledger.prejudged.items()):
+            a, b, kind = entry["a"], entry["b"], entry["kind"]
+            sa = ledger.subjects.get(a)
+            sb = ledger.subjects.get(b)
+            if sa is None or sa.pack is None or sb is None or sb.pack is None:
+                del ledger.prejudged[key]
+                continue
+            if (a, b, kind) in fresh:
+                del ledger.prejudged[key]
+                continue
+            if a not in parties or b not in parties:
+                continue
+            pa, pb = parties[a], parties[b]
+            digests = [
+                line_digest(pa.pack, pa.archive_root),
+                line_digest(pb.pack, pb.archive_root),
+            ]
+            saved_nodes = entry.get("nodes") or {}
+            saved_pids = entry.get("pids") or {}
+            if (
+                digests != entry["digests"]
+                or saved_nodes.get(a) != pa.node_id
+                or saved_nodes.get(b) != pb.node_id
+                or saved_pids.get(a) != pa.pid
+                or saved_pids.get(b) != pb.pid
+                or not eligible(pa, pb)
+                or not both_allow(pa, pb, kind)
+                or not self._may(ledger, parties, a, b, kind, now)
+            ):
+                del ledger.prejudged[key]
+                continue
+            del ledger.prejudged[key]
+            nodes = {s: parties[s].node_id for s in (a, b)}
+            raw_jscore = entry.get("judge_score")
+            jscore = raw_jscore / SCORE_SCALE if type(raw_jscore) is int else DEFAULT_JUDGE_SCORE
+            out.append(
+                Proposal(a, b, kind, entry["reasons"], nodes, entry["score"] / SCORE_SCALE, jscore)
+            )
         return out
 
     def may_propose_pair(

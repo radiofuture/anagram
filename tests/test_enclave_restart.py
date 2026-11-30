@@ -67,7 +67,10 @@ def joined(tmp_path):
     c.enclave.set_draft(draft(CRYO, MD))
     c.enclave.approve(c.enclave.consent()["statement_hash"])
     c.enclave.turn_on()
-    stack.at((day + 1) * DAY + 8 * HOUR)  # the next day: a new upload is due
+    next_day = day + 1
+    stack.at(next_day * DAY + 8 * HOUR)
+    if c.enclave.known_upload_due():
+        stack.at((next_day + 1) * DAY + 8 * HOUR)  # avoid 1-in-7 known_weekday collision
     return stack, c
 
 

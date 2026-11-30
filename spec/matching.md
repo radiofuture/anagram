@@ -81,21 +81,45 @@ A **material change** is a change of the lines, the charter, the deny list
 or the block list. A new version with the same values is not a material
 change.
 
+When the release includes an optional cross-encoder screening model (`model`
+descriptor with role `screen`, [enclave-trust.md](enclave-trust.md) section
+3.6) and a changed party has more than `screen_top_k` eligible stage-1
+candidate pairs, an optional **stage 1.5** scores each eligible candidate
+pair inside the enclave using its highest-scoring triggering snippet per
+side and keeps up to `screen_top_k` pairs per changed party with per-node
+round-robin diversity before invoking the joint judge. If the screening
+model fails or returns invalid scores, stage 1.5 logs no pack text and falls
+back to stage-1 score ordering under the same per-node diversity cap.
+
 ### 3.3 Joint judge
 
 For each candidate pair, one judge call reads both people's visible lines
-for the candidate types and gives `{"fit_a", "fit_b", "type"}`, where each
-fit is `fit` or `pass`. When the first call cleanly returns a non-mutual
-decision (`fit_a` or `fit_b` is `pass`), the pair cannot be proposed
-regardless of the swapped order, so the enclave records that non-mutual
-decision without making a second call. When the first call is mutual
-(`fit_a` and `fit_b` are both `fit`), the enclave asks a second time with
-the order of the two people swapped. When the two answers do not agree, or
-when the returned `type` is not a candidate type for the pair, there is no
-decision (the audit counts it). The judge gives enums only, never free
-text. The enclave records one decision for each pair and each material
-change of either pack once the judge completes without a transient runtime
-or transport error.
+for the candidate types and outputs a schema-constrained decision with
+`fit_a` (`fit` or `pass`), `fit_b` (`fit` or `pass`), `type` (one of the
+candidate types), and an optional complementarity strength `score` (integer
+`1` to `5`; defaults to `3.0` when omitted by simulated or legacy judges).
+The judge may emit bounded internal reasoning fields (`bridge_a`,
+`bridge_b`, at most 160 characters each) inside the enclave to evaluate
+complementarity before committing to `fit_a`/`fit_b`; those fields are
+validated and immediately discarded inside the judge — they are never
+logged, stored in the ledger or decision table, or released in any slot
+item (zero free text leaves the enclave).
+
+When the first call cleanly returns a non-mutual decision (`fit_a` or
+`fit_b` is `pass`), the pair cannot be proposed regardless of the swapped
+order, so the enclave records that non-mutual decision without making a
+second call. When the first call is mutual (`fit_a` and `fit_b` are both
+`fit`), the enclave asks a second time with the order of the two people
+swapped. Both calls must agree on mutual `fit`. When both calls return
+mutual `fit` and both returned types are candidate types for the pair, an
+overlapping-type flip strictly between `research_fit` and `method_help`
+resolves canonically to `method_help` provided `method_help` is a candidate
+type for the pair; the pair's `judge_score` is the mean of both calls'
+scores. When the two answers disagree in any other way, or when the
+returned `type` is not a candidate type for the pair, there is no decision
+(the audit counts it). The enclave records one decision for each pair and
+each material change of either pack once the judge completes without a
+transient runtime or transport error.
 
 ### 3.4 Rules before a proposal
 
@@ -114,9 +138,12 @@ proposed for its type only when all of these are true:
 
 ### 3.5 Ranking
 
-The sweep ranks the mutual pairs by their best stage-1 score and takes them
-in that order under the weekly cap, the node rule and the delivery rule.
-A pair that only those rules stop waits for a later sweep.
+The sweep ranks the mutual pairs by `(judge_score, stage1_score)` (highest
+complementarity strength first, breaking ties by best stage-1 score) and
+takes them in that order under the weekly cap, the node rule and the
+delivery rule. A pair that only those rules stop waits for a later sweep,
+persisting both `judge_score` and `score` as integer millionths in the
+sealed ledger (no floats in canonical JSON).
 [enclave-messages.md](enclave-messages.md) section 6.5 specifies the
 ranking and the waiting pairs.
 

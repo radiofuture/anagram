@@ -338,7 +338,7 @@ class Matching:
 
         live_rows = [row for a, b, digests, row in computed.rows if _still_matching(a, b, digests)]
         ready: list[Proposal] = []
-        for a, b, digests, kind, reasons, score in computed.mutual:
+        for a, b, digests, kind, reasons, score, judge_score in computed.mutual:
             if not _still_matching(a, b, digests):
                 continue
             pa, pb = live_parties[a], live_parties[b]
@@ -349,7 +349,7 @@ class Matching:
             ):
                 continue
             nodes = {s: live_parties[s].node_id for s in (a, b)}
-            ready.append(Proposal(a, b, kind, reasons, nodes, score))
+            ready.append(Proposal(a, b, kind, reasons, nodes, score, judge_score))
 
         fresh = {(p.a, p.b, p.kind) for p in ready}
         ready += self.match.consume_prejudged(ledger, live_parties, plan.now, fresh)

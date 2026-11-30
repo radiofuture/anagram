@@ -557,7 +557,7 @@ class EnclaveHost:
             self._sweep_thread = None
             self._sweep_ledger_ref = None
             self._sweep_state_gen = None
-            plan.vector_snapshot.wipe()
+            plan.wipe()
             raise
 
     def _launch_prejudge_locked(self, plan: SweepPlan, peer_fp: str) -> None:
@@ -593,7 +593,7 @@ class EnclaveHost:
             failed = True
             log.warning("enclave background sweep failed", exc_info=True)
         finally:
-            plan.vector_snapshot.wipe()
+            plan.wipe()
             with self.lock:
                 try:
                     if computed is not None and not self._closing:

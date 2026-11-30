@@ -165,7 +165,7 @@ def test_quota_and_non_member(net, lab3, tmp_path):
     lab_id, pi, _, mem = lab3
     net.labs.quota = 1000
     net.labs._db.execute("UPDATE lab_host SET quota = 1000 WHERE lab_id = ?", (lab_id,))
-    with pytest.raises(LabError, match="lab space is full") as err:
+    with pytest.raises(LabError, match="team space is full") as err:
         mem.lab_space.lab_publish(lab_id, note("Big", "x" * 5000))
     assert isinstance(err.value.__cause__, NodeHTTPError) and err.value.__cause__.status == 413
     outsider = net.join(tmp_path / "out2", "fake-sp-out2").client

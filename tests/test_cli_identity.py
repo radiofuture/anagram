@@ -155,7 +155,7 @@ def test_cli_join_flow(tmp_path, capsys, monkeypatch):
     code, out, _ = run(capsys, "--home", home, "lab", "add", lab_id, bob_pid)
     assert code == 0 and bob_pid in out
     code, _, err = run(capsys, "--home", bob, "lab", "add", lab_id, "fake-alice")
-    assert code == 1 and "not in the lab" in err  # the client checks the roster rule
+    assert code == 1 and "not in the team" in err  # the client checks the roster rule
 
     # Second device for Alice, approved from the first.
     laptop = str(tmp_path / "alice2")

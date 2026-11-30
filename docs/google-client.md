@@ -1,16 +1,16 @@
-# Set up a Google client for your lab
+# Set up a Google client for your team
 
 Anagram reads Google Drive and Gmail with a Google OAuth client. Until
-Google verifies a Radiofuture client for these scopes, each lab uses its own
+Google verifies a Radiofuture client for these scopes, each team uses its own
 client in its own Google Workspace. This page is for the
-lab admin who does this one time. It takes about 15 minutes.
+team admin who does this one time. It takes about 15 minutes.
 
 What you need:
 
-- An account in the Google Workspace of your lab or university, with the
+- An account in the Google Workspace of your team or university, with the
   right to make a Google Cloud project. Ask your Workspace admin if you do
   not have it.
-- The PI or admin role in the lab in Anagram.
+- The team lead or admin role in the team in Anagram.
 
 Personal `gmail.com` accounts cannot use a client of type "Internal". Only
 accounts of the same Workspace can sign in with it.
@@ -51,23 +51,23 @@ Anagram only reads. It never asks to change, send, or delete.
 4. Click Create. Copy the **client ID** and the **client secret**.
 
 The secret of a desktop client is not confidential: Google documents that an
-app on a person's computer cannot keep it. It is safe in the lab settings,
-which only the members of your lab can read. Do not put it in a public place.
+app on a person's computer cannot keep it. It is safe in the team settings,
+which only the members of your team can read. Do not put it in a public place.
 
-## 5. Put the client into the lab settings
+## 5. Put the client into the team settings
 
-1. In Anagram, open the lab, then **Settings**.
+1. In Anagram, open **Team**, then **Settings**.
 2. In **Google client**, paste the client ID and the client secret, and save.
 
 You can also do this in **Sources**: select **Google Drive** or **Gmail**
-(the tile says "Not set up for this lab"). For a PI or lab admin, the same
+(the tile says "Not set up for this team"). For a team lead or team admin, the same
 two fields show there. After a save, Anagram shows the secret only as "A
 secret is set". It does not show the value again.
 
 A Notion client goes into **Notion client** in the same way (a public
 integration with "Read content" only).
 
-Each member of the lab gets the setting with the next lab sync. "Google
+Each member of the team gets the setting with the next team sync. "Google
 Drive" and "Gmail" then show as available in **Add a source**.
 
 ## 6. If your Workspace limits apps
@@ -91,6 +91,6 @@ member sees "Access blocked" in the Google sign-in:
 
 ## Remove the client
 
-Delete the client in the Cloud console, then remove it from the lab
+Delete the client in the Cloud console, then remove it from the team
 settings. The Drive and Gmail sources of your members then ask them to sign
-in again, and they cannot until the lab has a new client.
+in again, and they cannot until the team has a new client.

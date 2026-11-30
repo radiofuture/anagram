@@ -356,7 +356,7 @@ class GroupInvites:
         for _ in range(RETRIES):
             state = self.roster.lab_state(lab_id)
             if not state.can(self.device.subject, "invite", role):
-                raise LabError("Your role in this lab does not permit this.")
+                raise LabError("Your role in this team does not permit this.")
             seed = secrets.token_bytes(32)
             now = self.device.now()
             auth = make_lab_invite(
@@ -398,7 +398,7 @@ class GroupInvites:
                 "invite_id": iid,
                 "url": lab_invite_url(auth, seed),
             }
-        raise LabError("The lab changed while you worked. Try again.")
+        raise LabError("The team changed while you worked. Try again.")
 
     def _invite_package(self, state: LabState, iid: str, auth: dict) -> dict | None:
         """The keys of epochs 1 to now for the invite key (L3): a person who
@@ -446,7 +446,7 @@ class GroupInvites:
         try:
             link = parse_lab_invite_link(url)
         except FormatError as exc:
-            raise LabError("This is not a lab invite link. Copy the full link.") from exc
+            raise LabError("This is not a team invite link. Copy the full link.") from exc
         auth, seed = link["auth"], bytes.fromhex(link["seed"])
         if auth["node_key"] != self.device.identity_config().get("node_key"):
             raise LabError("This invite link is for another node.")

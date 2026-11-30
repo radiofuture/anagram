@@ -128,7 +128,7 @@ class PeopleUI:
                     {
                         "detail": self.institution_name(p["ror"]) or "",
                         "id": p["lab_id"],
-                        "label": p["lab"] or "Lab",
+                        "label": p["lab"] or "Team",
                     }
                 )
         return out[:20]

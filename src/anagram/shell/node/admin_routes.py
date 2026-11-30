@@ -52,13 +52,13 @@ def admin_api_router(admin: Admin, labs) -> APIRouter:
         if checked(admin, request, str(body.get("csrf", "")), required=True) is None:
             return refused()
         if labs is None:
-            return _json({"detail": "This node has no labs."}, 404)
+            return _json({"detail": "This node has no teams."}, 404)
         try:
             row = labs.set_node_limits(
                 lab_id, quota=body.get("quota"), suspended=body.get("suspended")
             )
         except NotFound:
-            return _json({"detail": "This lab is not on this node."}, 404)
+            return _json({"detail": "This team is not on this node."}, 404)
         except NodeError as exc:
             return _json({"detail": str(exc)}, 400)
         return _json(row)

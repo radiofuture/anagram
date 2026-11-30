@@ -120,11 +120,11 @@ class LabUI:
 
     def create(self, name: Any) -> dict:
         if not isinstance(name, str) or not name.strip():
-            raise UIError(400, "Give the lab a name.")
+            raise UIError(400, "Give the team a name.")
         # Two labs of one person with one name cannot be told apart on screen.
         if any(lab["name"].strip().lower() == name.strip().lower() for lab in self.mine()):
             raise UIError(
-                409, "You already have a lab with this name. Give the new lab another name."
+                409, "You already have a team with this name. Give the new team another name."
             )
         with self.ui.session() as c:
             lab_id = c.labs.lab_create(name)["lab_id"]
@@ -138,7 +138,7 @@ class LabUI:
             try:
                 state = c.lab_roster.lab_state(lab_id)
             except LabError as exc:
-                raise UIError(404, "You are not in this lab.") from exc
+                raise UIError(404, "You are not in this team.") from exc
             me = c.device.subject
             role = state.members.get(me)
             due = c.lab_keys.rotation_due(state)
@@ -194,7 +194,7 @@ class LabUI:
 
     def rename(self, lab_id: str, name: Any) -> dict:
         if not isinstance(name, str) or not name.strip():
-            raise UIError(400, "Give the lab a name.")
+            raise UIError(400, "Give the team a name.")
         with self.ui.session() as c:
             c.labs.lab_rename(lab_id, name)
         self.publish("lab.members", {"change": "renamed", "lab": lab_id})
@@ -226,7 +226,7 @@ class LabUI:
         pending = self.ui.state.get("pending_invite") or {}
         if pending.get("kind") == "lab" and pending.get("url"):
             return pending["url"]
-        raise UIError(404, "There is no lab invite to open. Open the invite link again.")
+        raise UIError(404, "There is no team invite to open. Open the invite link again.")
 
     def preview(self, url: str | None = None) -> dict:
         """What the person sees before the join: the lab, the role, who
@@ -235,7 +235,7 @@ class LabUI:
         try:
             auth = parse_lab_invite_link(link)["auth"]
         except FormatError as exc:
-            raise UIError(400, "This is not a lab invite link. Copy the full link.") from exc
+            raise UIError(400, "This is not a team invite link. Copy the full link.") from exc
         out = {
             "by": None,
             "expires_at": _iso(auth["expires_at"]),

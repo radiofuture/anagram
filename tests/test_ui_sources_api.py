@@ -348,7 +348,7 @@ def test_connect_with_no_client_is_not_set_up(member, loopback_only):  # noqa: F
     assert r.status_code == 409
     assert r.json() == {
         "code": "client_missing",
-        "error": "Not set up for this lab. Ask your lab admin.",
+        "error": "Not set up for this team. Ask your team admin.",
     }
     r = tc.post("/api/accounts/connect", json={"kind": "folder"}, headers=ORIGIN)
     assert r.status_code == 400

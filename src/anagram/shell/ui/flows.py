@@ -36,10 +36,10 @@ FLOWS: tuple[dict, ...] = (
     {
         "id": "identity",
         "to": "The community server",
-        "what": "Your name, institution, lab, and the public keys of your devices. "
+        "what": "Your name, institution, team, and the public keys of your devices. "
         "Also your email address, and your ORCID iD if you link one.",
         "when": "When you join, when you change your details, and when you link an ORCID iD.",
-        "can_see": "Members see your name, institution, and lab. The keys are in a public log. "
+        "can_see": "Members see your name, institution, and team. The keys are in a public log. "
         "Only the community server keeps your email address and ORCID iD. A member who "
         "knows one of them can find you if you are findable.",
     },
@@ -106,7 +106,7 @@ FLOWS: tuple[dict, ...] = (
     {
         "id": "match-peer",
         "to": "A person you match with",
-        "what": "Your reveal card (name, institution, lab, email address, and your ORCID iD "
+        "what": "Your reveal card (name, institution, team, email address, and your ORCID iD "
         "if you add it), and the record of your community server.",
         "when": "Only when you and that person both say yes to the same proposal.",
         "can_see": "That person. If one of you does not say yes, neither side learns who "
@@ -134,7 +134,7 @@ FLOWS: tuple[dict, ...] = (
         "what": "Excerpts of your items, your questions, and the passages of an answer. "
         "Never text that other people wrote, and never your keys.",
         "when": "Only if you select a model that is not on this computer, and only for "
-        "the sources where you permit it. Lab text only if your lab permits that model.",
+        "the sources where you permit it. Team text only if your team permits that model.",
         "can_see": "The provider that you select. A local model keeps all text on this computer.",
     },
     # Connected sources.
@@ -144,7 +144,7 @@ FLOWS: tuple[dict, ...] = (
         "what": "Requests to read the folders, mail, and pages that you selected. "
         "They see which items Anagram reads and when.",
         "when": "When you connect this source, and continuously while it is connected.",
-        "can_see": "The service. Not the community server, not your lab.",
+        "can_see": "The service. Not the community server, not your team.",
     },
     {
         "id": "source-sign-in",
@@ -173,8 +173,8 @@ FLOWS: tuple[dict, ...] = (
         "private. A proposal of the assistant (for example lines for matching) stays "
         "on this computer until you approve it.",
         "when": "Only after you add the assistant in Account, Assistant access, and only "
-        "from the places that you open to it, until its end date. Lab places only if your "
-        "lab permits assistants (and assistants of a company, for an assistant that does "
+        "from the places that you open to it, until its end date. Team places only if your "
+        "team permits assistants (and assistants of a company, for an assistant that does "
         "not run on this computer only). At most 200,000 characters each day.",
         "can_see": "The assistant and its company. They keep what they read. Anagram "
         "records each read. Stop the access of the assistant to stop new reads.",

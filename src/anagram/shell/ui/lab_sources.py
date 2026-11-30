@@ -74,7 +74,7 @@ class LabSourcesUI:
                         for p in OAUTH_PROVIDERS
                     },
                     "id": lab["lab_id"],
-                    "name": lab.get("name") or "Lab",
+                    "name": lab.get("name") or "Team",
                     "sources": {
                         "allowed_kinds": src.get("allowed_kinds"),
                         "lab_default": src.get("lab_default", PRIVATE),
@@ -98,7 +98,7 @@ class LabSourcesUI:
         """Read one section, change it, and write it (PI or admin). Give the
         row of the lab."""
         if not isinstance(lab_id, str) or not lab_id:
-            raise error(404, "no_lab", "This lab is not there.")
+            raise error(404, "no_lab", "This team is not there.")
         with self.ui.session() as c:
             try:
                 old = c.lab_space.lab_settings(lab_id)["sections"][section]
@@ -111,7 +111,7 @@ class LabSourcesUI:
                 ) from None
             rows = {r["id"]: r for r in self._lab_rows(c)}
         if lab_id not in rows:
-            raise error(404, "no_lab", "This lab is not there.")
+            raise error(404, "no_lab", "This team is not there.")
         return rows[lab_id]
 
     def set_lab_client(self, lab_id: str, provider: str, body: dict) -> dict:
@@ -155,7 +155,7 @@ class LabSourcesUI:
         """`{"allowed_kinds": [<kind>] | null, "lab_default": "private" | "lab"}`.
         `null` permits each kind in the lab space."""
         if not isinstance(body, dict):
-            raise error(400, "bad_value", "Choose the sources that the lab space permits.")
+            raise error(400, "bad_value", "Choose the sources that the team space permits.")
         lab_kinds = {k.kind for k in KINDS.values() if LAB in k.spaces}
         change_to: dict = {}
         if "allowed_kinds" in body:
@@ -163,12 +163,12 @@ class LabSourcesUI:
             if allowed is not None and (
                 not isinstance(allowed, list) or not set(allowed) <= lab_kinds
             ):
-                raise error(400, "bad_value", "Choose the sources that the lab space permits.")
+                raise error(400, "bad_value", "Choose the sources that the team space permits.")
             change_to["allowed_kinds"] = None if allowed is None else sorted(set(allowed))
         if "lab_default" in body:
             if body["lab_default"] not in (PRIVATE, LAB):
-                raise error(400, "bad_value", "Choose Only you or the lab space.")
+                raise error(400, "bad_value", "Choose Only you or the team space.")
             change_to["lab_default"] = body["lab_default"]
         if not change_to:
-            raise error(400, "bad_value", "Choose the sources that the lab space permits.")
+            raise error(400, "bad_value", "Choose the sources that the team space permits.")
         return self._change_lab(lab_id, "sources", lambda section: {**section, **change_to})

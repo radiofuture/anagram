@@ -102,7 +102,7 @@ class LabSpaceConnector(Connector):
     """The items of one lab space, from the local lab cache."""
 
     kind: ClassVar[str] = KIND
-    label: ClassVar[str] = "Lab space"
+    label: ClassVar[str] = "Team space"
     own: ClassVar[bool] = False  # the items are the work of other people too
 
     def __init__(
@@ -262,7 +262,7 @@ def _check_publishable(idx: LocalIndex, sid: str) -> dict:
     except KeyError:
         raise LabError("This source is not on this computer.") from None
     if not idx.is_own(sid):
-        raise LabError("This item is in the lab space already.")
+        raise LabError("This item is in the team space already.")
     if src["kind"] in NEVER_IN_LAB:
         raise LabError("Mail stays in your private space.")
     return src

@@ -146,9 +146,11 @@ class SourcesUI:
             if info.auth == "oauth" and not clients.get(info.provider or ""):
                 name = PROVIDER_NAMES.get(info.provider or "", "the service")
                 if labs:
-                    reason = f"Not set up for this lab. Ask your lab admin to add a {name} client."
+                    reason = (
+                        f"Not set up for this team. Ask your team admin to add a {name} client."
+                    )
                 else:
-                    reason = f"Start or join a lab to connect {name}."
+                    reason = f"Start or join a team to connect {name}."
             out.append(
                 {
                     "auth": info.auth,
@@ -235,7 +237,7 @@ class SourcesUI:
         """The source, if the member can change it here."""
         src = self._source(idx, sid)
         if not idx.is_own(sid):
-            raise error(403, "lab_source", "Your lab controls this source.")
+            raise error(403, "lab_source", "Your team controls this source.")
         state = source_state.read(idx.store, sid)
         if state is not None and state.stored_status == source_state.REMOVING:
             raise error(409, "removing", "This source is being removed.")
@@ -310,14 +312,14 @@ class SourcesUI:
         try:
             space = source_state.check_space(space)
         except source_state.SourceStateError:
-            raise error(400, "bad_space", "Choose Private or one of your labs.") from None
+            raise error(400, "bad_space", "Choose Private or one of your teams.") from None
         if space == PRIVATE:
             return space
         if LAB not in info.spaces:
             raise error(400, "space_refused", "This kind of source stays private.")
         policy = self._policy(client, space.removeprefix("lab:"))
         if policy is None:
-            raise error(409, "space_unavailable", "The lab space is not ready on this computer.")
+            raise error(409, "space_unavailable", "The team space is not ready on this computer.")
         if not policy.allows_source(info.kind):
             raise error(403, "space_refused", SPACE_REFUSED)
         return space
@@ -349,7 +351,7 @@ class SourcesUI:
                 refused = True
                 continue
             space = f"lab:{lab['lab_id']}"
-            choices.append({"name": lab.get("name") or "Lab", "space": space})
+            choices.append({"name": lab.get("name") or "Team", "space": space})
             if default == PRIVATE and policy.lab_default() == LAB:
                 default = space
         return {
@@ -672,7 +674,7 @@ class SourcesUI:
             raise error(
                 502,
                 "space_pending",
-                "The space is changed. Anagram could not update the lab space now.",
+                "The space is changed. Anagram could not update the team space now.",
             ) from None
 
     def pause(self, sid: str) -> dict:

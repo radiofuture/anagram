@@ -230,7 +230,7 @@ class Runner:
                 except Exception:  # fail closed if lab policy cannot be loaded
                     policy = None
             if policy is None or not policy.allows_recipient(model.recipient_id):
-                return f"the lab does not allow {who}"
+                return f"the team does not allow {who}"
         return None
 
     def prepare(self, job: jobs.Job) -> Item | None:

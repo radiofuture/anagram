@@ -280,7 +280,7 @@ def test_targets_labs_and_reader_invites(two, tmp_path):
         lab = c.labs.lab_create("Chen lab")["lab_id"]
         c.labs.lab_add(lab, lee.subject)
     got = chen.json("GET", "/api/share/targets?q=chen lab")
-    assert {"detail": "Your lab", "id": f"lab:{lab}", "kind": "lab",
+    assert {"detail": "Your team", "id": f"lab:{lab}", "kind": "lab",
             "label": "Everyone in Chen lab"} in got  # fmt: skip
     (email,) = [t for t in chen.json("GET", "/api/share/targets?q=New@Uni.edu")
                 if t["kind"] == "invite_email"]  # fmt: skip

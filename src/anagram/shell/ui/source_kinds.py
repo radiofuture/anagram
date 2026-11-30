@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     )
 
 LAB = "lab"
-SPACE_REFUSED = "Your lab does not permit this source in the lab space."
+SPACE_REFUSED = "Your team does not permit this source in the team space."
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ FAULT_TEXT = {
     "quota": "The daily limit of the {provider} client is used. Anagram continues tomorrow.",
     "auth_expired": "Your {provider} sign-in has ended.",
     "permission_lost": "Anagram can no longer read this source.",
-    "client_missing": "Not set up for this lab. Ask your lab admin.",
+    "client_missing": "Not set up for this team. Ask your team admin.",
     "unknown": "Could not read this source.",
 }
 

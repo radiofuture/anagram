@@ -13,7 +13,7 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/P4rza8v9rn)
 [![Radiofuture](https://img.shields.io/badge/Radiofuture-radiofuture.com-DEF34C?labelColor=26312E)](https://radiofuture.com/transmissions/undertone/02-anagram/)
 
-**Find the few researchers whose work fits with your own—without exposing unpublished plans.**
+**Find the few researchers, program directors, and field strategists whose work fits with your own—without exposing unpublished plans.**
 
 Built by [Radiofuture](https://radiofuture.com), a coordination systems lab. Free, open source, and vendor-neutral.
 
@@ -32,7 +32,7 @@ Built by [Radiofuture](https://radiofuture.com), a coordination systems lab. Fre
 - [Try the 2-minute demo](#try-the-2-minute-demo)
 - [How to set it up](#how-to-set-it-up)
   - [Researchers](#researchers)
-  - [Labs](#labs)
+  - [Teams & labs](#teams--labs)
   - [Consortia networks](#consortia-networks)
   - [Developers](#developers)
 - [How it works](#how-it-works)
@@ -54,7 +54,7 @@ possible while work is still unfinished:
 - **Local-first indexing:** An app on your own computer reads your folders,
   repos, notes, and papers locally and drafts short summaries of what you need
   and can offer. Raw files never leave your machine.
-- **Blind community nodes:** Labs, departments, or organizers host invite-only
+- **Blind community nodes:** Teams, labs, departments, or organizers host invite-only
   servers (*nodes*) that store only encrypted backups and relay sealed messages
   they cannot read.
 - **Hardware-attested matching:** Approved summaries are encrypted to a
@@ -71,8 +71,8 @@ community node, and matching network live.
 
 | Audience | What Anagram gives you |
 | --- | --- |
-| **Researchers** | Discover collaborators who have the method, dataset, reagent, or instrument you need—or need what you offer—without broadcasting unpublished plans or uploading raw files. |
-| **Labs** | Run an invite-only community node for your lab, department, or institute in one small Docker container, and connect your members to a matching network. |
+| **Researchers, program directors & field strategists** | Discover collaborators who have the method, dataset, reagent, or instrument you need—or need what you offer—without broadcasting unpublished plans or uploading raw files. |
+| **Teams & labs** | Run an invite-only community node for your team, lab, department, or institute in one small Docker container, and connect your members to a matching network. |
 | **Consortia networks** | Operate a completely independent matching network for a university alliance, research institute, or funding initiative—with your own transparency log, partner-hosted witnesses, roster, and Intel TDX enclave. |
 | **Developers** | Extend local source connectors, improve indexing and matching, audit the confidential-computing protocol, or build and package the desktop app. |
 
@@ -103,7 +103,7 @@ For the full multi-researcher, multi-node walkthrough, see
 
 ### Researchers
 
-Join an invite-only community node run by your lab, consortium, or Radiofuture:
+Join an invite-only community node run by your team, lab, consortium, or Radiofuture:
 
 1. **Install and start the local app.** Use `Anagram.dmg` from your organizer
    (macOS) or run directly from source with [uv](https://docs.astral.sh/uv/):
@@ -136,9 +136,9 @@ uv run anagram init && uv run anagram commit data.csv --claim "X binds Y"
 
 - Guides: [Install and setup](docs/install.md) · [Indexing and buckets](docs/indexing.md) · [Matching rules](docs/matching.md) · [Google Drive and Gmail](docs/google-client.md) · [CLI priority proofs](docs/priority-proofs.md)
 
-### Labs
+### Teams & labs
 
-A lab, department, or research organizer can host an invite-only community node
+A team, lab, department, or research organizer can host an invite-only community node
 on one small Linux server with Docker and a domain name (~30 minutes):
 
 1. **Configure the node:**
@@ -182,7 +182,7 @@ consortium—with no dependency on Radiofuture:
    standalone witnesses (`deploy/compose.witness.yaml`) and independently
    reproduce and sign enclave image releases so no single operator can rewrite
    history or swap the enclave.
-4. **Onboard member labs:** Share your `pins.json` and 128-bit network
+4. **Onboard member teams & labs:** Share your `pins.json` and 128-bit network
    fingerprint with member node organizers so their researchers can discover and
    verify the consortium automatically.
 
@@ -273,7 +273,7 @@ and [SECURITY.md](SECURITY.md).
 | Audience | Guides |
 | --- | --- |
 | **Researchers** | [Install and setup](docs/install.md) · [Demo guide](docs/demo.md) · [Indexing and buckets](docs/indexing.md) · [Matching rules](docs/matching.md) · [CLI priority proofs](docs/priority-proofs.md) · [Google Drive and Gmail](docs/google-client.md) |
-| **Labs and network operators** | [System architecture](docs/architecture.md) · [Run a community node](docs/deploy.md) · [Run a consortium network](docs/consortium.md) · [GCP Confidential Space operator guide](docs/network-operator-gcp.md) · [Local enclave guide](docs/enclave.md) · [Local Docker test](docs/local-test.md) |
+| **Teams, labs & network operators** | [System architecture](docs/architecture.md) · [Run a community node](docs/deploy.md) · [Run a consortium network](docs/consortium.md) · [GCP Confidential Space operator guide](docs/network-operator-gcp.md) · [Local enclave guide](docs/enclave.md) · [Local Docker test](docs/local-test.md) |
 | **Developers** | [Contributing and layout](CONTRIBUTING.md) · [Indexer and plug-ins](docs/indexing.md) · [Design notes](docs/design/README.md) · [Protocol specs](spec/README.md) |
 
 ## Community, Contributing, Security and License

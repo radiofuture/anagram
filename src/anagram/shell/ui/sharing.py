@@ -101,7 +101,7 @@ class SharingUI:
             person = dict(h["person"])
             if person["kind"] == "lab":
                 lab_id = h["target"].removeprefix("lab:")
-                person["label"] = f"Everyone in {labs.get(lab_id, 'your lab')}"
+                person["label"] = f"Everyone in {labs.get(lab_id, 'your team')}"
             elif person["kind"] == "member":
                 person["label"] = self.label(person["subject"])
             out.append({**h, "person": person})
@@ -132,7 +132,7 @@ class SharingUI:
             labs = c.labs.lab_list()
         for lab in labs:
             if q.lower() in lab["name"].lower():
-                out.append({"detail": "Your lab", "id": f"lab:{lab['lab_id']}", "kind": "lab",
+                out.append({"detail": "Your team", "id": f"lab:{lab['lab_id']}", "kind": "lab",
                             "label": f"Everyone in {lab['name']}"})  # fmt: skip
         return out
 
@@ -150,7 +150,7 @@ class SharingUI:
             or not 0 < len(targets) <= MAX_TARGETS
             or not all(isinstance(t, str) for t in targets)
         ):
-            raise UIError(400, "Choose at least one person or lab.")
+            raise UIError(400, "Choose at least one person or team.")
         with_included = body.get("with_included", True) is not False
         ack = _ack(body)
         invited, delivered = [], []
@@ -168,7 +168,7 @@ class SharingUI:
                     elif t.startswith("lab:") or is_subject(t):
                         people.append(t)
                     else:
-                        raise UIError(400, "Choose a person or a lab from the list.")
+                        raise UIError(400, "Choose a person or a team from the list.")
                 out = {"shared": [], "waiting": []}
                 if people:
                     out = c.shares.share(
@@ -185,7 +185,7 @@ class SharingUI:
         shared = []
         for s in out["shared"]:
             if s["target"].startswith("lab:"):
-                name = labs.get(s["target"].removeprefix("lab:"), "your lab")
+                name = labs.get(s["target"].removeprefix("lab:"), "your team")
                 shared.append({"label": f"Everyone in {name}", "people": s["people"],
                                "target": s["target"]})  # fmt: skip
             else:
@@ -427,7 +427,7 @@ class SharingUI:
             return {"id": m, "kind": "public", "label": "Everyone (public)"}
         if m.startswith("lab:"):
             name = self.ui.people.lab_name(m.removeprefix("lab:"))
-            return {"id": m, "kind": "lab", "label": f"Everyone in {name or 'the lab'}"}
+            return {"id": m, "kind": "lab", "label": f"Everyone in {name or 'the team'}"}
         return {"id": m, "kind": "person", "label": self.ui.people.label(m)}
 
     def rings(self) -> list[dict]:

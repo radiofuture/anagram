@@ -220,9 +220,9 @@ class Shares:
         try:
             state = self.roster.lab_state(target.removeprefix(LAB_TARGET))
         except ClientError as exc:  # LabError: not a lab, or not my lab
-            raise ClientError("You can share only with a lab that you are in.") from exc
+            raise ClientError("You can share only with a team that you are in.") from exc
         if not state.can(self.device.subject, "publish"):
-            raise ClientError("Your role in this lab does not permit this.")
+            raise ClientError("Your role in this team does not permit this.")
         return state.lab_id
 
     def _lab_draft(self, root: str, item_id: str | None) -> LabItemDraft:
@@ -289,7 +289,7 @@ class Shares:
             sh["target"] == target and sh["state"] == "active"
             for sh in self.store.shares_of(row.finding_id)
         ):
-            raise ClientError("This finding is not shared with this lab.")
+            raise ClientError("This finding is not shared with this team.")
         rec = self._lab_item_record(lab_id, row.finding_id)
         removed = []
         if rec:

@@ -20,7 +20,7 @@ import {
   Screen,
   SearchSelect,
 } from '../components/index.js';
-import { StateLine, personName } from '../parts/shares.js';
+import { StateLine, personName, ringLabel } from '../parts/shares.js';
 
 const RING_HELP = {
   'My lab': 'ring_lab',
@@ -118,6 +118,7 @@ function ByMe({ rows }) {
 function AddPerson({ ring, index }) {
   const [chosen, setChosen] = useState(null);
   const [error, setError] = useState('');
+  const label = ringLabel(ring.name);
   const add = async () => {
     if (!chosen) throw new Error(t('sharing.choose_person'));
     await mutate(
@@ -128,13 +129,13 @@ function AddPerson({ ring, index }) {
     );
   };
   return html`
-    <${Disclosure} kind="add" summary=${t('sharing.add_to', { ring: ring.name })}>
+    <${Disclosure} kind="add" summary=${t('sharing.add_to', { ring: label })}>
       <${SearchSelect} id=${`ring-add-${index}`} label=${t('sharing.add_label')} placeholder=${t('sharing.add_placeholder')}
         search=${(q, signal) => search(`/api/people?q=${encodeURIComponent(q)}`, signal)}
         onChange=${(s) => setChosen(s.selected)} />
       <${ErrorLine} text=${error} />
       <div class="rf-ui-actions">
-        <${ActionButton} kind="secondary" label=${t('sharing.add_action', { ring: ring.name })}
+        <${ActionButton} kind="secondary" label=${t('sharing.add_action', { ring: label })}
           busyLabel=${t('sharing.add_busy')} run=${add} errorTo=${setError} />
       </div>
     <//>`;
@@ -142,6 +143,7 @@ function AddPerson({ ring, index }) {
 
 function Ring({ ring, index }) {
   const [error, setError] = useState('');
+  const label = ringLabel(ring.name);
   const remove = async (m) => {
     setError('');
     try {
@@ -158,10 +160,10 @@ function Ring({ ring, index }) {
   const fixed = FIXED.has(ring.name);
   return html`
     <li class="ag-ring" data-inner=${index === 0 ? 'true' : undefined}>
-      <h3 class="ag-card-title">${ring.name}</h3>
+      <h3 class="ag-card-title">${label}</h3>
       <p class="rf-ui-help">${t(`sharing.${RING_HELP[ring.name] || 'ring_other'}`)}</p>
-      <${ChipList} items=${ring.members} label=${t('sharing.people_in', { ring: ring.name })}
-        onRemove=${fixed ? null : remove} removeLabel=${(m) => t('sharing.remove', { name: m.label, ring: ring.name })}
+      <${ChipList} items=${ring.members} label=${t('sharing.people_in', { ring: label })}
+        onRemove=${fixed ? null : remove} removeLabel=${(m) => t('sharing.remove', { name: m.label, ring: label })}
         empty=${t('sharing.ring_empty')} />
       ${!fixed && html`<${AddPerson} ring=${ring} index=${index} />`}
       <${ErrorLine} text=${error} />

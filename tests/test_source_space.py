@@ -26,7 +26,7 @@ from anagram.local.sources import source_state as ss
 from anagram.local.sources.oauth import client_resolver
 from anagram.shell.ui.errors import UIError
 
-REFUSED = "Your lab does not permit this source in the lab space."
+REFUSED = "Your team does not permit this source in the team space."
 
 
 @pytest.fixture

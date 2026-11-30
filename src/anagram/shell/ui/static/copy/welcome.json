@@ -3,7 +3,7 @@
   "invite_open": "Paste the invite link from your community organizer, or open the link in your browser.",
   "join_title": "Join {name}",
   "join_lead": "Your invite is from {host}. Anagram reads your work on this computer. Your files and keys do not leave it.",
-  "join_lab_lead": "A lab in {community}. Your invite is from {host}. Anagram reads your work on this computer. Your files and keys do not leave it.",
+  "join_lab_lead": "A team in {community}. Your invite is from {host}. Anagram reads your work on this computer. Your files and keys do not leave it.",
   "invite_label": "Invite link",
   "invite_help": "Your community organizer sent you this link.",
   "invite_placeholder": "https://…/join#…",

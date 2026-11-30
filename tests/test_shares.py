@@ -131,7 +131,7 @@ def test_share_targets(world, tmp_path):
     net, p = world
     chen, okafor = p["chen"], p["okafor"]
     root = commit(chen, tmp_path, {"r.md": b"x"})
-    with pytest.raises(ClientError, match="lab"):
+    with pytest.raises(ClientError, match="team"):
         chen.shares.share(root, ["lab:lab-" + "00" * 8])
     with pytest.raises(ClientError, match="person ID"):
         chen.shares.share(root, ["fake-okafor"])

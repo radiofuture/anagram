@@ -202,4 +202,4 @@ def _lab_name(name: str) -> str:
     try:
         return labfmt.check_name(name)
     except FormatError as exc:
-        raise LabError("A lab name has 1 to 200 characters.") from exc
+        raise LabError("A team name has 1 to 200 characters.") from exc

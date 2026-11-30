@@ -158,7 +158,7 @@ def test_leave_and_the_pi_cannot_leave(pair):
     m.post("/api/labs/join", json={"url": url}, headers=ORIGIN)
     seen = _bus(m)
     r = pi.post(f"/api/labs/{lab}/leave", headers=ORIGIN)
-    assert r.status_code == 400 and "PI" in r.json()["error"]
+    assert r.status_code == 400 and "team lead" in r.json()["error"]
     assert m.post(f"/api/labs/{lab}/leave", headers=ORIGIN).json() == {"left": True}
     assert ("lab.removed", {"lab": lab, "name": "Okafor Lab"}) in seen
     assert m.get("/api/labs/mine").json() == []

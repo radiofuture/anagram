@@ -104,14 +104,14 @@ def test_a_member_reads_and_cannot_change(member, monkeypatch):
     monkeypatch.setattr(LabSpace, "lab_set_settings", _refused)
     r = put_client(tc, lab_id, "google", client_id=GOOGLE_ID, client_secret="s")
     assert (
-        r.status_code == 403 and r.json()["error"] == "Your role in this lab does not permit this."
+        r.status_code == 403 and r.json()["error"] == "Your role in this team does not permit this."
     )
 
 
 def _refused(self, lab_id, changes):
     from anagram.network.groups.app.labroster import LabError
 
-    raise LabError("Your role in this lab does not permit this.")
+    raise LabError("Your role in this team does not permit this.")
 
 
 def test_the_lab_rules_for_sources(member):

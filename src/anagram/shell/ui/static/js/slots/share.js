@@ -26,7 +26,7 @@ import {
   Sheet,
   openSheet,
 } from '../components/index.js';
-import { StateLine, personName } from '../parts/shares.js';
+import { StateLine, personName, ringLabel } from '../parts/shares.js';
 
 const PUBLIC = 'Everyone';
 
@@ -89,12 +89,12 @@ function ShareSheet({ finding, rings, close }) {
     const people = await search(`/api/share/targets?q=${encodeURIComponent(q)}`, signal);
     const low = q.trim().toLowerCase();
     const ringHits = rings
-      .filter((r) => r.name.toLowerCase().includes(low))
+      .filter((r) => ringLabel(r.name).toLowerCase().includes(low) || r.name.toLowerCase().includes(low))
       .map((r) => ({
         id: `ring:${r.name}`,
         kind: 'ring',
         ring: r.name,
-        label: r.name,
+        label: ringLabel(r.name),
         detail: t('sharing.ring_detail'),
       }));
     const all = [...people, ...ringHits].filter((p) => !has(p.id));
@@ -179,7 +179,7 @@ function ShareSheet({ finding, rings, close }) {
               (r) => html`
               <li key=${r.name}>
                 <button type="button" class="ag-link"
-                  onClick=${() => add({ id: `ring:${r.name}`, kind: 'ring', ring: r.name, label: r.name })}>${r.name}</button>
+                  onClick=${() => add({ id: `ring:${r.name}`, kind: 'ring', ring: r.name, label: ringLabel(r.name) })}>${ringLabel(r.name)}</button>
               </li>`,
             )}
           </ul>

@@ -62,7 +62,7 @@ browser window with one tab for each person.
    "Join". (An email address is optional.)
 2. Save the recovery kit, tick "I saved my recovery kit", and continue.
 3. Search your institution (for example "Northbridge"), choose "Make a new
-   lab", and save. The sim folder is added as a source and timestamped.
+   team", and save. The sim folder is added as a source and timestamped.
 4. Library: under **Proposed findings**, open a draft, check the claim and
    files, and click **Make the proof**. The proof page shows "Proven to exist
    by <date>".

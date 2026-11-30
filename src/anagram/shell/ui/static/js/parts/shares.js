@@ -61,3 +61,8 @@ export function StateLine({ row }) {
 export function personName(row) {
   return row.person.label || t('sharing.a_member');
 }
+
+/** Display label for a ring name (keeps stored "My lab" primary key intact). */
+export function ringLabel(name) {
+  return name === 'My lab' ? t('sharing.ring_lab_name') : name;
+}

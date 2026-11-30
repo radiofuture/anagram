@@ -219,3 +219,21 @@ def test_allowlist_count_is_known():
 
 
 ALLOW_COUNT = 5
+
+LEGACY_LAB_TERMS = re.compile(
+    r"\b(?:your lab|join a lab|start a lab|start the lab|make a new lab|"
+    r"lab space|the pi|a pi|lab admin|lab model|lab default|my lab)\b",
+    re.IGNORECASE,
+)
+
+
+def test_copy_uses_team_terminology():
+    """User-facing copy uses Team / Team space / Team lead, not legacy Lab / PI
+    wording (intentional example names like 'Chen Lab' in placeholders stay)."""
+    bad = []
+    for key, text in copy_texts().items():
+        cleaned = re.sub(r"\{[^}]+\}", "", text)
+        match = LEGACY_LAB_TERMS.search(cleaned)
+        if match:
+            bad.append((key, match.group(0), text))
+    assert not bad, bad

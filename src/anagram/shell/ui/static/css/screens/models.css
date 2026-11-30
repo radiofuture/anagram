@@ -74,6 +74,42 @@
   width: 100%;
   box-sizing: border-box;
 }
+.ag-local-servers {
+  margin: 8px 0 12px;
+}
+.ag-local-server-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.ag-local-server {
+  padding: 12px 14px;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-rule);
+}
+.ag-local-server-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+.ag-local-server-name {
+  font-weight: 600;
+}
+.ag-local-server-url {
+  font-size: 0.875rem;
+  color: var(--ag-muted);
+  word-break: break-all;
+}
+.ag-local-server-controls .rf-ui-actions {
+  margin-top: 8px;
+}
+.ag-local-custom {
+  margin-top: 8px;
+}
 
 .ag-item-controls {
   display: flex;

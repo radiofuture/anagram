@@ -278,8 +278,13 @@ def build(
     p = profile.provider
     if p == "ollama":
         kw: dict[str, Any] = {"http": transport, "profile_id": profile.id}
-        if clients.get("ollama") is not None:
-            kw["client"] = clients["ollama"]
+        ollama_client = clients.get("ollama")
+        if ollama_client is not None and (
+            not profile.base_url
+            or getattr(ollama_client, "url", None) == profile.base_url
+            or getattr(ollama_client, "transport", None) is not None
+        ):
+            kw["client"] = ollama_client
         elif profile.base_url:
             kw["url"] = profile.base_url
         return OllamaModel(profile.model, **kw)

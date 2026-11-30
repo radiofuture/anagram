@@ -46,6 +46,7 @@ from anagram.local.understanding.profile.combine import (
     parse_openalex_topic_id,
     recency,
 )
+from anagram.local.understanding.profile.fallback import DETERMINISTIC_MODEL_ID
 from anagram.local.understanding.profile.items import DEFAULT_MAX_LLM_ITEMS, select_llm_items
 from anagram.local.understanding.profile.schema import (
     CLASSES,
@@ -637,10 +638,14 @@ class ProfileLens:
     ) -> str:
         inputs = _digest(*sorted(_item_key(i) + i.tier for i in items))
         pub = _digest(*sorted(published or ()))
+        model_id = str(getattr(self.model, "model_id", "") or "")
+        draft_mode = "basic" if model_id == DETERMINISTIC_MODEL_ID else "local_llm"
         return _digest(
             self.name,
             self.version,
             PROMPT_VERSION,
+            draft_mode,
+            model_id,
             inputs,
             POLICY_VERSION,
             str(today),

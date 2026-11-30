@@ -40,6 +40,9 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.ag-nm-basic-note {
+  margin: -4px 0 12px;
+}
 .ag-nm-scope-actions {
   display: inline-flex;
   align-items: center;

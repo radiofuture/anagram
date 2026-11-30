@@ -32,6 +32,7 @@ of old versions stays. Meaning is never committed and never leaves the device.
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import shutil
 import subprocess
@@ -153,13 +154,39 @@ def _source_dict(row) -> dict:
     }
 
 
+_GIT_ID_CACHE: tuple[tuple[object, ...], tuple[frozenset[str], frozenset[str]]] | None = None
+
+
+def _git_config_fingerprint(git_bin: str) -> tuple[object, ...]:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    xdg_git = (Path(xdg) if xdg else Path.home() / ".config") / "git" / "config"
+    candidates = [Path.home() / ".gitconfig", xdg_git]
+    override = os.environ.get("GIT_CONFIG_GLOBAL")
+    if override:
+        candidates.append(Path(override))
+    parts: list[object] = [git_bin, override or ""]
+    for path in candidates:
+        try:
+            st = path.stat()
+            parts.append((str(path), st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((str(path), None, None))
+    return tuple(parts)
+
+
 def _git_user_identity() -> tuple[frozenset[str], frozenset[str]]:
     """Read optional global `git config` `user.email` / `user.name` on the
-    host when binding a real client. Never called from bare `LocalIndex.__init__`
-    so unit tests remain isolated from host `~/.gitconfig`."""
+    host when binding a real client, cached by `~/.gitconfig` and
+    `$XDG_CONFIG_HOME/git/config` mtimes so repeated `bind_client()` calls
+    spawn zero subprocesses. Never called from bare `LocalIndex.__init__` so
+    unit tests remain isolated from host `~/.gitconfig`."""
+    global _GIT_ID_CACHE
     git = shutil.which("git")
     if git is None:
         return frozenset(), frozenset()
+    fp = _git_config_fingerprint(git)
+    if _GIT_ID_CACHE is not None and _GIT_ID_CACHE[0] == fp:
+        return _GIT_ID_CACHE[1]
     emails: set[str] = set()
     names: set[str] = set()
     for key, dest in (("user.email", emails), ("user.name", names)):
@@ -181,7 +208,9 @@ def _git_user_identity() -> tuple[frozenset[str], frozenset[str]]:
                     dest.add(val.lower())
             else:
                 dest.add(val)
-    return frozenset(emails), frozenset(names)
+    result = (frozenset(emails), frozenset(names))
+    _GIT_ID_CACHE = (fp, result)
+    return result
 
 
 class LocalIndex:

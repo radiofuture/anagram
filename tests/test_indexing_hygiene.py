@@ -106,6 +106,11 @@ def test_folder_connector_skips_dev_caches_secret_files_and_venv_env_only(tmp_pa
     ):
         _write(root / secret_file, "SECRET=do-not-index")
 
+    # Case-insensitive ignored dir & `ENV/` virtualenv check.
+    _write(root / "Node_Modules" / "dep.js", "ignored")
+    _write(root / "proj2" / "ENV" / "pyvenv.cfg", "home = /usr/bin\n")
+    _write(root / "proj2" / "ENV" / "site.py", "ignored")
+
     found = sorted(item.key for item in FolderConnector(root).scan({}))
     assert found == ["env/rl_gridworld.py", "notes/protocol.md"]
 
@@ -148,6 +153,7 @@ def test_media_sniffing_allows_research_extensions_and_blocks_secret_and_db_suff
     for name in (
         ".env",
         ".env.local",
+        "credentials.json",
         "cert.pem",
         "tls.key",
         "bundle.p12",
@@ -231,9 +237,12 @@ def test_sensitive_paths_and_anchored_content_screen_avoid_false_positives(tmp_p
         "taxes/2025.md": "Tax return.",
         "passport_scan.md": "Passport details.",
         "ssn_form.md": "W9 form.",
+        "hr_records_2026.md": "Employee reviews.",
+        "phi_data_export.md": "Patient records export.",
         # Anchored content-screen matches -> confidential.
         "notes/leaked_pem.md": f"# Server notes\n\n{pem_key}",
         "notes/leaked_sk.md": f"# Config\n\nAPI token: {openai_tok}\n",
+        "notes/leaked_sk_bare.md": f"# Config\n\nLegacy key: {'sk-' + 'AbCdEfGhIj1234567890'}\n",
         "notes/leaked_ant.md": f"# Config\n\nToken: {anth_tok}\n",
         "notes/leaked_ghp.md": f"# Script\n\nexport TOKEN={gh_tok}\n",
         "notes/leaked_pat.md": f"# Script\n\nPAT={gh_pat}\n",
@@ -249,8 +258,26 @@ def test_sensitive_paths_and_anchored_content_screen_avoid_false_positives(tmp_p
         "notes/disk_benchmark.md": (
             "# Disk-Based Indexing\n\nOur disk-based-indexing-benchmark-2026 improves throughput.\n"
         ),
+        "notes/sklearn_grid.md": (
+            "# Hyperparameter Tuning\n\n"
+            "Ran sk-learn-hyperparameter-grid-search on cross-validation folds.\n"
+        ),
+        "notes/hr_tem_protocol.md": "# HR-TEM Protocol\n\nHigh-resolution TEM imaging settings.\n",
+        "notes/24_hr_assay.md": (
+            "# 24-Hour Assay\n\nEnzyme kinetics incubation results measured at 24 h.\n"
+        ),
+        "notes/phi_psi_angles.py": "# Ramachandran phi/psi dihedral angles\nphi = 1.0\n",
         "notes/physics_phase.md": "# Physics\n\nPhase angle physics simulation.\n",
     }
+    safe_files = {
+        "medical/imaging_pipeline.md",
+        "notes/disk_benchmark.md",
+        "notes/sklearn_grid.md",
+        "notes/hr_tem_protocol.md",
+        "notes/phi_psi_angles.py",
+        "notes/physics_phase.md",
+    }
+    non_confidential_files = safe_files | {"notes/24_hr_assay.md"}
     for rel, text in files.items():
         _write(root / rel, text)
 
@@ -262,19 +289,13 @@ def test_sensitive_paths_and_anchored_content_screen_avoid_false_positives(tmp_p
         def bucket(rel: str) -> str:
             return buckets.bucket_of(idx, idx.current_version(sid, rel)["id"]).bucket
 
-        for safe in (
-            "medical/imaging_pipeline.md",
-            "notes/disk_benchmark.md",
-            "notes/physics_phase.md",
-        ):
+        for safe in safe_files:
             assert bucket(safe) == "own_work", safe
+        # `24_hr_assay.md` must never be misclassified as `confidential` due to `hr`.
+        assert bucket("notes/24_hr_assay.md") != "confidential"
 
         for rel in files:
-            if rel in (
-                "medical/imaging_pipeline.md",
-                "notes/disk_benchmark.md",
-                "notes/physics_phase.md",
-            ):
+            if rel in non_confidential_files:
                 continue
             assert bucket(rel) == "confidential", rel
     finally:
@@ -389,6 +410,56 @@ def test_owner_emails_from_local_client_and_foreign_git_folder_files(tmp_path, m
         assert own_file_b.bucket == "own_work"
         assert for_file_b.bucket == "reading" and for_file_b.reason == "cloned repository file"
         assert for_only_b.bucket == "reading" and for_only_b.reason == "cloned repository file"
+
+        # Enclosing `.git` fallback works even if `same_project` relation is absent.
+        idx.store.x("DELETE FROM relation WHERE kind = 'same_project'")
+        for_fallback = buckets.bucket_of(
+            idx, idx.current_version(folder_sid, "cloned_no_git_source/tool.py")["id"]
+        )
+        assert for_fallback.bucket == "reading" and for_fallback.reason == "cloned repository file"
+    finally:
+        idx.close()
+        client.close()
+
+
+def test_bind_client_makes_zero_http_calls_and_caches_git_identity(tmp_path, monkeypatch):
+    import anagram.local.index.local as local_mod
+
+    home = tmp_path / "home"
+    client = Client.init(home)
+    # Simulate an HTTP-mode client with a token AND a locally cached profile in vault.
+    client.device.config["node"] = {"mode": "http", "url": "https://node.example"}
+    client.device.http.token = "session-token-test"  # noqa: S105
+    client.account._cache_profile(display_name="Elena Rostova", email="elena@uni.example")
+
+    def fail_http(*_args, **_kwargs):
+        raise AssertionError("bind_client/owner_emails/owner_names must NEVER perform HTTP I/O")
+
+    monkeypatch.setattr(client.device.http, "call", fail_http)
+
+    # Verify `_git_user_identity()` caches by gitconfig mtimes (only spawns subprocesses once).
+    git_calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        git_calls.append(list(cmd))
+        key = cmd[-1]
+        out = "gituser@uni.example\n" if key == "user.email" else "Git User\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(local_mod, "_GIT_ID_CACHE", None)
+    monkeypatch.setattr(local_mod.subprocess, "run", fake_run)
+
+    idx = LocalIndex.for_client(client)
+    try:
+        assert "elena@uni.example" in idx.owner_emails
+        assert "gituser@uni.example" in idx.owner_emails
+        assert "Elena Rostova" in idx.owner_names
+        first_count = len(git_calls)
+        assert first_count == 2  # user.email + user.name
+
+        # Re-binding the client must NOT spawn git subprocesses again or make HTTP calls.
+        idx.bind_client(client)
+        assert len(git_calls) == first_count
     finally:
         idx.close()
         client.close()
@@ -407,7 +478,7 @@ def test_own_published_pdfs_stay_own_work_while_third_party_footer_doi_routes_to
         "Published in Journal of Structural Biology. DOI: 10.5555/own.2025.01\n",
     )
 
-    # 2. Own published paper matched by `owner_names` in author header (even without ORCID).
+    # 2. Own published paper matched by `owner_names` in author header (including Unicode surname).
     _write(
         root / "own_author_paper.md",
         "# Phase-Plate Defocus Modeling\n\n"
@@ -415,18 +486,25 @@ def test_own_published_pdfs_stay_own_work_while_third_party_footer_doi_routes_to
         "Abstract: We derive a defocus correction model.\n\n"
         "DOI: 10.1038/s41592-025-0001\n",
     )
+    _write(
+        root / "own_unicode_author_paper.md",
+        "# Electron Diffraction Analysis\n\n"
+        "M. García, H. Müller\n\n"
+        "Abstract: High-contrast diffraction analysis.\n\n"
+        "DOI: 10.1038/s41592-025-0002\n",
+    )
 
-    # 3. Third-party paper with DOI ONLY in footer (last 1,500 chars) -> reading.
+    # 3. Third-party paper with DOI ONLY in non-bibliography footer (last 1,500 chars) -> reading.
     _write(
         root / "third_party_footer_doi.md",
         "# Unrelated Ribosome Structure\n\n"
-        "Alice Smith, Bob Jones\n\n"
+        "Jane Doe, Bob Jones\n\n"
         "Abstract: High-resolution ribosome maps.\n\n"
         f"{padding}\n\n"
         "Copyright 2025 Nature Portfolio. https://doi.org/10.1038/s41586-025-9999\n",
     )
 
-    # 4. Third-party paper citing the owner ONLY in References (after Abstract) -> reading!
+    # 4. Third-party paper citing owner's name AND owner's ORCID DOI in References -> reading!
     _write(
         root / "third_party_citing_owner.md",
         "# Survey of Cryo-EM Tools\n\n"
@@ -434,7 +512,36 @@ def test_own_published_pdfs_stay_own_work_while_third_party_footer_doi_routes_to
         "Abstract: A comparative survey of alignment algorithms.\n\n"
         "DOI: 10.1016/j.jsb.2025.108000\n\n"
         f"{padding}\n\n"
-        "References:\n[1] Elena Rostova (2025). Cryo-EM Tilt Series Alignment.\n",
+        "References:\n[1] Elena Rostova (2025). Cryo-EM Tilt Series Alignment. "
+        "DOI: 10.5555/own.2025.01\n",
+    )
+
+    # 5. Own manuscript draft citing DOIs ONLY in References (no header DOI) -> own_work!
+    _write(
+        root / "own_draft_with_refs.md",
+        "# Draft Manuscript on Denoising\n\n"
+        "Abstract: We benchmark denoising kernels on low-dose images.\n\n"
+        f"{padding}\n\n"
+        "## References\n"
+        "[1] Smith et al. DOI: 10.1038/s41586-024-1111\n"
+        "[2] Jones et al. DOI: 10.1038/s41586-024-2222\n",
+    )
+
+    # 6. Third-party papers whose titles/headers contain "a white noise model" or
+    #    "# A Smith-Waterman kernel" must NOT falsely match Alice White / Alice Smith!
+    _write(
+        root / "third_party_white_noise.md",
+        "# A white noise model for detector readout\n\n"
+        "We analyze a white noise model for CMOS sensors.\n\n"
+        "Abstract: Sensor characterization.\n\n"
+        "DOI: 10.1103/PhysRevApplied.2025.01\n",
+    )
+    _write(
+        root / "third_party_smith_waterman.md",
+        "# A Smith-Waterman kernel for GPUs\n\n"
+        "K. Chen, R. Patel\n\n"
+        "Abstract: Fast GPU sequence alignment.\n\n"
+        "DOI: 10.1093/bioinformatics/2025.02\n",
     )
 
     fake_orcid = FakeOrcid()
@@ -450,7 +557,7 @@ def test_own_published_pdfs_stay_own_work_while_third_party_footer_doi_routes_to
     idx = LocalIndex(
         tmp_path / "i.sqlite",
         KEY,
-        owner_names=["Elena Rostova"],
+        owner_names=["Elena Rostova", "María García", "Alice White", "Alice Smith"],
         transport=fake_orcid,
     )
     try:
@@ -458,26 +565,27 @@ def test_own_published_pdfs_stay_own_work_while_third_party_footer_doi_routes_to
         idx.add_source(OrcidWorksConnector("fake-0000-0001-0000-0001", transport=fake_orcid))
         idx.scan(process=True)
 
-        assert (
-            buckets.bucket_of(idx, idx.current_version(fsid, "own_orcid_paper.md")["id"]).bucket
-            == "own_work"
-        )
-        assert (
-            buckets.bucket_of(idx, idx.current_version(fsid, "own_author_paper.md")["id"]).bucket
-            == "own_work"
-        )
-        assert (
-            buckets.bucket_of(
-                idx, idx.current_version(fsid, "third_party_footer_doi.md")["id"]
-            ).bucket
-            == "reading"
-        )
-        assert (
-            buckets.bucket_of(
-                idx, idx.current_version(fsid, "third_party_citing_owner.md")["id"]
-            ).bucket
-            == "reading"
-        )
+        for own_doc in (
+            "own_orcid_paper.md",
+            "own_author_paper.md",
+            "own_unicode_author_paper.md",
+            "own_draft_with_refs.md",
+        ):
+            assert (
+                buckets.bucket_of(idx, idx.current_version(fsid, own_doc)["id"]).bucket
+                == "own_work"
+            ), own_doc
+
+        for reading_doc in (
+            "third_party_footer_doi.md",
+            "third_party_citing_owner.md",
+            "third_party_white_noise.md",
+            "third_party_smith_waterman.md",
+        ):
+            assert (
+                buckets.bucket_of(idx, idx.current_version(fsid, reading_doc)["id"]).bucket
+                == "reading"
+            ), reading_doc
     finally:
         idx.close()
 

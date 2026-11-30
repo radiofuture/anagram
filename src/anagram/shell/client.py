@@ -32,7 +32,7 @@ from anagram.core.crypto import aead
 from anagram.core.crypto.x25519 import new_private as new_x25519
 from anagram.core.devclock import dev_clock_from_env
 from anagram.core.errors import ClientError
-from anagram.core.nodeapi import LocalNode, NodeAPI, NodeHTTPError
+from anagram.core.nodeapi import LocalNode, NodeAPI
 from anagram.identity.api import (
     CONFIG_SCHEMA,
     DEVICE_ED25519,
@@ -209,6 +209,8 @@ class Client:
         return self.device.node
 
     def _owner_identity(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Read local owner emails and names strictly from `config.json` and
+        the locally cached vault profile (zero outbound network I/O)."""
         if self._owner_profile is not None:
             return self._owner_profile
         emails: set[str] = set()
@@ -222,20 +224,13 @@ class Client:
                 raw_name = ident_cfg.get(key)
                 if isinstance(raw_name, str) and raw_name.strip():
                     names.add(raw_name.strip())
-        if self.device.config.get("node", {}).get("mode") == "http" and self.device.http.token:
-            try:
-                me = self.account.whoami()
-            except (ClientError, NodeHTTPError, KeyError, OSError):
-                me = {}
-            if isinstance(me, dict):
-                raw_email = me.get("email")
-                if isinstance(raw_email, str) and "@" in raw_email:
-                    emails.add(raw_email.strip().lower())
-                ident = me.get("identity")
-                if isinstance(ident, dict):
-                    raw_dn = ident.get("display_name")
-                    if isinstance(raw_dn, str) and raw_dn.strip():
-                        names.add(raw_dn.strip())
+        cached = self.account.cached_profile()
+        raw_email = cached.get("email")
+        if isinstance(raw_email, str) and "@" in raw_email:
+            emails.add(raw_email.strip().lower())
+        raw_dn = cached.get("display_name")
+        if isinstance(raw_dn, str) and raw_dn.strip():
+            names.add(raw_dn.strip())
         self._owner_profile = (frozenset(emails), frozenset(names))
         return self._owner_profile
 

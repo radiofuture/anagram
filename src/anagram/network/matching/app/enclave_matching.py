@@ -272,7 +272,11 @@ def _matches_excluded(text: str, excluded_folds: Iterable[str]) -> bool:
     for target in excluded_folds:
         if not target:
             continue
-        if norm == target or (len(target) >= 12 and (target in norm or norm in target)):
+        if (
+            norm == target
+            or (len(target) >= 12 and target in norm)
+            or (len(norm) >= 12 and norm in target)
+        ):
             return True
     return False
 
@@ -399,13 +403,15 @@ def pack_lines(draft: JsonObject) -> dict[str, list[JsonObject]]:
     return out
 
 
-def typed_draft(offers: list[str], wants: list[str]) -> JsonObject:
+def typed_draft(offers: list[str], wants: list[str], *, default_scope: str = "both") -> JsonObject:
     """A beacon draft from typed texts (for example the lines that an
     assistant proposes): the default class, scope and match type of each
     line, with the checks of an approval."""
+    if default_scope not in DEFAULT_SCOPES:
+        raise ClientError("matching reach must be 'both' or 'inside'")
     draft: JsonObject = {
-        "offers": [{"class": "method", "scope": "both", "text": t} for t in offers],
-        "wants": [{"class": "skill", "scope": "both", "text": t} for t in wants],
+        "offers": [{"class": "method", "scope": default_scope, "text": t} for t in offers],
+        "wants": [{"class": "skill", "scope": default_scope, "text": t} for t in wants],
     }
     pack_lines(draft)
     return draft
@@ -891,7 +897,12 @@ class EnclaveMatching:
             for side in ("offers", "wants")
             for ln in kept[side]
         }
-        st["excluded_lines"] = sorted(set(st.get("excluded_lines") or ()) - typed)
+        typed_fold = {t.casefold() for t in typed}
+        st["excluded_lines"] = sorted(
+            t
+            for t in (st.get("excluded_lines") or ())
+            if _norm_line(t).casefold() not in typed_fold
+        )
         st["draft"] = kept
         if "readings" in draft:
             st["draft_readings"] = normalize_pack_readings(draft.get("readings") or ())
@@ -965,6 +976,12 @@ class EnclaveMatching:
             and approved.get("ambient") is True
         ):
             return None
+        approved_scope = "inside" if approved.get("default_scope", "both") == "inside" else "both"
+        cur_scope = "inside" if st.get("default_scope") == "inside" else "both"
+        # Never silently auto-widen from institution-only (`inside`) to network-wide
+        # (`both`) without explicit user re-approval.
+        if approved_scope == "inside" and cur_scope == "both":
+            return None
         excluded_fold = {_norm_line(t).casefold() for t in (st.get("excluded_lines") or ()) if t}
         filtered: JsonObject = {
             side: [
@@ -974,6 +991,10 @@ class EnclaveMatching:
             ][:MAX_LINES]
             for side in ("offers", "wants")
         }
+        if approved_scope == "inside" and any(
+            ln.get("scope") != "inside" for side in ("offers", "wants") for ln in filtered[side]
+        ):
+            return None
         if fingerprint is not None:
             st["last_ambient_fp"] = fingerprint
         if not filtered["offers"] and not filtered["wants"]:
@@ -1088,8 +1109,10 @@ class EnclaveMatching:
         return "inside" if st.get("default_scope") == "inside" else "both"
 
     def set_default_scope(self, scope: str) -> JsonObject:
-        """Persist matching reach (`'both'` or `'inside'`) and synchronize the
-        scope on current draft/approved lines."""
+        """Persist matching reach (`'both'` or `'inside'`) and update current
+        draft lines. Only mutates `approved` in place when strictly narrowing
+        to `'inside'` (no `'outside'` lines or charter rules); widening always
+        leaves `approved` untouched until the user explicitly re-approves."""
         if scope not in DEFAULT_SCOPES:
             raise ClientError("matching reach must be 'both' or 'inside'")
         st = self._load()
@@ -1101,21 +1124,41 @@ class EnclaveMatching:
                     if isinstance(ln, dict):
                         ln["scope"] = scope
         approved = st.get("approved")
-        if isinstance(approved, dict) and isinstance(approved.get("lines"), dict):
-            for side in ("offers", "wants"):
-                for ln in approved["lines"].get(side) or ():
-                    if isinstance(ln, dict):
-                        ln["scope"] = scope
+        if (
+            scope == "inside"
+            and isinstance(approved, dict)
+            and isinstance(approved.get("lines"), dict)
+        ):
+            approved_lines = [
+                ln
+                for side in ("offers", "wants")
+                for ln in (approved["lines"].get(side) or ())
+                if isinstance(ln, dict)
+            ]
+            has_outside_line = any(
+                ln.get("scope") not in ("both", "inside") for ln in approved_lines
+            )
+            raw_rules = st.get("rules") or {}
+            has_outside_rule = isinstance(raw_rules, dict) and any(
+                v == "outside" for v in raw_rules.values()
+            )
+            if not has_outside_line and not has_outside_rule:
+                for ln in approved_lines:
+                    ln["scope"] = "inside"
+                approved["default_scope"] = "inside"
         st["last_ambient_fp"] = None
         self._save(st)
         return self.status()
 
-    def _effective_rules(self, st: JsonObject) -> dict[str, str]:
+    def _effective_rules(
+        self, st: JsonObject, *, scope_override: str | None = None
+    ) -> dict[str, str]:
         """Effective per-protocol charter rules. In institution-only mode
-        (`default_scope == 'inside'`), synchronize every protocol rule to
-        `'inside'` so `outside_allowed` is False and same-institution readings
-        are preserved."""
-        if st.get("default_scope") == "inside":
+        (`scope == 'inside'`), synchronize every protocol rule to `'inside'`
+        so `outside_allowed` is False and same-institution readings are
+        preserved."""
+        effective_scope = scope_override if scope_override is not None else st.get("default_scope")
+        if effective_scope == "inside":
             return dict.fromkeys(packs.TYPES, "inside")
         return dict(st.get("rules") or {})
 
@@ -1252,6 +1295,7 @@ class EnclaveMatching:
         approved: JsonObject = {
             "ambient": bool(ambient),
             "at": self.now(),
+            "default_scope": "inside" if st.get("default_scope") == "inside" else "both",
             "descriptor_set": consent["descriptor_set"],
             "facts": normalize_pack_facts(st.get("draft_facts") or ()),
             "line_basis": dict(st.get("draft_line_basis") or {}),
@@ -1268,7 +1312,30 @@ class EnclaveMatching:
 
     # ---- on, off, and the day ------------------------------------------------
 
-    def turn_on(self, *, private_items: Iterable[str] | None = None) -> JsonObject:
+    def basis_item_ids(self) -> set[str]:
+        """Return all `sid:key` item IDs referenced in approved `line_basis`,
+        `reading_basis`, or `archive_cards` `basis_ids` so callers can compute
+        live `private_items` without scanning the full local index."""
+        st = self._load()
+        out: set[str] = set()
+        approved = st.get("approved")
+        if isinstance(approved, dict):
+            for field_name in ("line_basis", "reading_basis"):
+                mapping = approved.get(field_name)
+                if isinstance(mapping, dict):
+                    for ids in mapping.values():
+                        if isinstance(ids, list):
+                            out.update(str(b) for b in ids if isinstance(b, str))
+        _, archive_basis = _archive_lookups(st)
+        for ids in archive_basis.values():
+            out.update(ids)
+        return out
+
+    def turn_on(
+        self,
+        *,
+        private_items: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+    ) -> JsonObject:
         """Matching on: a pack goes out now, also on a day with a cover."""
         st = self._load()
         if not st.get("approved"):
@@ -1395,7 +1462,7 @@ class EnclaveMatching:
         st: JsonObject,
         c: EnclaveClient,
         *,
-        private_items: Iterable[str] | None = None,
+        private_items: Iterable[str] | Callable[[], Iterable[str]] | None = None,
     ) -> None:
         cred = self._credential(c)
         target = c.refresh()
@@ -1418,8 +1485,12 @@ class EnclaveMatching:
         deny, block = self._effective_controls(st, approved["lines"])
         st["version"] = self._version(st)
         cap = min(st["weekly_cap"], target.matching["weekly_cap_max"])
-        pack_charter = charter(approved["lines"], cap, self._effective_rules(st))
-        live_private = set(private_items) if private_items is not None else None
+        approved_scope = "inside" if approved.get("default_scope", "both") == "inside" else "both"
+        pack_charter = charter(
+            approved["lines"], cap, self._effective_rules(st, scope_override=approved_scope)
+        )
+        raw_private = private_items() if callable(private_items) else private_items
+        live_private = set(raw_private) if raw_private is not None else None
         scrubbed_readings = scrub_pack_readings(
             approved.get("readings") or (),
             approved["lines"],
@@ -1445,6 +1516,13 @@ class EnclaveMatching:
         st["packs"][str(st["version"])] = approved["lines"]
         st.setdefault("pack_basis", {})[str(st["version"])] = pack_basis
         local_cards = _local_archive_map(st)
+        if live_private and local_cards:
+            _, archive_basis = _archive_lookups(st)
+            local_cards = {
+                cid: card
+                for cid, card in local_cards.items()
+                if not (set(archive_basis.get(cid, ())) & live_private)
+            }
         mgr = _sync_manager(st)
         if target_supports_pack_v2(target) and (local_cards or mgr.state.acked_seq > 0):
             base_v2 = pack_v2_doc(
@@ -1517,7 +1595,11 @@ class EnclaveMatching:
                 mgr.on_receipt(digest, str(receipt["status"]), receipt.get("reason"))
         _save_sync(st, mgr)
 
-    def run(self, *, private_items: Iterable[str] | None = None) -> JsonObject:
+    def run(
+        self,
+        *,
+        private_items: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+    ) -> JsonObject:
         """The work of the day: the upload (once a UTC day), today's slot,
         the answers that are due, and the receipts of open requests."""
         today = self.now() // DAY
@@ -1632,17 +1714,25 @@ class EnclaveMatching:
     def status(self) -> JsonObject:
         st = self._load()
         approved, draft = st.get("approved"), st.get("draft")
+        cur_scope = "inside" if st.get("default_scope") == "inside" else "both"
+        approved_scope = (
+            ("inside" if approved.get("default_scope", "both") == "inside" else "both")
+            if isinstance(approved, dict)
+            else None
+        )
         return {
             "approved": bool(approved),
             "block": st["block"],
-            # The draft is the approved text: an edit after the approval
-            # needs a new approval before it can go out.
-            "draft_approved": bool(approved and draft and _same_lines(draft, approved)),
+            # The draft is the approved text and reach: an edit or scope
+            # widening after approval needs a new approval before it goes out.
+            "draft_approved": bool(
+                approved and draft and _same_lines(draft, approved) and approved_scope == cur_scope
+            ),
             "cards": self.cards(st),
-            "default_scope": "inside" if st.get("default_scope") == "inside" else "both",
+            "default_scope": cur_scope,
             "deny": st["deny"],
             "draft": st.get("draft"),
-            "effective_rules": self._effective_rules(st),
+            "effective_rules": self._effective_rules(st, scope_override=cur_scope),
             "enrolled": st["enrolled"],
             "excluded_lines": list(st.get("excluded_lines") or []),
             "mode": st.get("mode", "manual"),

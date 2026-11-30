@@ -164,7 +164,7 @@ def _is_denied_name(name: str) -> bool:
         return True
     if base == ".env" or base.startswith(".env."):
         return True
-    if base in ("id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"):
+    if base in ("id_rsa", "id_ed25519", "credentials.json", ".netrc", ".npmrc", ".pypirc"):
         return True
     return base.startswith(("id_rsa.", "id_ed25519."))
 

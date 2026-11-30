@@ -345,12 +345,16 @@ function MatchingPanel({ s }) {
   const [busyRow, setBusyRow] = useState('');
   const [error, setError] = useState('');
   const lastServerKey = useRef(serverDraftKey);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
 
   useEffect(() => {
     if (serverDraftKey !== lastServerKey.current) {
       lastServerKey.current = serverDraftKey;
-      setLines(normalizeDraft(s.draft));
-      setDirty(false);
+      if (!dirtyRef.current) {
+        setLines(normalizeDraft(s.draft));
+        setDirty(false);
+      }
     }
   }, [serverDraftKey, s.draft]);
 
@@ -437,6 +441,12 @@ function MatchingPanel({ s }) {
     setScopeBusy(true);
     setError('');
     try {
+      if (dirty) {
+        setLines((prev) => ({
+          offers: (prev.offers || []).map((l) => ({ ...l, scope: nextScope })),
+          wants: (prev.wants || []).map((l) => ({ ...l, scope: nextScope })),
+        }));
+      }
       await call('PUT', '/api/enclave/scope', { scope: nextScope });
       announce(t(nextScope === 'inside' ? 'netmatch.reach_changed_inside' : 'netmatch.reach_changed_both'));
     } catch (err) {
@@ -524,13 +534,18 @@ function MatchingPanel({ s }) {
 
   const ambientChecked = s.on ? isAmbient || pendingAmbient : wantAmbient;
   const needsApproval = s.on && (!s.draft_approved || dirty) && !pendingAmbient;
+  const statusKey =
+    reach === 'inside'
+      ? isAmbient
+        ? 'netmatch.ambient_on_status_inside'
+        : 'netmatch.on_status_inside'
+      : isAmbient
+        ? 'netmatch.ambient_on_status'
+        : 'netmatch.on_status';
 
   return html`
     <${Section} title=${t('netmatch.panel_title')}>
-      ${
-        s.on &&
-        html`<${StatusLine} state="active" text=${t(isAmbient ? 'netmatch.ambient_on_status' : 'netmatch.on_status')} />`
-      }
+      ${s.on && html`<${StatusLine} state="active" text=${t(statusKey)} />`}
       <${ScopeStrip}
         scope=${s.scope_summary}
         showToggle=${showToggle}

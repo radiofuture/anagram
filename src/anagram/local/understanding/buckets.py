@@ -106,6 +106,10 @@ SENSITIVE_DIRS = frozenset(
         "patient-data",
         "patient_data",
         "hr",
+        "hr-records",
+        "hr_records",
+        "human-resources",
+        "human_resources",
         "salary",
         "salaries",
         "compensation",
@@ -116,6 +120,8 @@ SENSITIVE_DIRS = frozenset(
         "medical-records",
         "medical_records",
         "phi",
+        "phi-data",
+        "phi_data",
         "offer-letter",
         "offer_letter",
         "tax",
@@ -136,7 +142,6 @@ SENSITIVE_FILE_TOKENS = frozenset(
         "grants_under_review",
         "1on1",
         "1-on-1",
-        "hr",
         "salary",
         "salaries",
         "compensation",
@@ -144,7 +149,6 @@ SENSITIVE_FILE_TOKENS = frozenset(
         "patent",
         "patents",
         "finance",
-        "phi",
         "tax",
         "taxes",
         "passport",
@@ -164,12 +168,19 @@ SENSITIVE_FILE_PHRASES = (
     "medical_records",
     "offer-letter",
     "offer_letter",
+    "hr-records",
+    "hr_records",
+    "human-resources",
+    "human_resources",
+    "phi-data",
+    "phi_data",
 )
 
 # Strictly anchored, low-false-positive secret and confidential-document content screens.
 _SECRET_CONTENT_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-    r"|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b"
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----"
+    r"|\bsk-(?:proj|ant)-[A-Za-z0-9_-]{20,}\b"
+    r"|\bsk-[A-Za-z0-9]{20,}\b"
     r"|\bghp_[A-Za-z0-9]{36}\b"
     r"|\bgithub_pat_[A-Za-z0-9_]{22,}\b"
     r"|\bAKIA[0-9A-Z]{16}\b"
@@ -224,8 +235,13 @@ _PAPER_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _ABSTRACT_RE = re.compile(r"\babstract\b", re.IGNORECASE)
+_BIBLIOGRAPHY_HEADING_RE = re.compile(
+    r"(?im)^\s*(?:#{1,6}\s*|\*{1,2})?"
+    r"(?:references|bibliography|works\s+cited|literature\s+cited)"
+    r"(?:\*{1,2})?\s*:?\s*$"
+)
 _NAME_TITLES = frozenset({"dr", "prof", "professor", "mr", "ms", "mrs"})
-_NAME_TOKEN_RE = re.compile(r"[a-z]{2,}", re.IGNORECASE)
+_NAME_TOKEN_RE = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PLAN_PATH_WORDS = frozenset({"plan", "plans", "proposal", "grant", "aims", "roadmap", "thesis"})
 _DRAFT_EXT = frozenset({"pptx", "ppt", "odp", "tex"})
 
@@ -320,17 +336,30 @@ def _is_reading_path(dirs: list[str], fname: str) -> bool:
     return _ARXIV_NAME_RE.search(fname) is not None
 
 
+def _strip_bibliography(markdown: str) -> str:
+    """Strip any `References` / `Bibliography` / `Works Cited` section so
+    cited DOIs in bibliographies are never mistaken for the document's own DOI."""
+    m = _BIBLIOGRAPHY_HEADING_RE.search(markdown)
+    return markdown[: m.start()] if m is not None else markdown
+
+
 def _paper_edges(markdown: str) -> str:
-    """First 2,000 and last 1,500 chars so both header and footer DOIs/markers
-    are scanned."""
-    if len(markdown) <= 2000:
-        return markdown
-    return f"{markdown[:2000]}\n{markdown[-1500:]}"
+    """First 2,000 chars (excluding any bibliography section) plus a
+    non-bibliography footer tail (last 1,500 chars only when no bibliography
+    heading precedes it and at most 2 DOIs appear in the tail)."""
+    body = _strip_bibliography(markdown)
+    head = body[:2000]
+    if len(markdown) <= 2000 or _BIBLIOGRAPHY_HEADING_RE.search(markdown) is not None:
+        return head
+    tail = markdown[-1500:]
+    if len(_extract_dois(tail)) > 2:
+        return head
+    return f"{head}\n{tail}"
 
 
 def _is_paper_header(markdown: str) -> bool:
-    """True when the opening or footer of a document looks like a published
-    paper / preprint."""
+    """True when the opening or non-bibliography footer of a document looks
+    like a published paper / preprint."""
     if not markdown:
         return False
     edges = _paper_edges(markdown)
@@ -394,19 +423,32 @@ def _author_block(markdown: str) -> str:
 
 
 def _name_matches_author_block(name: str, block: str) -> bool:
-    tokens = [
-        t.casefold() for t in _NAME_TOKEN_RE.findall(name) if t.casefold() not in _NAME_TITLES
-    ]
+    tokens = [t for t in _NAME_TOKEN_RE.findall(name) if t.casefold() not in _NAME_TITLES]
     if len(tokens) < 2:
         return False
-    first, last = re.escape(tokens[0]), re.escape(tokens[-1])
-    initial = re.escape(tokens[0][0])
-    patterns = (
-        rf"\b{first}\b[^.\n]{{0,25}}\b{last}\b",
-        rf"\b{initial}\.?\s*(?:[a-z]\.?\s*)?\b{last}\b",
-        rf"\b{last}\b,\s*(?:\b{first}\b|\b{initial}\.?)",
+    first, last = tokens[0], tokens[-1]
+    first_re, last_re = re.escape(first), re.escape(last)
+    full_patterns = (
+        rf"\b{first_re}\b[^.\n]{{0,25}}\b{last_re}\b",
+        rf"\b{last_re}\b,\s*\b{first_re}\b",
     )
-    return any(re.search(pat, block, re.IGNORECASE) is not None for pat in patterns)
+    if any(re.search(pat, block, re.IGNORECASE) is not None for pat in full_patterns):
+        return True
+    # Initial-only matches skip line 1 (title) and require a case-sensitive
+    # uppercase initial with a trailing period plus a capitalized/uppercase
+    # surname so phrases like "a white noise model" or "# A Smith-Waterman"
+    # never false-positive.
+    non_empty = [ln for ln in block.splitlines() if ln.strip()]
+    after_title = "\n".join(non_empty[1:]) if len(non_empty) > 1 else ""
+    if not after_title:
+        return False
+    initial_upper = re.escape(first[0].upper())
+    last_cap = f"(?:{re.escape(last[0].upper() + last[1:])}|{re.escape(last.upper())})"
+    initial_patterns = (
+        rf"\b{initial_upper}\.\s*(?:[^\W\d_]\.\s*)?{last_cap}\b",
+        rf"\b{last_cap}\b,\s*{initial_upper}\.",
+    )
+    return any(re.search(pat, after_title) is not None for pat in initial_patterns)
 
 
 def _is_own_publication(
@@ -414,17 +456,21 @@ def _is_own_publication(
     *,
     owner_names: frozenset[str],
     orcid_dois: frozenset[str],
+    doc_meta: dict | None = None,
 ) -> bool:
-    """True when a paper's DOI matches the researcher's ORCID works or its
-    author header matches one of `owner_names`."""
+    """True when a paper's header/metadata/non-bibliography footer DOI matches
+    the researcher's ORCID works or its author header matches `owner_names`."""
     if not markdown:
         return False
     if orcid_dois:
         doc_dois = _extract_dois(_paper_edges(markdown))
+        meta_doi = (doc_meta or {}).get("doi")
+        if isinstance(meta_doi, str) and meta_doi.strip():
+            doc_dois.add(_normalize_doi(meta_doi))
         if doc_dois & orcid_dois:
             return True
     if owner_names:
-        block = _author_block(markdown)
+        block = _author_block(_strip_bibliography(markdown))
         if any(_name_matches_author_block(name, block) for name in owner_names):
             return True
     return False
@@ -524,6 +570,19 @@ def _git_dir_is_foreign(repo_path: str, owner_emails: frozenset[str]) -> bool:
     return not bool(emails & owner_emails)
 
 
+def _enclosing_git_repo(path_str: str | None) -> str | None:
+    if not path_str:
+        return None
+    try:
+        cur = Path(path_str).resolve().parent
+    except OSError:
+        return None
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return str(candidate)
+    return None
+
+
 def _folder_in_foreign_repo(
     row: dict,
     *,
@@ -537,9 +596,10 @@ def _folder_in_foreign_repo(
     if row["skind"] != "folder" or not index.owner_emails:
         return False
     project = row.get("project") or ""
-    if not project.startswith("project:git:"):
-        return False
-    raw_repo = project[len("project:git:") :]
+    if project.startswith("project:git:"):
+        raw_repo = project[len("project:git:") :]
+    else:
+        raw_repo = _enclosing_git_repo(row.get("path")) or ""
     if not raw_repo:
         return False
     try:
@@ -727,7 +787,10 @@ def _classify_paper_or_reading(
     is_arxiv_name = _ARXIV_NAME_RE.search(fname) is not None
     if is_arxiv_name or (row["markdown"] and _is_paper_header(row["markdown"])):
         if row["markdown"] and _is_own_publication(
-            row["markdown"], owner_names=owner_names, orcid_dois=orcid_dois
+            row["markdown"],
+            owner_names=owner_names,
+            orcid_dois=orcid_dois,
+            doc_meta=row["doc_meta"],
         ):
             return ("own_work", "self", "own published paper", "rules")
         reason = (

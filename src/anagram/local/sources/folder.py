@@ -130,6 +130,7 @@ class FolderConnector(Connector):
         self.chunk_size = chunk_size
         self.exclude = tuple(sorted({e.strip("/") for e in exclude if e.strip("/")}))
         self.ignored_dirs = IGNORED_DIRS | ignored_dirs
+        self._ignored_dirs_fold = frozenset(d.casefold() for d in self.ignored_dirs)
 
     def config(self) -> dict:
         cfg = {"kind": self.kind, "root": str(self.root)}
@@ -143,8 +144,8 @@ class FolderConnector(Connector):
         keep = sorted(
             d
             for d in dirnames
-            if d not in self.ignored_dirs
-            and not (d == "env" and (base / d / "pyvenv.cfg").is_file())
+            if d.casefold() not in self._ignored_dirs_fold
+            and not (d.casefold() == "env" and (base / d / "pyvenv.cfg").is_file())
         )
         if not self.exclude:
             return keep

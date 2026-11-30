@@ -72,31 +72,53 @@ def _items_fingerprint(items, *, default_scope: str | None = None) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
-def _private_items(idx: LocalIndex, policy: TrustPolicy) -> set[str]:
+def _private_items(
+    idx: LocalIndex,
+    policy: TrustPolicy,
+    *,
+    candidate_ids: set[str] | None = None,
+) -> set[str]:
     """Return live `sid:key` IDs currently `private` (in `TrustPolicy`) or
     `confidential` / third-party (in `LocalIndex`) so `scrub_pack_readings()`
-    immediately drops readings backed by them on the next upload."""
-    all_items = idx.items(present_only=False)
-    versions: list[tuple[Any, int]] = []
-    for view in all_items:
-        ver = idx.current_version(view.source_id, view.key)
-        if ver is not None:
-            versions.append((view, int(ver["id"])))
-    if not versions:
-        return set()
-    vids = [vid for _, vid in versions]
-    bucket_map = buckets_of(idx, vids)
+    and archive sync immediately drop readings/cards backed by them on upload.
+
+    When `candidate_ids` is supplied (from `EnclaveMatching.basis_item_ids()`),
+    only those referenced items are inspected instead of scanning the full index."""
+    versions: list[tuple[str, str, int]] = []
     out: set[str] = set()
-    for view, vid in versions:
+    if candidate_ids is not None:
+        if not candidate_ids:
+            return set()
+        for basis_id in candidate_ids:
+            sid, sep, key = basis_id.partition(":")
+            if not sep or not sid or not key:
+                continue
+            ver = idx.current_version(sid, key)
+            if ver is not None:
+                versions.append((sid, key, int(ver["id"])))
+            else:
+                tier = policy.item_tier(sid, key, third_party=False)
+                if not tier_at_least(tier, TRUST_DISCOVERABLE):
+                    out.add(basis_id)
+    else:
+        for view in idx.items(present_only=False):
+            ver = idx.current_version(view.source_id, view.key)
+            if ver is not None:
+                versions.append((view.source_id, view.key, int(ver["id"])))
+    if not versions:
+        return out
+    vids = [vid for _, _, vid in versions]
+    bucket_map = buckets_of(idx, vids)
+    for sid, key, vid in versions:
         ib = bucket_map.get(vid)
         third_party = idx.is_third_party(vid)
-        tier = policy.item_tier(view.source_id, view.key, third_party=third_party)
+        tier = policy.item_tier(sid, key, third_party=third_party)
         if (
             third_party
             or (ib is not None and ib.bucket == "confidential")
             or not tier_at_least(tier, TRUST_DISCOVERABLE)
         ):
-            out.add(f"{view.source_id}:{view.key}")
+            out.add(f"{sid}:{key}")
     return out
 
 
@@ -315,8 +337,8 @@ class EnclaveUI:
             policy = _trust_policy(c, idx)
             c.enclave.sync_trust_policy(policy.subjects("deny"))
             items = lens_items(idx, policy=policy)
-            published = {i.id for i in items if i.published}
             default_scope = c.enclave.default_scope()
+            published = {i.id for i in items if i.published} if default_scope == "both" else set()
             cache = SqliteLensCache(idx.store, clock=ui.clock)
             view = ProfileLens(model, ui.embedder, answers=cache).view(
                 items,
@@ -352,7 +374,7 @@ class EnclaveUI:
             fp = _items_fingerprint(items, default_scope=default_scope)
             if fp == c.enclave.ambient_fingerprint():
                 return None
-            published = {i.id for i in items if i.published}
+            published = {i.id for i in items if i.published} if default_scope == "both" else set()
             cache = SqliteLensCache(idx.store, clock=ui.clock)
             view = ProfileLens(model, ui.embedder, answers=cache).view(
                 items,
@@ -415,7 +437,11 @@ class EnclaveUI:
             if on:
                 policy = _trust_policy(c, idx)
                 c.enclave.sync_trust_policy(policy.subjects("deny"))
-                return c.enclave.turn_on(private_items=_private_items(idx, policy))
+                return c.enclave.turn_on(
+                    private_items=lambda: _private_items(
+                        idx, policy, candidate_ids=c.enclave.basis_item_ids()
+                    )
+                )
             return c.enclave.turn_off()
 
     def set_weekly_cap(self, value: object) -> dict:
@@ -426,7 +452,11 @@ class EnclaveUI:
         with self.ui.session(index=True) as (c, idx):
             policy = _trust_policy(c, idx)
             c.enclave.sync_trust_policy(policy.subjects("deny"))
-            return c.enclave.run(private_items=_private_items(idx, policy))
+            return c.enclave.run(
+                private_items=lambda: _private_items(
+                    idx, policy, candidate_ids=c.enclave.basis_item_ids()
+                )
+            )
 
     def answer(self, proposal: str, choice: str, card: dict | None) -> dict:
         with self.ui.session() as c:
@@ -441,7 +471,11 @@ class EnclaveUI:
                 if c.enclave.settings() and c.enclave.status()["enrolled"]:
                     policy = _trust_policy(c, idx)
                     c.enclave.sync_trust_policy(policy.subjects("deny"))
-                    c.enclave.run(private_items=_private_items(idx, policy))
+                    c.enclave.run(
+                        private_items=lambda: _private_items(
+                            idx, policy, candidate_ids=c.enclave.basis_item_ids()
+                        )
+                    )
                     self.ui.publish("enclave.changed", {})
         except UIError:
             pass

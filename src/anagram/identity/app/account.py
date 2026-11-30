@@ -11,6 +11,7 @@ from anagram.core.canonical import CanonicalError, canonical_json, loads
 from anagram.core.crypto.hashing import TAG_SIGN_KEY_POSSESSION, new_salt
 from anagram.core.crypto.signing import verify
 from anagram.core.errors import ClientError, FormatError
+from anagram.core.keyvalue import JsonKeys
 from anagram.core.nodeapi import NodeHTTPError
 from anagram.core.signed import b64url, unb64url
 from anagram.identity.app.browsers import Browser, LoopbackBrowser, pkce
@@ -172,7 +173,28 @@ class Account:
             key=self.device.device_key(),
             orcid_commitment=state.orcid_commitment,
         )
-        return self.device.http.call("PUT", "/me/identity", {"record": record}, auth=True)
+        out = self.device.http.call("PUT", "/me/identity", {"record": record}, auth=True)
+        self._cache_profile(display_name=display_name)
+        return out
+
+    def _cache_profile(self, *, display_name: str | None = None, email: str | None = None) -> None:
+        keys = JsonKeys(self.device.vault, "account/")
+        cur = keys.load("profile")
+        doc: dict[str, str] = dict(cur) if isinstance(cur, dict) else {}
+        if isinstance(display_name, str) and display_name.strip():
+            doc["display_name"] = display_name.strip()
+        if isinstance(email, str) and "@" in email:
+            doc["email"] = email.strip().lower()
+        if doc and doc != cur:
+            keys.dump("profile", doc)
+
+    def cached_profile(self) -> dict[str, str]:
+        """Locally cached `{display_name, email}` from prior `whoami()` /
+        `set_identity()` calls. Performs no network I/O."""
+        cur = JsonKeys(self.device.vault, "account/").load("profile")
+        if not isinstance(cur, dict):
+            return {}
+        return {str(k): str(v) for k, v in cur.items() if isinstance(v, str)}
 
     def logout(self) -> None:
         """End the session on the node and remove it from this device."""
@@ -188,6 +210,11 @@ class Account:
         info["node"] = self.device.config["node"]["url"]
         info["node_key"] = self.device.identity_config()["node_key"]
         info["this_device"] = self.device.my_device()
+        ident = info.get("identity")
+        self._cache_profile(
+            display_name=ident.get("display_name") if isinstance(ident, dict) else None,
+            email=info.get("email") if isinstance(info.get("email"), str) else None,
+        )
         return info
 
     # ---------------------------------------------------- recovery kit

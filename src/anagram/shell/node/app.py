@@ -133,7 +133,14 @@ def _mount_enclave(app: FastAPI, identity, subject_of, relay, parts: NodeEnclave
         app.include_router(control_router(parts.chain))
     if relay is not None:
         member = Depends(member_check(identity, subject_of))
+
+        def relay_key(request: Request) -> str:
+            subj = getattr(request.state, "member_subject", None)
+            if isinstance(subj, str) and subj:
+                return subj
+            return request.client.host if request.client is not None else "unknown"
+
         app.include_router(
-            enclave_router(relay, network_info=network_info),
+            enclave_router(relay, network_info=network_info, key_fn=relay_key),
             dependencies=[member],
         )

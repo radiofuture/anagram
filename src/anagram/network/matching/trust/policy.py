@@ -64,7 +64,45 @@ def check_cloud(profile: str, cloud: JsonObject, cpu: JsonObject, production: bo
     raise Refused(NOT_CLOUD_BOUND, f"{profile} evidence names no cloud")
 
 
-def check_policy(profile: str, cpu: JsonObject, gpu: JsonObject | None) -> None:
+GCP_GPU_CC_FEATURES = ("SPT", "PPCIE")
+GCP_GPU_HWMODEL_PREFIX = "GCP_NVIDIA_"
+
+
+def _check_gcp_gpu_policy(gpu: JsonObject, reference: JsonObject | None) -> None:
+    if gpu.get("cc_feature") not in GCP_GPU_CC_FEATURES:
+        raise Refused("policy_refused", "gpu cc_feature")
+    hwmodels = gpu.get("hwmodels")
+    if (
+        not isinstance(hwmodels, list)
+        or not hwmodels
+        or not all(
+            isinstance(model, str) and model.startswith(GCP_GPU_HWMODEL_PREFIX)
+            for model in hwmodels
+        )
+    ):
+        raise Refused("policy_refused", "gpu hwmodels")
+    if isinstance(reference, dict) and "gpu_hwmodels" in reference:
+        pinned = reference["gpu_hwmodels"]
+        if (
+            not isinstance(pinned, list)
+            or not pinned
+            or not all(
+                isinstance(model, str) and model.startswith(GCP_GPU_HWMODEL_PREFIX)
+                for model in pinned
+            )
+            or sorted(set(hwmodels)) != sorted(set(pinned))
+        ):
+            raise Refused("policy_refused", "gpu hwmodels pin")
+
+
+def check_policy(
+    profile: str,
+    cpu: JsonObject,
+    gpu: JsonObject | None,
+    *,
+    reference: JsonObject | None = None,
+    require_gcp_gpu_claims: bool = True,
+) -> None:
     """Rule 3: the policy bits that the profile's evidence shows."""
     if cpu.get("debug") is not False or cpu.get("migratable") is not False:
         raise Refused("policy_refused", "cpu")
@@ -87,3 +125,5 @@ def check_policy(profile: str, cpu: JsonObject, gpu: JsonObject | None) -> None:
             raise Refused("image_not_stable")
         if cpu.get("cmd_override") != [] or cpu.get("env_override") != {}:
             raise Refused("launch_override")
+        if gpu is not None and require_gcp_gpu_claims:
+            _check_gcp_gpu_policy(gpu, reference)

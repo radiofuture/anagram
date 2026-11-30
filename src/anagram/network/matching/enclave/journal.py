@@ -64,11 +64,21 @@ class Journal:
     blobs: MutableMapping[str, bytes] = field(default_factory=dict)  # host storage (Tier-2 blobs)
     seal: Callable[[int, bytes], bytes] = _same
     unseal: Callable[[int, bytes], bytes] = _same
+    archive_refs: dict[int, dict[str, int]] = field(default_factory=dict)
+
+    def record_archive_refs(self, counter: int, refs: dict[str, int] | None = None) -> None:
+        """Cache Tier-2 archive refs written into epoch `counter` so `cosign()`
+        avoids re-decrypting full snapshots."""
+        self.archive_refs[counter] = (
+            dict(refs) if refs is not None else _ledger_archives(self.ledger)
+        )
 
     def epoch(self) -> tuple[int, bytes]:
         """Write the snapshot of the next epoch. Return (counter, stored bytes)."""
+        refs = _ledger_archives(self.ledger)
         stored = self.seal(self.counter, canonical_json(self.ledger.to_json()))
         self.snapshots[self.counter] = stored
+        self.archive_refs[self.counter] = refs
         self.counter += 1
         return self.counter - 1, stored
 
@@ -83,6 +93,15 @@ class Journal:
             return None
         return _json_archives(obj) if isinstance(obj, dict) else None
 
+    def _epoch_archives(self, counter: int) -> dict[str, int] | None:
+        cached = self.archive_refs.get(counter)
+        if cached is not None:
+            return cached
+        refs = self._snapshot_archives(counter)
+        if refs is not None:
+            self.archive_refs[counter] = refs
+        return refs
+
     def cosign(self, counter: int) -> None:
         """A cosigned checkpoint holds the epoch `counter`."""
         if counter >= self.counter:
@@ -90,18 +109,20 @@ class Journal:
         self.cosigned = max(self.cosigned, counter)
         for old in [c for c in self.snapshots if c < self.cosigned]:
             del self.snapshots[old]
+        for old in [c for c in self.archive_refs if c < self.cosigned]:
+            del self.archive_refs[old]
         self._gc_blobs_on_cosign()
 
     def _gc_blobs_on_cosign(self) -> None:
         if not self.blobs or self.cosigned < 0:
             return
-        committed = self._snapshot_archives(self.cosigned)
+        committed = self._epoch_archives(self.cosigned)
         if committed is None:
             return
         pending = [
             refs
             for c in sorted(self.snapshots)
-            if c > self.cosigned and (refs := self._snapshot_archives(c)) is not None
+            if c > self.cosigned and (refs := self._epoch_archives(c)) is not None
         ]
         ArchiveStore(self.blobs).gc_after_cosign(committed, _ledger_archives(self.ledger), pending)
 
@@ -114,7 +135,7 @@ class Journal:
         if keep_pending:
             for c in sorted(self.snapshots):
                 if c > self.cosigned:
-                    refs = self._snapshot_archives(c)
+                    refs = self._epoch_archives(c)
                     if refs is not None:
                         keep_pairs.update(refs.items())
         ArchiveStore(self.blobs).gc_after_restart(keep_pairs)
@@ -126,11 +147,17 @@ class Journal:
         cosigned."""
         if self.cosigned < 0:
             self.ledger = Ledger()
+            self.archive_refs.clear()
         else:
             raw = self.unseal(self.cosigned, self.snapshots[self.cosigned])
             self.ledger = Ledger.from_json(loads_canonical(raw))
+            for old in [c for c in self.archive_refs if c < self.cosigned]:
+                del self.archive_refs[old]
+            self.archive_refs[self.cosigned] = _ledger_archives(self.ledger)
         if not keep_pending:
             for later in [c for c in self.snapshots if c > self.cosigned]:
                 del self.snapshots[later]
+            for later in [c for c in self.archive_refs if c > self.cosigned]:
+                del self.archive_refs[later]
         self.gc_blobs_on_restart(keep_pending=keep_pending)
         self.counter = self.cosigned + 1

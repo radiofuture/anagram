@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import base64
 import copy
-from collections.abc import Callable
+import hashlib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from anagram.core.canonical import JsonObject
+from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto.signing import SigningKey
 from anagram.network.formats import credential as cred
 from anagram.network.formats import enclave as m
@@ -23,6 +24,7 @@ from anagram.network.formats.roster import Network
 from anagram.network.formats.strict import Refused
 from anagram.network.matching.enclave.archive import ArchiveStore
 from anagram.network.matching.enclave.funnel import (
+    SCORE_SCALE,
     ComputedSweep,
     MayProposeSnapshot,
     PackMatch,
@@ -169,6 +171,129 @@ class Matching:
             ):
                 vectors.purge_subject(s)
 
+    def prepare_prejudge(
+        self,
+        ledger: Ledger,
+        now: int,
+        day: int,
+        journal_ref: object,
+        prejudged_state: Mapping[str, tuple[str, str]],
+        *,
+        state_gen: int = 0,
+    ) -> tuple[SweepPlan, str] | None:
+        """Capture an immutable `SweepPlan` for off-lock pre-judging when at
+        least one live changed subject has not yet been pre-judged against the
+        current live peer set."""
+        live_parties = {
+            s: p for s in ledger.subjects if (p := self.party(ledger, s, now)) is not None
+        }
+        if len(live_parties) < 2:
+            return None
+        live_digests = {s: line_digest(p.pack, p.archive_root) for s, p in live_parties.items()}
+        peer_fp = _peer_fingerprint(live_parties, live_digests)
+        pending_changed = frozenset(
+            s
+            for s in live_parties
+            if ledger.subjects[s].changed and prejudged_state.get(s) != (live_digests[s], peer_fp)
+        )
+        if not pending_changed:
+            return None
+        snap_parties = {
+            s: Party(
+                p.subject,
+                p.pid,
+                copy.deepcopy(p.node),
+                copy.deepcopy(p.pack),
+                archive_root=p.archive_root,
+            )
+            for s, p in live_parties.items()
+        }
+        decided = {k: list(v) for k, v in ledger.decided.items()}
+        vector_snapshot = (
+            self.vector_index.snapshot()
+            if self.vector_index is not None
+            else VectorIndexSnapshot(None, {}, None)
+        )
+        plan = SweepPlan(
+            day=day,
+            now=now,
+            journal_ref=journal_ref,
+            ledger_ref=ledger,
+            state_gen=state_gen,
+            parties=snap_parties,
+            changed=pending_changed,
+            digests=live_digests,
+            decided=decided,
+            may_propose=MayProposeSnapshot.from_ledger(ledger),
+            vector_snapshot=vector_snapshot,
+        )
+        return plan, peer_fp
+
+    def commit_prejudge(
+        self,
+        ledger: Ledger,
+        plan: SweepPlan,
+        computed: ComputedSweep,
+        live_now: int,
+    ) -> set[str]:
+        """Fence-commit off-lock pre-judge results into `ledger.decided` and
+        `ledger.prejudged` without ever creating proposals, writing slot
+        batches, or clearing `s.changed`. Returns the subset of `plan.changed`
+        that completed cleanly without retry or mid-flight mutation."""
+        self.purge_erased_vectors(ledger, plan)
+        live_parties = {
+            s: p for s in ledger.subjects if (p := self.party(ledger, s, live_now)) is not None
+        }
+        live_digests = {s: line_digest(p.pack, p.archive_root) for s, p in live_parties.items()}
+
+        def _party_unchanged(s: str) -> bool:
+            live = live_parties.get(s)
+            snap = plan.parties.get(s)
+            if live is None or snap is None:
+                return False
+            return (
+                live_digests[s] == plan.digests[s]
+                and live.node == snap.node
+                and live.pid == snap.pid
+            )
+
+        def _still_matching(a: str, b: str, digests: list[str]) -> bool:
+            return (
+                _party_unchanged(a)
+                and _party_unchanged(b)
+                and [live_digests[a], live_digests[b]] == digests
+            )
+
+        for a, b, digests in computed.decided_updates:
+            if _still_matching(a, b, digests):
+                ledger.decided[pair_key(a, b)] = digests
+
+        for a, b, digests, kind, reasons, score in computed.mutual:
+            if not _still_matching(a, b, digests):
+                continue
+            pa, pb = live_parties[a], live_parties[b]
+            if not (
+                eligible(pa, pb)
+                and both_allow(pa, pb, kind)
+                and ledger.may_propose(a, b, kind, live_now)
+            ):
+                continue
+            ledger.prejudged[pair_key(a, b, kind)] = {
+                "a": a,
+                "b": b,
+                "digests": digests,
+                "kind": kind,
+                "nodes": {a: pa.node_id, b: pb.node_id},
+                "pids": {a: pa.pid, b: pb.pid},
+                "reasons": reasons,
+                "score": round(score * SCORE_SCALE),
+            }
+
+        live_rows = [row for a, b, digests, row in computed.rows if _still_matching(a, b, digests)]
+        ledger.count("judge_disagreements", computed.disagreements)
+        ledger.count("decision_rows", len(live_rows))
+        return {s for s in plan.changed if s not in computed.retry_subjects and _party_unchanged(s)}
+
     def commit_sweep(
         self,
         ledger: Ledger,
@@ -226,6 +351,8 @@ class Matching:
             nodes = {s: live_parties[s].node_id for s in (a, b)}
             ready.append(Proposal(a, b, kind, reasons, nodes, score))
 
+        fresh = {(p.a, p.b, p.kind) for p in ready}
+        ready += self.match.consume_prejudged(ledger, live_parties, plan.now, fresh)
         ready += self.match.waiting(
             ledger, live_parties, plan.now, {(p.a, p.b, p.kind) for p in ready}
         )
@@ -318,6 +445,12 @@ class Matching:
             nodes.setdefault(s.node, {})[address] = base64.b64encode(sealed).decode("ascii")
         entries = {n: [[a, v[a]] for a in sorted(v)] for n, v in nodes.items()}
         ledger.store_batch(day, counter, entries)
+
+
+def _peer_fingerprint(parties: Mapping[str, Party], digests: Mapping[str, str]) -> str:
+    """Compact deterministic fingerprint of the current live peer set."""
+    rows = [[s, digests[s], parties[s].node_id, parties[s].pid] for s in sorted(parties)]
+    return hashlib.sha256(canonical_json(rows)).hexdigest()
 
 
 def _reveal_item(ledger: Ledger, pair_id: str, me: Party, peer: Party) -> JsonObject:

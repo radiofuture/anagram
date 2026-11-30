@@ -63,6 +63,8 @@ _RSA_SHA256_ALG = bytes.fromhex("300d06092a864886f70d01010b0500")
 MAX_TOKEN = 64 * 1024
 TCB_REQUIRED = ("swversion", "tcb_evaluation_data_number", "tcb_status")
 REFERENCE_FIELDS = ("args", "env", "gpu", "hwmodel", "image_digest", "restart_policy", "swname")
+GPU_CC_FEATURES = ("SPT", "PPCIE")
+GPU_HWMODEL_PREFIX = "GCP_NVIDIA_"
 
 _B64URL = re.compile(r"\A[A-Za-z0-9_-]*\Z")
 _DIGITS = re.compile(r"\A[0-9]{1,9}\Z")

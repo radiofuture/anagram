@@ -48,6 +48,7 @@ import httpx
 
 from anagram.core.canonical import JsonObject, canonical_json
 from anagram.core.crypto import hpke
+from anagram.core.crypto.hashing import tagged_hash
 from anagram.core.crypto.signing import SigningKey
 from anagram.core.errors import ClientError
 from anagram.core.keyvalue import JsonKeys, KeyValue
@@ -121,8 +122,18 @@ MAX_DISCOVER_BYTES = 64 * 1024
 KEEP_DAYS = 30  # items and receipts on the screen (a proposal lives 22 days at most)
 KNOWN_GAP = 6 * DAY  # spec/pack.md 9.3: at most one known upload per 6 days
 KNOWN_MAX_TAGS = packs.KNOWN_MAX_ENTRIES  # 5,000
+JITTER_MAX_MINUTES = 720  # 00:00..12:00 UTC daily offset (finishes well before 23:00 UTC cut)
+TAG_DAILY_JITTER = "anagram/v1/enclave/daily-jitter"
 _HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 NOT_SET_UP = "Matching through the network enclave is not set up in this app."
+
+
+def daily_jitter_minute(subject_key: bytes, day: int) -> int:
+    """Deterministic per-device, per-UTC-day offset minute in `0..720`
+    (spec/pack.md 8) so automated daily traffic spreads across the first
+    12 hours of each UTC day and finishes well before the 23:00 UTC cut."""
+    digest = tagged_hash(TAG_DAILY_JITTER, subject_key + day.to_bytes(8, "big"))
+    return int.from_bytes(digest[:4], "big") % (JITTER_MAX_MINUTES + 1)
 
 
 class EnclaveNotSetUp(ClientError):
@@ -1917,10 +1928,20 @@ class EnclaveMatching:
         self,
         *,
         private_items: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+        use_jitter: bool = False,
     ) -> JsonObject:
         """The work of the day: the upload (once a UTC day), today's slot,
-        the answers that are due, and the receipts of open requests."""
-        today = self.now() // DAY
+        the answers that are due, and the receipts of open requests.
+
+        When `use_jitter=True`, defers automated daily sends until the
+        subject's deterministic per-day offset minute (`0..720` after
+        00:00 UTC, always finishing well before 23:00 UTC)."""
+        now = self.now()
+        today = now // DAY
+        if use_jitter:
+            offset_min = daily_jitter_minute(self.person_key().public_bytes(), today)
+            if now < today * DAY + offset_min * 60:
+                return self.status()
         with self._remote() as (st, c):
             # When an archive delta upload is in flight, check its receipt before
             # planning today's next `base_seq` delta (or `old_version` resync).

@@ -203,7 +203,7 @@ Each applied archive state is written as an immutable blob keyed by
 `f"{archive_id}.{seq:012d}"` (on disk: `<snapshots>/blobs/<archive_id>.<seq:012d>.blob`):
 
 1. Serialize the sorted card list: `raw = canonical_json([cards[k] for k in sorted(cards)])`.
-2. Choose the smallest power-of-2 bucket `B` in `{4 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 128 KiB, 256 KiB, 512 KiB, 1 MiB, 2 MiB, 4 MiB}` such that `4 + len(raw) <= B`. Refuse with `too_large` if no bucket fits.
+2. Choose the smallest power-of-2 bucket `B` in `{4 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 128 KiB, 256 KiB, 512 KiB, 1 MiB, 2 MiB, 4 MiB, 8 MiB, 16 MiB}` such that `4 + len(raw) <= B`. Refuse with `too_large` if no bucket fits.
 3. Pad: `padded = u32(len(raw)) || raw || zero bytes` to exact length `B`.
 4. Build unambiguous AEAD associated data:
    ```

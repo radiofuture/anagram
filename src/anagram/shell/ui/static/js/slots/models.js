@@ -309,9 +309,7 @@ function DetectedServer({ server, onAdded }) {
     onAdded();
   };
   const emptyText =
-    server.kind === 'ollama'
-      ? t('models.ollama_empty')
-      : t('models.local_server_empty', { name: server.label });
+    server.kind === 'ollama' ? t('models.ollama_empty') : t('models.local_server_empty', { name: server.label });
   const selectLabel = t('models.local_detected_model', { name: server.label });
   return html`
     <div class="ag-local-server">

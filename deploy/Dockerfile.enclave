@@ -34,6 +34,9 @@ ARG LLAMA_CPP_PYTHON_VERSION=0.3.16
 ARG EMBED_MODEL=BAAI/bge-small-en-v1.5
 ARG EMBED_DIM=384
 ARG EMBED_MODEL_SHA256=
+ARG SCREEN_MODEL=
+ARG SCREEN_MODEL_SHA256=
+ARG SCREEN_TOP_K=12
 ARG JUDGE_MODEL=Qwen2.5-3B-Instruct-Q4_K_M
 ARG JUDGE_MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
 ARG JUDGE_MODEL_SHA256=
@@ -123,6 +126,9 @@ FROM builder-${ACCEL} AS builder
 ARG EMBED_MODEL
 ARG EMBED_DIM
 ARG EMBED_MODEL_SHA256
+ARG SCREEN_MODEL
+ARG SCREEN_MODEL_SHA256
+ARG SCREEN_TOP_K
 ARG JUDGE_MODEL_URL
 ARG JUDGE_MODEL_SHA256
 
@@ -180,6 +186,62 @@ if not want:
     print("WARNING: EMBED_MODEL_SHA256 not set; pin it for reproducible builds", file=sys.stderr)
 PY
 
+# Optional Stage-1.5 CPU ONNX cross-encoder reranker: when SCREEN_MODEL is
+# non-empty, bake into /models/screen, strip .locks/, safely materialize
+# symlinks (refusing targets outside /models/screen), and verify deterministic
+# fingerprint (failing closed on mismatch when SCREEN_MODEL_SHA256 is set).
+RUN SCREEN_MODEL="${SCREEN_MODEL}" SCREEN_MODEL_SHA256="${SCREEN_MODEL_SHA256}" SCREEN_TOP_K="${SCREEN_TOP_K}" /app/.venv/bin/python - <<'PY'
+import os, shutil, sys
+from pathlib import Path
+from anagram.models.rerank import FastReranker, RerankerError
+from anagram.network.matching.enclave.real_engines import fingerprint_model_path
+
+top_k_raw = os.environ["SCREEN_TOP_K"].strip()
+if not (top_k_raw.isascii() and top_k_raw.isdigit() and 1 <= int(top_k_raw) <= 200):
+    sys.exit(f"ERROR: SCREEN_TOP_K must be an ASCII integer in 1..200, got {top_k_raw!r}")
+screen_model = os.environ["SCREEN_MODEL"].strip()
+want = os.environ.get("SCREEN_MODEL_SHA256", "").strip()
+if not screen_model:
+    if want:
+        sys.exit("ERROR: SCREEN_MODEL_SHA256 requires non-empty SCREEN_MODEL")
+    print("screen reranker disabled (SCREEN_MODEL empty)")
+    sys.exit(0)
+
+root = Path("/models/screen")
+root.mkdir(parents=True, exist_ok=True)
+try:
+    scores = FastReranker(model=screen_model, cache_dir=root).rerank_pairs(
+        [("warmup query", "warmup document")]
+    )
+except RerankerError as exc:
+    sys.exit(f"ERROR: screen model {screen_model!r} failed: {exc}")
+if len(scores) != 1:
+    sys.exit(f"ERROR: screen model {screen_model!r} returned {len(scores)} scores on warmup")
+
+for locks_dir in sorted(root.rglob(".locks")):
+    if locks_dir.is_dir():
+        shutil.rmtree(locks_dir)
+
+resolved_root = root.resolve()
+for path in sorted(resolved_root.rglob("*")):
+    if path.is_symlink():
+        target = path.resolve(strict=True)
+        if not target.is_relative_to(resolved_root):
+            sys.exit(f"ERROR: refusing symlink escaping {resolved_root}: {path} -> {target}")
+        if not target.is_file():
+            sys.exit(f"ERROR: refusing non-file symlink in {resolved_root}: {path} -> {target}")
+        tmp = path.with_name(path.name + ".anagram-materialize")
+        shutil.copyfile(target, tmp)
+        os.replace(tmp, path)
+
+got = fingerprint_model_path(resolved_root)
+print("screen_digest:", got)
+if want and got != want:
+    sys.exit(f"ERROR: screen_digest mismatch: got {got}, expected {want}")
+if not want:
+    print("WARNING: SCREEN_MODEL_SHA256 not set; pin it for reproducible builds", file=sys.stderr)
+PY
+
 # Download and SHA-256-verify GGUF judge weights into /models/judge/model.gguf.
 RUN printf '%s' "${JUDGE_MODEL_SHA256}" | grep -Eq '^[0-9a-f]{64}$' \
         || (echo "ERROR: --build-arg JUDGE_MODEL_SHA256=<64-lowercase-hex-sha256> is required" >&2; exit 1) \
@@ -211,6 +273,8 @@ ENV ANAGRAM_ENCLAVE_JUDGE_GPU_LAYERS=-1
 FROM runtime-${ACCEL} AS final
 ARG EMBED_MODEL
 ARG EMBED_DIM
+ARG SCREEN_MODEL
+ARG SCREEN_TOP_K
 ARG JUDGE_MODEL
 ARG JUDGE_CTX
 ARG MIN_SCORE
@@ -236,6 +300,9 @@ ENV PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:
     ANAGRAM_ENCLAVE_EMBED_MODEL="${EMBED_MODEL}" \
     ANAGRAM_ENCLAVE_EMBED_DIM="${EMBED_DIM}" \
     ANAGRAM_ENCLAVE_EMBED_MODEL_PATH=/models/embed \
+    ANAGRAM_ENCLAVE_SCREEN_MODEL="${SCREEN_MODEL}" \
+    ANAGRAM_ENCLAVE_SCREEN_MODEL_PATH="${SCREEN_MODEL:+/models/screen}" \
+    ANAGRAM_ENCLAVE_SCREEN_TOP_K="${SCREEN_TOP_K}" \
     ANAGRAM_ENCLAVE_JUDGE_MODEL="${JUDGE_MODEL}" \
     ANAGRAM_ENCLAVE_JUDGE_MODEL_PATH=/models/judge/model.gguf \
     ANAGRAM_ENCLAVE_JUDGE_CTX="${JUDGE_CTX}" \
@@ -261,11 +328,18 @@ USER anagram
 WORKDIR /app
 
 # Verify baked pins, real engine env (never simulated), offline read-only embedder
-# warmup, and model fingerprints directly as UID 10001 at build time.
+# and optional screen reranker warmup, and model fingerprints directly as UID 10001 at build time.
 RUN /app/.venv/bin/python - <<'PY'
+import json
 import os
 from pathlib import Path
-from anagram.network.matching.enclave.real_engines import OnnxEmbedder, engines_from_env
+import llama_cpp
+from anagram.network.matching.enclave.real_engines import (
+    OnnxEmbedder,
+    OnnxReranker,
+    engines_from_env,
+    judge_json_schema,
+)
 from anagram.network.matching.enclave.simulated_engines import simulated_engines
 from anagram.network.matching.trust.pins import Pins
 
@@ -284,8 +358,28 @@ emb = OnnxEmbedder(
 vec = emb.embed("warmup")
 assert len(vec) == emb.dim, f"unexpected warmup dim: {len(vec)} != {emb.dim}"
 print("verified enclave engine env and offline embedder warmup:", emb.model, emb.dim)
+
+llama_cpp.LlamaGrammar.from_json_schema(
+    json.dumps(judge_json_schema(["research_fit", "method_help"])),
+    verbose=False,
+)
+print("verified llama_cpp GBNF grammar compilation for judge schema")
+
+screen_model = os.environ.get("ANAGRAM_ENCLAVE_SCREEN_MODEL", "").strip()
+if screen_model:
+    reranker = OnnxReranker(
+        model=screen_model,
+        model_path=Path(os.environ["ANAGRAM_ENCLAVE_SCREEN_MODEL_PATH"]),
+    )
+    scores = reranker.score_pairs([("warmup query", "warmup document")])
+    assert len(scores) == 1, f"unexpected screen warmup scores: {len(scores)}"
+    print("verified offline screen reranker warmup:", reranker.model)
 PY
-RUN /app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --json
+RUN if [ -n "${ANAGRAM_ENCLAVE_SCREEN_MODEL}" ]; then \
+        /app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --screen-path /models/screen --json; \
+    else \
+        /app/.venv/bin/anagram enclave fingerprint --embed-path /models/embed --judge-path /models/judge/model.gguf --json; \
+    fi
 
 EXPOSE 8790
 

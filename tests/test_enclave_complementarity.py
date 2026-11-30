@@ -449,7 +449,7 @@ def test_line_digest_tracks_readings_and_topics_safely():
 
 
 def test_judge_prompt_v2_and_order_swap_disagreement_drops_complementarity_pair():
-    assert JUDGE_PROMPT_VERSION == "coffeehouse.v2"
+    assert JUDGE_PROMPT_VERSION == "coffeehouse.v3"
     assert "vague topical overlap" in JUDGE_SYSTEM_PROMPT.lower()
     assert "complementary subproblems" in JUDGE_SYSTEM_PROMPT.lower()
     assert "negative-result bridge" in JUDGE_SYSTEM_PROMPT.lower()

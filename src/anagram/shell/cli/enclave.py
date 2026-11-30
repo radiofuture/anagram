@@ -116,13 +116,23 @@ def cmd_fingerprint(args) -> int:
     try:
         embed = fingerprint_model_path(Path(args.embed_path))
         judge = fingerprint_model_path(Path(args.judge_path))
+        screen = (
+            fingerprint_model_path(Path(args.screen_path))
+            if getattr(args, "screen_path", None)
+            else None
+        )
     except ValueError as exc:
         raise ClientError(str(exc)) from exc
     if args.json:
-        print(json.dumps({"embed": embed, "judge": judge}, indent=2, sort_keys=True))
+        payload = {"embed": embed, "judge": judge}
+        if screen is not None:
+            payload["screen"] = screen
+        print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(f"embed: {embed}")
         print(f"judge: {judge}")
+        if screen is not None:
+            print(f"screen: {screen}")
     return 0
 
 
@@ -143,6 +153,10 @@ def _release_gcp(args, op):
     ]
     if missing:
         raise ClientError(f"--profile gcp-cs requires: {', '.join(missing)}")
+    screen_model = getattr(args, "screen_model", None)
+    screen_digest = getattr(args, "screen_digest", None)
+    if (screen_model is None) != (screen_digest is None):
+        raise ClientError("--screen-model and --screen-digest must be provided together")
     try:
         raw_doc = parse_strict_json(
             Path(args.image_config).read_bytes(),
@@ -166,6 +180,8 @@ def _release_gcp(args, op):
             embed_digest=args.embed_digest,
             judge_model=args.judge_model,
             judge_digest=args.judge_digest,
+            screen_model=screen_model,
+            screen_digest=screen_digest,
             hwmodel=args.hwmodel,
             gpu=args.gpu,
             swversion=args.swversion,
@@ -191,6 +207,8 @@ def cmd_release(args) -> int:
             f"--profile {profile!r} does not match network pins profile {pins_profile!r}"
         )
     if profile == "simulated":
+        if getattr(args, "screen_model", None) or getattr(args, "screen_digest", None):
+            raise ClientError("--screen-model and --screen-digest require --profile gcp-cs")
         rel = op.release(args.answer_day, args.min_people, args.min_nodes)
     elif profile == "gcp-cs":
         rel = _release_gcp(args, op)
@@ -556,6 +574,16 @@ def _register_release_args(s) -> None:
     s.add_argument("--embed-digest", help="sha256:... fingerprint of embedder directory")
     s.add_argument("--judge-model", default=_DEFAULT_GCP_JUDGE_MODEL)
     s.add_argument("--judge-digest", help="sha256:... fingerprint of GGUF judge file")
+    s.add_argument(
+        "--screen-model",
+        default=None,
+        help="optional ONNX cross-encoder reranker model name (gcp-cs)",
+    )
+    s.add_argument(
+        "--screen-digest",
+        default=None,
+        help="sha256:... fingerprint of optional screen reranker directory (gcp-cs)",
+    )
     s.add_argument("--commit", default="0" * 40, help="40-char git commit SHA")
 
 
@@ -607,6 +635,11 @@ def _register_enclave(sub) -> None:
     fp = esub.add_parser("fingerprint", help="print exact sha256 digests of baked model weights")
     fp.add_argument("--embed-path", required=True, help="ONNX embedder model directory")
     fp.add_argument("--judge-path", required=True, help="GGUF judge model file")
+    fp.add_argument(
+        "--screen-path",
+        default=None,
+        help="optional ONNX cross-encoder reranker model directory",
+    )
     fp.add_argument("--json", action="store_true", help="output JSON")
     fp.set_defaults(func=cmd_fingerprint)
 

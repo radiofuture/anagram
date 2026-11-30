@@ -354,7 +354,7 @@ def test_context_window_reading_cap_prompt_budget_and_max_tokens_96(
     """
     _, judge_file = _make_weights(tmp_path)
     assert DEFAULT_JUDGE_CTX == 8192
-    assert MAX_JUDGE_TOKENS == 96
+    assert MAX_JUDGE_TOKENS == 224
     assert MAX_JUDGE_READINGS == 10
     assert (
         "readings, or archive cards provide a concrete benefit to Person A" in JUDGE_SYSTEM_PROMPT
@@ -475,9 +475,9 @@ def test_context_window_reading_cap_prompt_budget_and_max_tokens_96(
         http_judge.decide(sa, sb, [T])
     finally:
         http_judge.close()
-    assert http_payloads[0]["max_tokens"] == 96
+    assert http_payloads[0]["max_tokens"] == 224
 
-    # Verify max_tokens=96 passed to llama_cpp.create_chat_completion.
+    # Verify max_tokens=224 passed to llama_cpp.create_chat_completion.
     llama_kwargs: list[dict[str, object]] = []
 
     class _FakeLlama:
@@ -505,7 +505,7 @@ def test_context_window_reading_cap_prompt_budget_and_max_tokens_96(
     )
     local_judge = LlmJointJudge(model="qwen2.5:7b", model_path=judge_file)
     local_judge.decide(sa, sb, [T])
-    assert llama_kwargs[0]["max_tokens"] == 96
+    assert llama_kwargs[0]["max_tokens"] == 224
 
 
 # ---- 3. Sybil-resistant stage1_max_peers -----------------------------------

@@ -9,6 +9,7 @@
   "name": "Name",
   "orcid": "ORCID iD",
   "institution": "Institution",
+  "role": "Role",
   "lab": "Lab",
   "community": "Community",
   "change": "Edit profile",

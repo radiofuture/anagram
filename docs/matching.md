@@ -41,6 +41,35 @@ both sides say yes.
    each receives the other's contact card (name, affiliation, and how to reach
    them).
 
+## Adaptive local indexing lenses
+
+Anagram adapts how your local profile lens weighs recency, fills offer/need
+slots, and frames offers vs. needs based on the role you pick in onboarding or
+**Account → Edit profile**. This choice stays strictly on your computer—every
+member still produces the same fixed-size sealed `anagram.pack.v2` message in
+the same anonymity set.
+
+| Setting | Researcher *(default)* | Program director | Field strategist |
+| --- | --- | --- | --- |
+| Active half-life | `90d` | `60d` | `45d` |
+| Durable half-life (`tacit_skill`, `working_asset`, `published_record`) | `365d` | `240d` | `240d` |
+| Active recency window | `180d` | `120d` | `90d` |
+| Evergreen floor on `plan_or_thesis` / `synthesis_draft` offers | `0.35` *(all offers)* | `0.0` *(old theses/RFPs fade)* | `0.0` *(old tiling branches fade)* |
+| Evergreen floor on `working_asset` / `published_record` offers and `tacit_skill` / `negative_result` | `0.35` | `0.35` | `0.35` |
+| Active / evergreen offer & need slots | `5` / `5` | `7` / `3` | `8` / `2` |
+| Recent-item LLM triage quota | `50%` | `75%` | `80%` |
+| Trajectory horizon | `8` completed quarters | `4` quarters *(incl. active)* | `4` quarters *(incl. active)* |
+| Weekly time-decay ambient tick | Off | On *(ISO week)* | On *(ISO week)* |
+| Strictly-guarded pivot suppression (`superseded`) | Off | On *(`plan_or_thesis` / `synthesis_draft` only, newer date, cos ≥ `0.85`)* | On *(`plan_or_thesis` / `synthesis_draft` only, newer date, cos ≥ `0.85`)* |
+
+- **Role switches are non-blocking:** In manual mode, Network matching shows a
+  subtle banner prompting you to refresh your draft with your new lens. If you
+  have opted into ambient mode, Anagram automatically schedules a coalesced
+  background refresh.
+- **Funder-safe confidentiality:** Program directors and field strategists also
+  get automatic incoming-submission confidential screening; see
+  [Onboarding roles and funder-safe confidential screening](indexing.md#onboarding-roles-and-funder-safe-confidential-screening).
+
 ## Default rules
 
 The matching enclave enforces these defaults to keep proposals focused, private,

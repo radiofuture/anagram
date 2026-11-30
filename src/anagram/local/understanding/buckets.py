@@ -34,6 +34,7 @@ from anagram.core.timefmt import iso_seconds
 from anagram.local.index.store import loads, placeholders
 from anagram.local.sources.git import git_env
 from anagram.local.understanding import kind_rules, kinds, third_party, understand_schema
+from anagram.local.understanding.profile import personas
 
 if TYPE_CHECKING:
     from anagram.local.index.convert.base import Blob
@@ -128,6 +129,28 @@ SENSITIVE_DIRS = frozenset(
         "taxes",
         "passport",
         "ssn",
+        # Unambiguous deal-room, diligence, and third-party submission folders (all roles)
+        "data-room",
+        "data_room",
+        "dataroom",
+        "due-diligence",
+        "due_diligence",
+        "deal-flow",
+        "deal_flow",
+        "dealflow",
+        "term-sheets",
+        "term_sheets",
+        "cap-table",
+        "cap_table",
+        "pitch-decks",
+        "pitch_decks",
+        "rfp-responses",
+        "rfp_responses",
+        "fellows-applications",
+        "fellows_applications",
+        "grantee-reports",
+        "grantee_reports",
+        "nominees",
     }
 )
 SENSITIVE_FILE_TOKENS = frozenset(
@@ -153,6 +176,9 @@ SENSITIVE_FILE_TOKENS = frozenset(
         "taxes",
         "passport",
         "ssn",
+        "dataroom",
+        "dealflow",
+        "nominees",
     }
 )
 SENSITIVE_FILE_PHRASES = (
@@ -174,6 +200,59 @@ SENSITIVE_FILE_PHRASES = (
     "human_resources",
     "phi-data",
     "phi_data",
+    "data-room",
+    "data_room",
+    "due-diligence",
+    "due_diligence",
+    "deal-flow",
+    "deal_flow",
+    "term-sheets",
+    "term_sheets",
+    "cap-table",
+    "cap_table",
+    "pitch-decks",
+    "pitch_decks",
+    "rfp-responses",
+    "rfp_responses",
+    "fellows-applications",
+    "fellows_applications",
+    "grantee-reports",
+    "grantee_reports",
+)
+
+# Persona-scoped incoming-application / diligence screening for Program directors
+# and Field strategists ONLY (evaluated inside `_classify_rules()` AFTER source
+# presets so explicit user `own_work` folder overrides still apply, and never
+# applied to `researcher` so researchers' own grant applications stay `own_work`).
+FUNDER_SENSITIVE_DIRS = frozenset(
+    {
+        "applications",
+        "applicants",
+        "submissions",
+        "diligence",
+        "letters-of-intent",
+        "letters_of_intent",
+        "progress-reports",
+        "progress_reports",
+        "board-decks",
+        "board_decks",
+    }
+)
+FUNDER_SENSITIVE_FILE_TOKENS = frozenset(
+    {
+        "applications",
+        "applicants",
+        "submissions",
+        "diligence",
+    }
+)
+FUNDER_SENSITIVE_FILE_PHRASES = (
+    "letters-of-intent",
+    "letters_of_intent",
+    "progress-reports",
+    "progress_reports",
+    "board-decks",
+    "board_decks",
 )
 
 # Strictly anchored, low-false-positive secret and confidential-document content screens.
@@ -188,8 +267,19 @@ _SECRET_CONTENT_RE = re.compile(
 )
 _CONFIDENTIAL_HEADER_RE = re.compile(
     r"\b(?:NON-DISCLOSURE AGREEMENT|MUTUAL NDA|STRICTLY CONFIDENTIAL"
-    r"|ATTORNEY-CLIENT PRIVILEGED|PEER REVIEW REPORT)\b",
+    r"|ATTORNEY-CLIENT PRIVILEGED|PEER REVIEW REPORT"
+    r"|CONFIDENTIAL\s*&\s*PROPRIETARY|PROPRIETARY\s+AND\s+CONFIDENTIAL"
+    r"|DO\s+NOT\s+DISTRIBUTE|NOT\s+FOR\s+DISTRIBUTION"
+    r"|PRIVATE\s+AND\s+CONFIDENTIAL|CONFIDENTIAL\s+MEMORANDUM)\b",
     re.IGNORECASE,
+)
+_FUNDER_SUBMISSION_HEADER_RE = re.compile(
+    r"\b(?:GRANT\s+APPLICATION|LETTER\s+OF\s+INQUIRY|PITCH\s+DECK)\b",
+    re.IGNORECASE,
+)
+_FUNDER_APPLICANT_FIELD_RE = re.compile(
+    r"(?im)^\s*(?:\*{1,2})?(APPLICANT|SUBMITTED\s+BY|PRINCIPAL\s+INVESTIGATOR"
+    r"|SUBMITTED\s+TO)(?:\*{1,2})?\s*:\s*(.+?)\s*$"
 )
 
 READING_DIRS = frozenset(
@@ -242,7 +332,9 @@ _BIBLIOGRAPHY_HEADING_RE = re.compile(
 )
 _NAME_TITLES = frozenset({"dr", "prof", "professor", "mr", "ms", "mrs"})
 _NAME_TOKEN_RE = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
-_PLAN_PATH_WORDS = frozenset({"plan", "plans", "proposal", "grant", "aims", "roadmap", "thesis"})
+_PLAN_PATH_WORDS = frozenset(
+    {"plan", "plans", "proposal", "grant", "aims", "roadmap", "thesis", "strategy", "rfp", "tiling"}
+)
 _DRAFT_EXT = frozenset({"pptx", "ppt", "odp", "tex"})
 
 
@@ -315,6 +407,99 @@ def _is_sensitive_path(dirs: list[str], fname: str) -> bool:
         return True
     tokens = {t for t in re.split(r"[^a-z0-9]+", stem) if t}
     return bool(tokens & SENSITIVE_FILE_TOKENS)
+
+
+def _is_funder_sensitive_path(dirs: list[str], fname: str) -> bool:
+    """Persona-scoped incoming-application / diligence path check (Program
+    director and Field strategist only)."""
+    if any(d in FUNDER_SENSITIVE_DIRS for d in dirs):
+        return True
+    stem = PurePosixPath(fname).stem.lower()
+    if any(phrase in stem for phrase in FUNDER_SENSITIVE_FILE_PHRASES):
+        return True
+    tokens = {t for t in re.split(r"[^a-z0-9]+", stem) if t}
+    return bool(tokens & FUNDER_SENSITIVE_FILE_TOKENS)
+
+
+def _name_matches_applicant_value(name: str, value: str) -> bool:
+    """True when `name` matches an explicit Applicant/PI/Submitted-by field."""
+    tokens = [t for t in _NAME_TOKEN_RE.findall(name) if t.casefold() not in _NAME_TITLES]
+    if len(tokens) < 2:
+        return False
+    first, last = tokens[0], tokens[-1]
+    first_re, last_re = re.escape(first), re.escape(last)
+    full_patterns = (
+        rf"\b{first_re}\b[^.\n]{{0,25}}\b{last_re}\b",
+        rf"\b{last_re}\b,\s*\b{first_re}\b",
+    )
+    if any(re.search(pat, value, re.IGNORECASE) is not None for pat in full_patterns):
+        return True
+    initial_upper = re.escape(first[0].upper())
+    last_cap = f"(?:{re.escape(last[0].upper() + last[1:])}|{re.escape(last.upper())})"
+    initial_patterns = (
+        rf"\b{initial_upper}\.\s*(?:[^\W\d_]\.\s*)?{last_cap}\b",
+        rf"\b{last_cap}\b,\s*{initial_upper}\.",
+    )
+    return any(re.search(pat, value) is not None for pat in initial_patterns)
+
+
+def _is_funder_incoming_content(
+    markdown: str,
+    title: str | None,
+    *,
+    owner_names: frozenset[str],
+) -> bool:
+    """Persona-scoped screen for incoming grant applications, letters of
+    inquiry, pitch decks, and explicit Applicant/PI/Submitted-by/Submitted-to
+    headers.
+
+    - If an explicit applicant/author field (`APPLICANT:`, `SUBMITTED BY:`,
+      `PRINCIPAL INVESTIGATOR:`) matches `owner_names`, allow `own_work`.
+    - Otherwise (names someone else, or `owner_names` is empty), fail closed to
+      `confidential`.
+    - If only `SUBMITTED TO:` is present, strip the recipient line before
+      checking `owner_names` against the author header so an application
+      addressed *to* the owner still fails closed to `confidential`.
+    """
+    if not markdown and not title:
+        return False
+    head = markdown[:4000]
+    header = f"{title or ''}\n{head}"
+    author_values: list[str] = []
+    has_submitted_to = False
+    for match in _FUNDER_APPLICANT_FIELD_RE.finditer(head):
+        label = " ".join(match.group(1).upper().split())
+        val = match.group(2).strip()
+        if label == "SUBMITTED TO":
+            has_submitted_to = True
+        else:
+            author_values.append(val)
+    if author_values:
+        if owner_names and any(
+            _name_matches_applicant_value(name, val)
+            for name in owner_names
+            for val in author_values
+        ):
+            return False
+        return True
+    if has_submitted_to:
+        if owner_names:
+            stripped_lines = [
+                ln
+                for ln in _author_block(_strip_bibliography(markdown)).splitlines()
+                if not re.match(r"^\s*(?:\*{1,2})?SUBMITTED\s+TO(?:\*{1,2})?\s*:", ln, re.I)
+            ]
+            block = "\n".join(stripped_lines)
+            if any(_name_matches_author_block(name, block) for name in owner_names):
+                return False
+        return True
+    if _FUNDER_SUBMISSION_HEADER_RE.search(header) is not None:
+        if owner_names and markdown:
+            block = _author_block(_strip_bibliography(markdown))
+            if any(_name_matches_author_block(name, block) for name in owner_names):
+                return False
+        return True
+    return False
 
 
 def has_sensitive_content(markdown: str, title: str | None = None) -> bool:
@@ -734,6 +919,7 @@ def _classify_base(
     git_sources_by_repo: dict[str, str],
     foreign_path_cache: dict[str, bool],
     orcid_dois: frozenset[str],
+    funder_rules: bool = False,
 ) -> tuple[str, str, str, str]:
     """Return `(bucket, origin, reason, by)` before applying user overrides."""
     extra = row["extra"]
@@ -771,6 +957,7 @@ def _classify_base(
         git_sources_by_repo=git_sources_by_repo,
         foreign_path_cache=foreign_path_cache,
         orcid_dois=orcid_dois,
+        funder_rules=funder_rules,
     )
 
 
@@ -800,6 +987,30 @@ def _classify_paper_or_reading(
     return None
 
 
+def _classify_funder_rules(
+    row: dict,
+    *,
+    dirs: list[str],
+    fname: str,
+    owner_names: frozenset[str],
+) -> tuple[str, str, str, str] | None:
+    if _is_funder_sensitive_path(dirs, fname):
+        return (
+            "confidential",
+            "confidential_notes",
+            "incoming application or diligence folder",
+            "rules",
+        )
+    if _is_funder_incoming_content(row["markdown"], row["doc_title"], owner_names=owner_names):
+        return (
+            "confidential",
+            "received",
+            "incoming external application or pitch deck",
+            "rules",
+        )
+    return None
+
+
 def _classify_rules(
     row: dict,
     *,
@@ -811,12 +1022,19 @@ def _classify_rules(
     git_sources_by_repo: dict[str, str],
     foreign_path_cache: dict[str, bool],
     orcid_dois: frozenset[str],
+    funder_rules: bool = False,
 ) -> tuple[str, str, str, str]:
     """Path, filename, and post-enrich heuristics (when connectors did not decide)."""
     if _is_noise_name(fname, ext):
         return ("clutter", "utility", "system or temporary file", "rules")
     if _is_sensitive_path(dirs, fname):
         return ("confidential", "confidential_notes", "sensitive folder or file name", "rules")
+    if funder_rules:
+        funder_hit = _classify_funder_rules(
+            row, dirs=dirs, fname=fname, owner_names=index.owner_names
+        )
+        if funder_hit is not None:
+            return funder_hit
     if _folder_in_foreign_repo(
         row,
         index=index,
@@ -905,14 +1123,28 @@ def _load_batch(index: LocalIndex, part: list[int]) -> list[dict]:
     return out
 
 
-def buckets_of(index: LocalIndex, vids: Iterable[int]) -> dict[int, ItemBucket]:
+def buckets_of(
+    index: LocalIndex,
+    vids: Iterable[int],
+    *,
+    persona: str | None = None,
+) -> dict[int, ItemBucket]:
     """Classify each version in `vids` into its bucket, origin, and artifact
     class. Works synchronously before conversion/enrichment and refines once
-    document/kind rows exist."""
+    document/kind rows exist.
+
+    When `persona` is omitted, reads the active persona dynamically from
+    `index.get_status("persona")` so role switches take effect immediately
+    across warm indexes and MCP tools with zero re-extraction.
+    """
     unique = list(dict.fromkeys(vids))
     if not unique:
         return {}
     understand_schema.ensure(index.store)
+    effective_persona = (
+        personas.check_persona(persona) if persona is not None else personas.persona_of(index)
+    )
+    funder_rules = personas.policy_for(effective_persona).funder_confidential_rules
     out: dict[int, ItemBucket] = {}
     foreign_cache: dict[str, bool] = {}
     git_sources_by_repo = _git_sources_by_repo(index) if index.owner_emails else {}
@@ -928,6 +1160,7 @@ def buckets_of(index: LocalIndex, vids: Iterable[int]) -> dict[int, ItemBucket]:
                 git_sources_by_repo=git_sources_by_repo,
                 foreign_path_cache=foreign_path_cache,
                 orcid_dois=orcid_dois,
+                funder_rules=funder_rules,
             )
             ac = _artifact_class(
                 origin=origin,
@@ -960,9 +1193,9 @@ def buckets_of(index: LocalIndex, vids: Iterable[int]) -> dict[int, ItemBucket]:
     return out
 
 
-def bucket_of(index: LocalIndex, vid: int) -> ItemBucket:
+def bucket_of(index: LocalIndex, vid: int, *, persona: str | None = None) -> ItemBucket:
     """The bucket classification of one version."""
-    return buckets_of(index, [vid])[vid]
+    return buckets_of(index, [vid], persona=persona)[vid]
 
 
 def set_bucket_override(

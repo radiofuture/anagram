@@ -85,6 +85,52 @@ You are always in control of how your files are sorted:
   **Confidential** also updates your signed local `TrustPolicy` automatically so
   the confidential hard wall takes effect immediately.
 
+### Onboarding roles and funder-safe confidential screening
+
+Different roles have different confidentiality boundaries and different work
+cadences. During onboarding (and anytime in **Account → Edit profile**), you can
+choose one of three **100% local** roles — your role never leaves your computer
+and never changes the sealed matching wire format (`anagram.pack.v2`) or
+anonymity sets:
+
+- **Researcher** *(default)*: treats your own grant applications, proposals, and
+  `submissions/` folders as **Your work**, while keeping durable methods,
+  assays, datasets, and negative results active for years.
+- **Program director**: adapts local indexing for shifting funding theses, open
+  RFPs, and diligence workflows, and automatically quarantines incoming grant
+  applications, letters of inquiry, pitch decks, and diligence folders into
+  **Confidential**.
+- **Field strategist**: uses the fastest refresh cadence for evolving gap maps,
+  tiling trees, feasibility hypotheses, and adoption-quorum work, with the same
+  incoming-submission confidential safeguards.
+
+Confidential screening is split into two layers so researchers never hit false
+positives on their own grants while funders and strategists stay protected:
+
+- **Global secrecy rules (all roles):** Unambiguous legal and deal-room markers
+  always route to **Confidential**, including headers (`CONFIDENTIAL &
+  PROPRIETARY`, `PROPRIETARY AND CONFIDENTIAL`, `DO NOT DISTRIBUTE`, `NOT FOR
+  DISTRIBUTION`, `PRIVATE AND CONFIDENTIAL`, `CONFIDENTIAL MEMORANDUM`, NDA /
+  peer-review / attorney-client headers) and folders (`data-room/`,
+  `due-diligence/`, `deal-flow/`, `term-sheets/`, `cap-table/`, `pitch-decks/`,
+  `rfp-responses/`, `fellows-applications/`, `grantee-reports/`, `nominees/`).
+- **Role-scoped incoming-submission rules (`Program director` & `Field strategist`):**
+  Evaluated *after* folder role presets so explicit **Your work** folder
+  overrides still apply. Automatically routes incoming folders (`applications/`,
+  `applicants/`, `submissions/`, `diligence/`, `letters-of-intent/`,
+  `progress-reports/`, `board-decks/`) and incoming headers (`GRANT
+  APPLICATION`, `LETTER OF INQUIRY`, `PITCH DECK`, or `APPLICANT:` /
+  `SUBMITTED BY:` / `PRINCIPAL INVESTIGATOR:` / `SUBMITTED TO:`) to
+  **Confidential** unless the author/applicant matches your own name (failing
+  closed to **Confidential** when another person is named or your owner name is
+  not configured).
+
+Switching roles mirrors the selection into `IndexStore` immediately so Library
+bucket counts, local search, Ask, and MCP assistant access re-classify already
+indexed files with zero re-extraction. See
+[Adaptive local indexing lenses](matching.md#adaptive-local-indexing-lenses)
+for the per-role decay and slot settings.
+
 ---
 
 ## Run the background helper

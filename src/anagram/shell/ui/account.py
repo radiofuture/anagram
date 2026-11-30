@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from anagram.core.errors import ClientError, FormatError
 from anagram.core.nodeapi import NodeHTTPError
 from anagram.identity.api import KIT_FILE, RecoveryKit, erase_file, parse_kit, recover, validate_ror
+from anagram.local.api import check_persona, normalize_persona, set_persona
 from anagram.shell.client import Client
 from anagram.shell.ui.errors import UIError
 
@@ -71,6 +72,7 @@ class AccountUI:
             "findable_by_orcid": bool(me.get("findable_by_orcid")),
             "name": ident.get("display_name"),
             "orcid": orcid,
+            "persona": normalize_persona(st.get("persona")),
             "setup_done": bool(st.get("kit_saved")) and (bool(ror) or bool(st.get("setup_done"))),
         }
 
@@ -81,6 +83,7 @@ class AccountUI:
         institution_name: str | None,
         lab_id: str | None = None,
         new_lab: str | None = None,
+        persona: str | None = None,
     ) -> dict:
         ui = self.ui
         name = (name or "").strip()
@@ -92,21 +95,44 @@ class AccountUI:
                 validate_ror(clean_ror)
             except FormatError as exc:
                 raise UIError(400, "Choose your institution from the list.") from exc
-        with ui.session() as c:
+        prev_persona = normalize_persona(ui.state.get("persona"))
+        if persona is not None:
+            try:
+                clean_persona = check_persona(persona.strip())
+            except ValueError as exc:
+                raise UIError(400, "Choose one of the available roles.") from exc
+        else:
+            clean_persona = prev_persona
+        persona_changed = clean_persona != prev_persona
+        with ui.session(index=True) as (c, idx):
             if new_lab:
                 lab_id = c.labs.lab_create(new_lab.strip())["lab_id"]
             c.account.set_identity(name, institution=clean_ror, lab_id=lab_id or None)
             if lab_id and "My lab" in {r["name"] for r in c.grants.ring_list()}:
                 c.grants.ring_add("My lab", [f"lab:{lab_id}"])
+            # Mirror canonical persona into L2 IndexStore status so buckets_of()
+            # dynamically reflects role switches across warm indexes & MCP tools.
+            set_persona(idx, clean_persona)
         inst_label = (
             (institution_name or ui.institutions.name(clean_ror) or clean_ror)
             if clean_ror
             else None
         )
-        ui.state.update(institution_name=inst_label, setup_done=True)
+        updates: dict[str, object] = {
+            "institution_name": inst_label,
+            "persona": clean_persona,
+            "setup_done": True,
+        }
+        if persona_changed:
+            updates["persona_draft_stale"] = True
+        ui.state.update(**updates)
         ui.people.forget()
         out = self.overview()
         ui.publish("overview.changed")
+        if persona_changed:
+            ui.publish("item.bucket", {"persona": clean_persona})
+            ui.publish("enclave.changed", {})
+            ui.enclave.trigger_ambient_refresh()
         return out
 
     def organizer_link(self) -> dict:

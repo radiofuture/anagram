@@ -535,6 +535,10 @@ function MatchingPanel({ s }) {
 
   const ambientChecked = s.on ? isAmbient || pendingAmbient : wantAmbient;
   const needsApproval = s.on && (!s.draft_approved || dirty) && !pendingAmbient;
+  const persona = s.persona || store.overview.value?.persona || 'researcher';
+  const showAmbientNudge =
+    showToggle && !ambientChecked && (persona === 'program_director' || persona === 'field_strategist');
+  const showPersonaStale = Boolean(s.persona_draft_stale) && !isAmbient;
   const statusKey =
     reach === 'inside'
       ? isAmbient
@@ -551,6 +555,20 @@ function MatchingPanel({ s }) {
     <${Section} title=${t('netmatch.panel_title')}>
       ${s.reapproval_needed && html`<${StatusLine} state="pending" text=${t('netmatch.reapproval_needed')} />`}
       ${s.on && html`<${StatusLine} state="active" text=${t(statusKey)} />`}
+      ${
+        showPersonaStale &&
+        html`
+        <div class="ag-nm-stale-banner" role="status">
+          <p class="ag-nm-stale-text">${t('netmatch.persona_draft_stale')}</p>
+          ${
+            s.can_ambient &&
+            html`
+            <${Button} kind="secondary" disabled=${draftBusy} onClick=${draftFromWork}>
+              ${t(draftBusy ? 'netmatch.drafting' : 'netmatch.persona_refresh_draft')}
+            <//>`
+          }
+        </div>`
+      }
       <${ScopeStrip}
         scope=${s.scope_summary}
         showToggle=${showToggle}
@@ -560,6 +578,7 @@ function MatchingPanel({ s }) {
         showRefresh=${!s.on}
         refreshBusy=${draftBusy}
         onRefresh=${draftFromWork} />
+      ${showAmbientNudge && html`<p class="rf-ui-help ag-nm-ambient-nudge">${t('netmatch.ambient_nudge_shifting')}</p>`}
       ${
         s.draft_mode === 'basic' &&
         html`
@@ -911,7 +930,7 @@ function Item({ item, excluded }) {
 // ------------------------------------------------------------ screen
 
 function View() {
-  const state = useResource(STATE, { topics: ['enclave.changed'] });
+  const state = useResource(STATE, { topics: ['enclave.changed', 'overview.changed'] });
   const markedRef = useRef('');
   const revealKey = (state.data.value?.cards || [])
     .filter((c) => c.kind === 'reveal')

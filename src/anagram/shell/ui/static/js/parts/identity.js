@@ -36,24 +36,39 @@ export function IdentityForm({ saveLabel, done, start, askName = true }) {
     ov.institution ? { id: ov.institution.id, label: ov.institution.name } : null,
   );
   const [picked, setPicked] = useState(false);
+  const [persona, setPersona] = useState(() => ov.persona || 'researcher');
   const [lab, setLab] = useState(null);
   const [newLab, setNewLab] = useState('');
   const [error, setError] = useState('');
   const mine = labs.data.value;
   if (mine === null) return html`<${ErrorLine} text=${labs.error.value?.message} />`;
 
+  const roleOptions = [
+    { value: 'researcher', label: t('details.role_researcher'), help: t('details.role_researcher_help') },
+    {
+      value: 'program_director',
+      label: t('details.role_program_director'),
+      help: t('details.role_program_director_help'),
+    },
+    {
+      value: 'field_strategist',
+      label: t('details.role_field_strategist'),
+      help: t('details.role_field_strategist_help'),
+    },
+  ];
   const options = [
     ...mine.map((l) => ({ value: l.id, label: l.name, help: t(l.i_lead ? 'details.lab_lead' : 'details.lab_member') })),
     { value: 'new', label: t('details.lab_new'), help: t('details.lab_new_help') },
     { value: 'later', label: t('details.lab_later'), help: t('details.lab_later_help') },
   ];
-  const choice = lab || (ov.lab ? ov.lab.id : mine.length ? mine[0].id : start || 'new');
+  const choice = lab || (ov.lab ? ov.lab.id : mine.length ? mine[0].id : start || (ov.setup_done ? 'later' : 'new'));
 
   const save = async () => {
     const body = {
       name,
       ror: institution ? institution.id : null,
       institution_name: institution ? institution.label : null,
+      persona,
     };
     if (choice === 'new') {
       if (!newLab.trim()) throw new Error(t('details.need_lab'));
@@ -61,7 +76,9 @@ export function IdentityForm({ saveLabel, done, start, askName = true }) {
     } else if (choice !== 'later') {
       body.lab_id = choice;
     }
-    await mutate('PUT', '/api/identity', body, { invalidate: ['/api/overview', '/api/labs/mine'] });
+    await mutate('PUT', '/api/identity', body, {
+      invalidate: ['/api/overview', '/api/labs/mine', '/api/enclave', '/api/buckets'],
+    });
     done();
   };
 
@@ -73,6 +90,11 @@ export function IdentityForm({ saveLabel, done, start, askName = true }) {
         <${TextInput} value=${name} onInput=${setName} autocomplete="name" />
       <//>`
     }
+    <div class="ag-group">
+      <${ChoiceGroup} legend=${t('details.role_legend')} name="persona" value=${persona} options=${roleOptions}
+        onChange=${setPersona} />
+      <p class="rf-ui-help">${t('details.role_help')}</p>
+    </div>
     <div class="ag-group">
       ${
         institution &&

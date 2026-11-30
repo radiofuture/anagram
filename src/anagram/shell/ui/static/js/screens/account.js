@@ -38,10 +38,14 @@ function Alerts({ alerts }) {
 }
 
 function Me({ ov }) {
+  const persona = ['researcher', 'program_director', 'field_strategist'].includes(ov.persona)
+    ? ov.persona
+    : 'researcher';
   return html`
     <${Section} id="me-title" title=${t('account.me_title')}>
       <${Facts} rows=${[
         [t('account.name'), ov.name || t('common.not_given')],
+        [t('account.role'), t(`details.role_${persona}`)],
         ...(ov.email ? [[t('account.email'), ov.email]] : []),
         ...(ov.orcid ? [[t('account.orcid'), ov.orcid]] : []),
         [t('account.institution'), ov.institution ? ov.institution.name : t('common.not_given')],

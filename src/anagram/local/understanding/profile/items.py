@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from anagram.local.index.store import placeholders
 from anagram.local.trust.policy import OWN_DEFAULT
 from anagram.local.understanding import buckets, kinds
+from anagram.local.understanding.profile.personas import DEFAULT_PERSONA, policy_for
 from anagram.local.understanding.profile.schema import LensItem
 
 if TYPE_CHECKING:
@@ -518,18 +519,23 @@ def select_llm_items(
     *,
     today: date | str,
     limit: int = DEFAULT_MAX_LLM_ITEMS,
+    persona: str = DEFAULT_PERSONA,
 ) -> list[LensItem]:
     """Deterministic time-stratified pre-triage for `ProfileLens` LLM calls.
 
     When `len(own_items) <= limit`, returns all items unchanged. Otherwise,
     scores items using cheap metadata and bounded text cues, then allocates
-    stratified quota across recent (<= 180d) and multi-year historical (> 180d)
-    buckets so evergreen solved problems and methods are always sampled.
+    stratified quota across recent (within `policy.active_window_days`) and
+    multi-year historical buckets using `policy.recent_triage_fraction`
+    (`50%` for `researcher`, `75%` for `program_director`, `80%` for
+    `field_strategist`).
     """
     if limit <= 0:
         return []
     if len(own_items) <= limit:
         return list(own_items)
+    policy = policy_for(persona)
+    recent_days = policy.active_window_days
     today_date = date.fromisoformat(today[:10]) if isinstance(today, str) else today
     recent: list[tuple[float, int, LensItem]] = []
     historical_by_year: dict[int, list[tuple[float, int, LensItem]]] = {}
@@ -537,7 +543,7 @@ def select_llm_items(
         score = _triage_score(item)
         day = _parse_day(item.date)
         ord_day = day.toordinal() if day is not None else 0
-        if day is not None and (today_date - day).days <= RECENT_TRIAGE_DAYS:
+        if day is not None and (today_date - day).days <= recent_days:
             recent.append((score, ord_day, item))
         else:
             year = day.year if day is not None else 0
@@ -564,7 +570,10 @@ def select_llm_items(
             break
         idx += 1
 
-    recent_target = limit - (limit // 2)
+    if policy.recent_triage_fraction == 0.5:
+        recent_target = limit - (limit // 2)
+    else:
+        recent_target = max(1, min(limit, round(limit * policy.recent_triage_fraction)))
     hist_target = limit - recent_target
     recent_take = min(len(recent), recent_target)
     hist_take = min(len(historical), hist_target)

@@ -51,8 +51,18 @@ checkpoints know immediately what belongs to you) and then refined after
 conversion and rules enrichment:
 
 - **Zotero & bibliographies** (`zotero_file`, `zotero_web`, `.csl.json`,
-  `zotero-export.json`): always sorted into **Reading** (`literature`), never
-  priority-checkpointed.
+  `zotero-export.json`): bibliographic paper entries (`zotero_item`) are always
+  sorted into **Reading** (`literature`), never priority-checkpointed. Connected
+  Zotero Web libraries (`zotero_web`) also index your own reading notes
+  (`zotero_note`) and PDF annotation comments (`zotero_annotation`) as **Your
+  work** (`own_work`), while strictly isolating highlighted excerpts copied from
+  other authors' PDFs (`annotationText`) into `context_chunk` (pure highlights
+  without your own comment are quarantined as third-party).
+- **Local `.eml` archives vs. Gmail**: Gmail unpacks qualifying attachments into
+  standalone `email_attachment` items with full third-party/forward quarantine.
+  Local `.eml` files in a watched folder stay 1-file = 1-item for fast scanning,
+  recording top-level attachment filenames in `document.meta["attachments"]` on
+  own non-forwarded messages only.
 - **Git & GitHub repositories**: inspects commit author emails and AI
   `Co-Authored-By:` trailers. Commits with an AI co-author trailer stay in
   **Your work** as `agent_directed`; collaborator commits in your repo stay in

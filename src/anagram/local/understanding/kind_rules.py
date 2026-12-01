@@ -223,6 +223,11 @@ def _metadata_guess(doc: Document | None, info: ItemInfo, dk: str) -> Guess | No
     ext = _ext(info)
     if name in NOISE_NAMES or ext in NOISE_EXT or name.startswith(("~$", ".~lock")):
         return Guess("noise", 0.95)
+    is_tp = (doc is not None and bool(doc.meta.get("third_party"))) or bool(
+        (info.extra or {}).get("third_party")
+    )
+    if ik in ("zotero_note", "zotero_annotation") and not is_tp:
+        return Guess("note", 0.95)
     if ik in REFERENCE_ITEMS or sk in REFERENCE_SOURCES or dk == "bibliography":
         return Guess("reference", 0.95)
     if ik in CODE_ITEMS or dk in ("code", "code_repo") or (ext in CODE_EXT and ext != "tex"):

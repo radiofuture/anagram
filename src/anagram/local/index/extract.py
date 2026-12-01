@@ -738,6 +738,38 @@ def _header_emails(msg: Message, header: str, limit: int = _MAX_EMAIL_RECIPIENTS
     return out
 
 
+def _attachment_names(msg: Message, limit: int = _MAX_EMAIL_RECIPIENTS) -> list[str]:
+    """Header-only scan of top-level (non-`message/*`) attachment filenames
+    without base64-decoding attachment payloads."""
+    explicit: list[str] = []
+    inline: list[str] = []
+    stack: list[tuple[Message, int]] = [(msg, 0)]
+    while stack:
+        part, depth = stack.pop()
+        if depth > 16:
+            continue
+        if part.is_multipart():
+            subparts = part.get_payload()
+            if isinstance(subparts, list):
+                for child in reversed(subparts):
+                    if isinstance(child, Message) and child.get_content_maintype() != "message":
+                        stack.append((child, depth + 1))
+            continue
+        if part.get_content_maintype() == "message":
+            continue
+        disposition = part.get_content_disposition()
+        fname = part.get_filename()
+        if not fname:
+            continue
+        if disposition == "attachment":
+            explicit.append(fname[:200])
+        elif disposition in ("inline", None):
+            ctype = (part.get_content_type() or "").lower()
+            if ctype not in ("text/plain", "text/html") and not ctype.startswith("image/"):
+                inline.append(fname[:200])
+    return (explicit + inline)[:limit]
+
+
 def extract_eml(
     data: bytes,
     name: str,
@@ -778,6 +810,10 @@ def extract_eml(
         meta["to"] = to_addrs
     if cc_addrs:
         meta["cc"] = cc_addrs
+    if not is_forwarded_email(msg):
+        att_names = _attachment_names(msg)
+        if att_names:
+            meta["attachments"] = att_names
     if subject and _REPLY_SUBJECT.match(subject):
         quoted = "\n\n".join(p for p in (subject, quoted) if p)
         meta["subject"] = ""
@@ -985,10 +1021,14 @@ def extract_json(data: bytes, name: str, media_type: str) -> Extracted:
         )
     if isinstance(obj, dict) and obj.get("schema") == "anagram.index.record.v1":
         rec = obj.get("record", {})
+        raw_text = obj.get("text", "")
+        raw_quoted = obj.get("quoted", "")
+        raw_title = obj.get("title")
         return Extracted(
-            kind=obj.get("kind", "record"),
-            title=obj.get("title"),
-            text=obj.get("text", ""),
+            kind=obj.get("kind", "record") if isinstance(obj.get("kind"), str) else "record",
+            title=raw_title if isinstance(raw_title, str) else None,
+            text=raw_text if isinstance(raw_text, str) else "",
+            quoted=raw_quoted if isinstance(raw_quoted, str) else "",
             prose=bool(obj.get("prose", False)),
             meta={"ref": rec.get("ref")} if isinstance(rec, dict) else {},
         )

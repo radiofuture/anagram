@@ -937,6 +937,8 @@ def _classify_connector(
     extra = row["extra"]
     if not index.is_own(row["source_id"]):
         return ("reading", "coauthored", "shared non-own source", "connector")
+    if ikind in ("zotero_note", "zotero_annotation"):
+        return ("own_work", "self", "Zotero note or annotation", "connector")
     if (
         skind in ("zotero_file", "zotero_web")
         or ikind == "zotero_item"

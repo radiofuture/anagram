@@ -102,10 +102,14 @@ DOCUMENT_TYPES = frozenset(
         "text/plain",
         "text/csv",
         "text/tab-separated-values",
+        "text/vtt",
+        "application/x-subrip",
         "application/x-ipynb+json",
     }
 )
 TYPES = ("documents", "all")
+_FOLDER_NAME_MAX = 120
+_CURSOR_NESTED = ("backfill", "folders", "folder_names")
 PAGE = 1000
 BATCH_BYTES = 64 * 1024 * 1024  # bytes of upserts between two cursors
 FILE_FIELDS = (
@@ -126,6 +130,36 @@ def _check_drive_id(value: object, what: str = "ID") -> str:
 
 def _quote_q(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _clean_folder_name(name: object) -> str:
+    if not isinstance(name, str):
+        return ""
+    cleaned = name.replace("/", "_").replace("\\", "_").strip()
+    return cleaned[:_FOLDER_NAME_MAX]
+
+
+def _folder_path(
+    f: dict,
+    folders: Mapping[str, str | None],
+    folder_names: Mapping[str, str],
+    root: str | None,
+) -> str:
+    """Reconstruct POSIX folder path segments for `f` (excluding My Drive root)
+    with cycle protection and bounded depth."""
+    parents = f.get("parents") or []
+    node = parents[0] if parents else None
+    segs: list[str] = []
+    visited: set[str] = set()
+    while node is not None and len(visited) < MAX_DEPTH and node not in visited:
+        visited.add(node)
+        if root is not None and node == root:
+            break
+        label = _clean_folder_name(folder_names.get(node))
+        if label:
+            segs.append(label)
+        node = folders.get(node)
+    return "/".join(reversed(segs))
 
 
 def _rfc3339_ns(value: str | None) -> int | None:
@@ -254,7 +288,9 @@ class GoogleDriveConnector(Connector):
         elif not state:
             state = self._start({"v": 1})
             yield Note(phase="first_sync")
-            yield Cursor(dict(state))
+            yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
+        else:
+            state.setdefault("folder_names", {})
         # The live step first: it is one call when nothing changed.
         try:
             yield from self._live(ctx, state)
@@ -274,13 +310,37 @@ class GoogleDriveConnector(Connector):
         state.update(self._folder_map())
         return state
 
+    def _shared_drive_names(self) -> dict[str, str]:
+        wanted = set(self.include["shared_drives"])
+        if not wanted:
+            return {}
+        names: dict[str, str] = {}
+        page = None
+        while True:
+            params = {"fields": "nextPageToken,drives(id,name)", "pageSize": 100}
+            if page:
+                params["pageToken"] = page
+            body = self.api.json(f"{DRIVE}/drives", params)
+            for d in body.get("drives") or []:
+                did = d.get("id")
+                if did in wanted:
+                    cleaned = _clean_folder_name(d.get("name"))
+                    if cleaned:
+                        names[did] = cleaned
+            page = body.get("nextPageToken")
+            if not page:
+                break
+        return names
+
     def _folder_map(self) -> dict:
         folders: dict[str, str | None] = {}
+        all_names: dict[str, str] = {}
+        folder_drives: dict[str, str | None] = {}
         page = None
         while True:
             params = {
                 "corpora": "allDrives",
-                "fields": "nextPageToken,files(id,parents,driveId)",
+                "fields": "nextPageToken,files(id,name,parents,driveId)",
                 "includeItemsFromAllDrives": "true",
                 "pageSize": PAGE,
                 "q": f"mimeType='{FOLDER}' and trashed=false",
@@ -290,15 +350,32 @@ class GoogleDriveConnector(Connector):
                 params["pageToken"] = page
             body = self.api.json(f"{DRIVE}/files", params)
             for f in body.get("files") or []:
+                fid = f["id"]
                 parents = f.get("parents") or []
-                folders[f["id"]] = parents[0] if parents else None
+                folders[fid] = parents[0] if parents else None
+                folder_drives[fid] = f.get("driveId")
+                cleaned = _clean_folder_name(f.get("name"))
+                if cleaned:
+                    all_names[fid] = cleaned
             page = body.get("nextPageToken")
             if not page:
                 break
         root = None
         if self.include["my_drive"]:
             root = self.api.json(f"{DRIVE}/files/root", {"fields": "id"})["id"]
-        return {"folders": folders, "root": root, "folders_at": time.time()}
+        # Prune stored folder names to selected roots only (never persist
+        # unselected third-party Workspace folder names or bloat cursor JSON).
+        folder_names = self._shared_drive_names()
+        for fid, label in all_names.items():
+            probe = {"driveId": folder_drives.get(fid), "parents": [fid]}
+            if self._selected(probe, folders, root) is not None:
+                folder_names[fid] = label
+        return {
+            "folder_names": folder_names,
+            "folders": folders,
+            "folders_at": time.time(),
+            "root": root,
+        }
 
     def _reconcile_start(self, state: dict) -> Iterator:
         """The changes token expired: a new token, a new folder map, and a
@@ -310,7 +387,7 @@ class GoogleDriveConnector(Connector):
         state.clear()
         state.update(new)
         yield Note(phase="reconcile")
-        yield Cursor(dict(state))
+        yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
 
     def _list_params(self, page: str | None) -> dict:
         params = {
@@ -344,7 +421,7 @@ class GoogleDriveConnector(Connector):
                     continue
                 if reconcile:
                     state["seen"].append(f["id"])
-                change, skip = self._upsert(ctx, f, project)
+                change, skip = self._upsert(ctx, f, project, state)
                 bf["skipped"] = bf.get("skipped", 0) + skip
                 bf["n"] += 1
                 oldest = f.get("modifiedTime") or oldest
@@ -356,7 +433,7 @@ class GoogleDriveConnector(Connector):
                 if n >= BATCH_MAX or size >= BATCH_BYTES:
                     bf["offset"] = i + 1
                     yield Note(phase=phase, done=bf["n"], at=oldest, skipped=bf["skipped"])
-                    yield Cursor(copy_cursor_state(state, ("backfill", "folders")))
+                    yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
                     n, size = 0, 0
             bf["page"] = body.get("nextPageToken")
             bf["offset"] = 0
@@ -369,7 +446,7 @@ class GoogleDriveConnector(Connector):
                             yield Delete(key)
                     bf.pop("reconcile", None)
             yield Note(phase=phase, done=bf["n"], at=oldest, skipped=bf.get("skipped", 0))
-            yield Cursor(copy_cursor_state(state, ("backfill", "folders")))
+            yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
             if ctx.stop() or time.monotonic() > ctx.deadline:
                 return
         yield Note(phase="live")
@@ -405,13 +482,13 @@ class GoogleDriveConnector(Connector):
                     # A cursor inside the page: the next call starts after
                     # this change, so a batch stays small.
                     state["page_offset"] = i + 1
-                    yield Cursor(copy_cursor_state(state, ("backfill", "folders")))
+                    yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
                     n, size = 0, 0
             nxt = body.get("nextPageToken")
             token = nxt or body.get("newStartPageToken") or token
             state["page_token"] = token
             state["page_offset"] = 0
-            yield Cursor(copy_cursor_state(state, ("backfill", "folders")))
+            yield Cursor(copy_cursor_state(state, _CURSOR_NESTED))
             if not nxt:
                 return
 
@@ -429,7 +506,7 @@ class GoogleDriveConnector(Connector):
         if project is None:
             yield Delete(fid)  # moved out of the selection; unknown keys change nothing
             return
-        change, skip = self._upsert(ctx, f, project)
+        change, skip = self._upsert(ctx, f, project, state)
         if skip:
             state["backfill"]["skipped"] = state["backfill"].get("skipped", 0) + skip
         if change is not None:
@@ -437,25 +514,43 @@ class GoogleDriveConnector(Connector):
 
     def _folder_change(self, ctx, state, fid, f, removed) -> Iterator:
         folders = state["folders"]
+        folder_names = state.setdefault("folder_names", {})
         root = state.get("root")
         probe = {"driveId": f.get("driveId"), "parents": [fid]}
         before = self._selected(probe, folders, root)
         if removed or f.get("trashed"):
             folders.pop(fid, None)
+            folder_names.pop(fid, None)
         else:
             parents = f.get("parents") or []
             folders[fid] = parents[0] if parents else None
         after = None if (removed or f.get("trashed")) else self._selected(probe, folders, root)
+        if after is not None:
+            cleaned = _clean_folder_name(f.get("name"))
+            if cleaned:
+                folder_names[fid] = cleaned
+        else:
+            folder_names.pop(fid, None)
         if before == after:
             return
         # The folder moved into or out of the selection: read its tree.
         for child in self._tree(fid, depth=0):
             if child.get("mimeType") == FOLDER:
+                cid = child["id"]
+                if after is None or child.get("trashed"):
+                    folders.pop(cid, None)
+                    folder_names.pop(cid, None)
+                else:
+                    cparents = child.get("parents") or []
+                    folders[cid] = cparents[0] if cparents else None
+                    clabel = _clean_folder_name(child.get("name"))
+                    if clabel:
+                        folder_names[cid] = clabel
                 continue
             if after is None or child.get("trashed"):
                 yield Delete(child["id"])
             else:
-                change, _ = self._upsert(ctx, child, after)
+                change, _ = self._upsert(ctx, child, after, state)
                 if change is not None:
                     yield change
 
@@ -487,7 +582,9 @@ class GoogleDriveConnector(Connector):
 
     # ------------------------------------------------------------- content
 
-    def _upsert(self, ctx: SyncContext, f: dict, project: str) -> tuple[Upsert | None, int]:
+    def _upsert(
+        self, ctx: SyncContext, f: dict, project: str, state: Mapping | None = None
+    ) -> tuple[Upsert | None, int]:
         """`(change, skipped)`: an `Upsert`, or None for a file that did not
         change or that is left out (`skipped` = 1 for a file that a limit or
         the owner left out)."""
@@ -546,6 +643,12 @@ class GoogleDriveConnector(Connector):
             extra["origin"] = "self"
             if last_mod and (not me or last_mod != me.lower()):
                 extra["last_modifying_user"] = last_mod
+        if not extra.get(third_party.MARK) and state is not None:
+            fp = _folder_path(
+                f, state.get("folders") or {}, state.get("folder_names") or {}, state.get("root")
+            )
+            if fp:
+                extra["folder_path"] = fp
         item = EvidenceItem(
             key=f["id"],
             kind="gdrive_file",

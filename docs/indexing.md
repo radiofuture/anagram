@@ -61,7 +61,23 @@ conversion and rules enrichment:
   **Reading** (`literature`).
 - **Google Drive & Notion**: your own files and shared-drive collaborations stay
   in **Your work**, while files owned solely by other people are marked
-  third-party and quarantined into **Confidential**.
+  third-party and quarantined into **Confidential**. Google Drive preserves
+  selected folder names (`folder_path`, never stored for third-party files) so
+  path-based privacy and reading rules (including space-separated names such as
+  `Due Diligence/`, `Data Room/`, `Applications/`, `Papers/`, `IRB/`) work the
+  same on Drive as on local folders.
+- **Meeting & interview transcripts (`.vtt`, `.srt`)**: extracted locally with
+  timestamps stripped and speaker turns preserved, and classified synchronously
+  into **Confidential** by default so third-party speech never leaks into
+  matching, priority proofs, Team spaces, external models, or MCP (searchable
+  locally; users may override a solo monologue explicitly).
+- **Supported document formats**: built-in local converters read PDF, DOCX,
+  PPTX, XLSX, HTML, EPUB, OpenDocument (`.odt`, `.ods`, `.odp`), Rich Text
+  (`.rtf`), Markdown, LaTeX (`.tex`), Jupyter notebooks (`.ipynb`), CSV/TSV,
+  WebVTT/SubRip transcripts (`.vtt`, `.srt`), `.eml`, Obsidian `.canvas`, and
+  source code comments. Legacy OLE binaries (`.doc`, `.xls`, `.ppt`) remain
+  evidence-hashed for priority proofs and are skipped for text conversion unless
+  saved as OOXML, ODF, or PDF.
 - **Received email, forwarded attachments, & web-scraped AI research dumps**:
   received messages, their attachments, attachments on forwarded `SENT` messages
   (including RFC 2047-encoded `Fwd:` subjects, forwarded body boundaries, nested

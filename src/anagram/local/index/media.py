@@ -34,6 +34,11 @@ HEAD_BYTES = 4096
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+ODT = "application/vnd.oasis.opendocument.text"
+ODS = "application/vnd.oasis.opendocument.spreadsheet"
+ODP = "application/vnd.oasis.opendocument.presentation"
+VTT = "text/vtt"
+SRT = "application/x-subrip"
 EPUB = "application/epub+zip"
 IPYNB = "application/x-ipynb+json"
 ZIP = "application/zip"
@@ -63,10 +68,12 @@ MEDIA_TYPES = {
     ".xls": "application/vnd.ms-excel",
     ".ppt": "application/vnd.ms-powerpoint",
     ".msg": "application/vnd.ms-outlook",
-    ".odt": "application/vnd.oasis.opendocument.text",
-    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
-    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".odt": ODT,
+    ".ods": ODS,
+    ".odp": ODP,
     ".rtf": "application/rtf",
+    ".vtt": VTT,
+    ".srt": SRT,
     ".zip": ZIP,
     ".gz": "application/gzip",
     ".png": "image/png",
@@ -251,7 +258,7 @@ _MAGIC = (
 def _zip_sniff(by_ext: str, zip_source: object | None) -> str:
     """The media type of a ZIP file: OOXML, EPUB, ODF, or plain ZIP."""
     if zip_source is None:
-        return by_ext if by_ext in (DOCX, PPTX, XLSX, EPUB) else ZIP
+        return by_ext if by_ext in (DOCX, PPTX, XLSX, EPUB, ODT, ODS, ODP) else ZIP
     try:
         with zipfile.ZipFile(zip_source) as zf:
             return _zip_info(zf)
@@ -259,10 +266,21 @@ def _zip_sniff(by_ext: str, zip_source: object | None) -> str:
         return ZIP
 
 
+def _is_webvtt_head(head: bytes) -> bool:
+    """Case-sensitive WebVTT magic header (`WEBVTT` after optional UTF-8 BOM,
+    followed by EOF or space/tab/CR/LF)."""
+    raw = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    if not raw.startswith(b"WEBVTT"):
+        return False
+    return len(raw) == 6 or raw[6:7] in (b" ", b"\t", b"\r", b"\n")
+
+
 def _text_type(head: bytes, by_ext: str, name: str = "") -> str:
     """The media type of a file with no binary magic and no zero byte."""
     if name and _is_denied_name(name):
         return OCTET
+    if _is_webvtt_head(head):
+        return VTT
     lead = head.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
     if lead.startswith((b"<!doctype html", b"<html")):
         return "text/html"

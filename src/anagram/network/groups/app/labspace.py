@@ -281,6 +281,8 @@ def _draft(idx: LocalIndex, src: dict, sid: str, key: str):
         raise LabError("This item is not in your index.")
     if idx.is_third_party(row["id"]):
         raise LabError("Another person wrote this item. It stays in your private space.")
+    if idx.is_confidential(row["id"]):
+        raise LabError("Confidential items stay in your private space.")
     doc = idx.document(row["id"])
     if doc is None:
         return None

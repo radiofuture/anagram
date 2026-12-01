@@ -49,6 +49,11 @@ from anagram.local.index.media import (  # noqa: F401
     CODE_SUFFIXES,
     IPYNB,
     MEDIA_TYPES,
+    ODP,
+    ODS,
+    ODT,
+    SRT,
+    VTT,
     media_type_for,
 )
 
@@ -1486,6 +1491,506 @@ def extract_tex(
     )
 
 
+# ------------------------------------------------------------------ OpenDocument (ODT/ODS/ODP)
+
+_NS_ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+_NS_ODF_DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+_NS_ODF_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+ODS_MAX_SHEETS = 20
+ODS_MAX_ROWS = 500
+ODS_MAX_COLS = 100
+_ODF_SPACE_CAP = 64
+
+
+def _safe_pos_int(raw: str | None, default: int = 1) -> int:
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return val if val >= 1 else default
+
+
+_ODF_MAX_DEPTH = 256
+_ODF_BLOCK_NEST = frozenset({f"{_NS_ODF_TEXT}p", f"{_NS_ODF_TEXT}h"})
+
+
+def _odf_elem_text(el: ET.Element, budget: int = MAX_TEXT_BYTES) -> str:
+    """Iteratively collect text of an ODF element up to `budget` chars and
+    `_ODF_MAX_DEPTH`, honoring bounded `<text:s>`, `<text:tab>`, and
+    `<text:line-break>` while skipping nested `<text:p>`/`<text:h>` blocks."""
+    if budget <= 0:
+        return ""
+    parts: list[str] = []
+    used = 0
+    # Stack entries: (node_or_str, depth). Strings are deferred tail text.
+    stack: list[tuple[ET.Element | str, int]] = [(el, 0)]
+    while stack and used < budget:
+        item, depth = stack.pop()
+        if isinstance(item, str):
+            chunk = item[: budget - used]
+            parts.append(chunk)
+            used += len(chunk)
+            continue
+        if depth > _ODF_MAX_DEPTH:
+            continue
+        if item is not el:
+            tag = item.tag
+            if tag in _ODF_BLOCK_NEST:
+                continue
+            if tag == f"{_NS_ODF_TEXT}s":
+                n_sp = min(
+                    _safe_pos_int(item.get(f"{_NS_ODF_TEXT}c")), _ODF_SPACE_CAP, budget - used
+                )
+                if n_sp > 0:
+                    parts.append(" " * n_sp)
+                    used += n_sp
+                continue
+            if tag == f"{_NS_ODF_TEXT}tab":
+                parts.append("\t")
+                used += 1
+                continue
+            if tag == f"{_NS_ODF_TEXT}line-break":
+                parts.append("\n")
+                used += 1
+                continue
+        if item.text:
+            chunk = item.text[: budget - used]
+            parts.append(chunk)
+            used += len(chunk)
+        if used < budget and depth < _ODF_MAX_DEPTH:
+            for child in reversed(list(item)):
+                if child.tail:
+                    stack.append((child.tail, depth))
+                stack.append((child, depth + 1))
+    return "".join(parts).strip()
+
+
+def _odf_title(zf: zipfile.ZipFile, limit: int) -> str | None:
+    raw = _zip_part(zf, "meta.xml", min(MAX_TEXT_BYTES, limit))
+    if raw is None:
+        return None
+    try:
+        el = _xml(raw).find(f".//{_NS_DC}title")
+    except ET.ParseError:
+        return None
+    return el.text.strip()[:200] if el is not None and el.text and el.text.strip() else None
+
+
+def _odf_odt_lines(root: ET.Element) -> list[str]:
+    out: list[str] = []
+    total = 0
+    for el in root.iter():
+        rem = MAX_TEXT_BYTES - total
+        if rem <= 0:
+            break
+        if el.tag == f"{_NS_ODF_TEXT}h":
+            txt = _odf_elem_text(el, rem)
+            if txt:
+                lvl = min(6, _safe_pos_int(el.get(f"{_NS_ODF_TEXT}outline-level"), 1))
+                line = f"{'#' * lvl} {txt}"
+                out.append(line)
+                total += len(line)
+        elif el.tag == f"{_NS_ODF_TEXT}p":
+            txt = _odf_elem_text(el, rem)
+            if txt:
+                out.append(txt)
+                total += len(txt)
+    return out
+
+
+def _odf_odp_lines(root: ET.Element) -> tuple[list[str], int]:
+    pages = list(root.iter(f"{_NS_ODF_DRAW}page"))
+    out: list[str] = []
+    total = 0
+    for idx, page in enumerate(pages, start=1):
+        if total >= MAX_TEXT_BYTES:
+            break
+        texts: list[str] = []
+        page_used = 0
+        for p in page.iter(f"{_NS_ODF_TEXT}p"):
+            rem = MAX_TEXT_BYTES - total - page_used
+            if rem <= 0:
+                break
+            t = _odf_elem_text(p, rem)
+            if t:
+                texts.append(t)
+                page_used += len(t)
+        if not texts:
+            continue
+        pname = page.get(f"{_NS_ODF_DRAW}name") or f"Slide {idx}"
+        head = f"# {texts[0]}" if texts[0] else f"# {pname}"
+        out.append(head)
+        total += len(head)
+        for line in texts[1:]:
+            item = f"- {line}"
+            out.append(item)
+            total += len(item)
+        out.append("")
+    return out, len(pages)
+
+
+def _odf_ods_row(tr: ET.Element, budget: int) -> list[str]:
+    cells: list[str] = []
+    row_chars = 0
+    for cell in tr:
+        if len(cells) >= ODS_MAX_COLS or row_chars >= budget:
+            break
+        if cell.tag not in (
+            f"{_NS_ODF_TABLE}table-cell",
+            f"{_NS_ODF_TABLE}covered-table-cell",
+        ):
+            continue
+        rep = _safe_pos_int(cell.get(f"{_NS_ODF_TABLE}number-columns-repeated"))
+        val_parts: list[str] = []
+        val_used = 0
+        for p in cell.iter(f"{_NS_ODF_TEXT}p"):
+            rem = budget - row_chars - val_used
+            if rem <= 0:
+                break
+            t = _odf_elem_text(p, rem)
+            if t:
+                val_parts.append(t)
+                val_used += len(t) + 1
+        val = " ".join(val_parts)
+        if not val:
+            if cells:
+                take = min(rep, ODS_MAX_COLS - len(cells))
+                cells.extend([""] * take)
+                row_chars += take * 3
+            continue
+        unit = len(val) + 3
+        max_by_budget = max(1, (budget - row_chars) // unit) if budget > row_chars else 0
+        take = min(rep, ODS_MAX_COLS - len(cells), max_by_budget)
+        if take > 0:
+            cells.extend([val] * take)
+            row_chars += take * unit
+    while cells and not cells[-1]:
+        cells.pop()
+    return cells
+
+
+def _odf_ods_lines(root: ET.Element) -> tuple[list[str], int]:
+    tables = list(root.iter(f"{_NS_ODF_TABLE}table"))
+    out: list[str] = []
+    total = 0
+    for tbl in tables[:ODS_MAX_SHEETS]:
+        if total >= MAX_TEXT_BYTES:
+            break
+        sname = tbl.get(f"{_NS_ODF_TABLE}name") or "Sheet"
+        out.append(f"# {sname}")
+        row_count = 0
+        for tr in tbl.iter(f"{_NS_ODF_TABLE}table-row"):
+            rem = MAX_TEXT_BYTES - total
+            if row_count >= ODS_MAX_ROWS or rem <= 0:
+                break
+            vals = _odf_ods_row(tr, rem)
+            if not vals:
+                continue
+            rep = min(
+                _safe_pos_int(tr.get(f"{_NS_ODF_TABLE}number-rows-repeated")),
+                ODS_MAX_ROWS - row_count,
+            )
+            line = " | ".join(vals)[:rem]
+            for _ in range(rep):
+                out.append(line)
+                row_count += 1
+                total += len(line)
+                if row_count >= ODS_MAX_ROWS or total >= MAX_TEXT_BYTES:
+                    break
+        out.append("")
+    return out, len(tables)
+
+
+def extract_odf(data: bytes, name: str, media_type: str) -> Extracted:
+    """Bounded stdlib extractor for OpenDocument (`.odt`, `.ods`, `.odp`)."""
+    kind = "slides" if media_type == ODP else ("table" if media_type == ODS else "document")
+    prose = media_type != ODS
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return Extracted(kind=kind, prose=prose, note="odf: not a zip file")
+    with zf:
+        raw = _zip_part(zf, "content.xml", MAX_ZIP_PART)
+        if raw is None:
+            return Extracted(kind=kind, prose=prose, note="odf: no content.xml")
+        try:
+            root = _xml(raw)
+        except ET.ParseError as exc:
+            return Extracted(kind=kind, prose=prose, note=f"odf: {exc}")
+        title = _odf_title(zf, MAX_ZIP_TOTAL - len(raw))
+    meta: dict[str, object] = {}
+    if media_type == ODP:
+        lines, slides = _odf_odp_lines(root)
+        meta["slides"] = slides
+    elif media_type == ODS:
+        lines, sheets = _odf_ods_lines(root)
+        meta["sheets"] = sheets
+    else:
+        lines = _odf_odt_lines(root)
+    text = "\n\n".join(lines) if media_type == ODT else "\n".join(lines)
+    return Extracted(
+        kind=kind,
+        title=title or _first_title_line(text) or Path(name).stem,
+        text=text.strip() + ("\n" if text.strip() else ""),
+        prose=prose,
+        meta=meta,
+    )
+
+
+# ------------------------------------------------------------------ RTF (.rtf)
+
+MAX_RTF_DEPTH = 256
+_RTF_SKIP_DESTS = frozenset(
+    {
+        "fonttbl",
+        "colortbl",
+        "stylesheet",
+        "info",
+        "pict",
+        "object",
+        "header",
+        "footer",
+        "headerl",
+        "headerr",
+        "headerf",
+        "footerl",
+        "footerr",
+        "footerf",
+        "datafield",
+        "fldinst",
+        "listtable",
+        "listoverridetable",
+        "revtbl",
+        "rsidtbl",
+        "themedata",
+        "colorschememapping",
+        "latentstyles",
+        "datastore",
+    }
+)
+_RTF_SPECIAL = {
+    "par": "\n",
+    "line": "\n",
+    "tab": "\t",
+    "emdash": "—",
+    "endash": "–",
+    "lquote": "‘",
+    "rquote": "’",
+    "ldblquote": "“",
+    "rdblquote": "”",
+}
+
+
+def _rtf_flush_surrogate(out: list[str], high: int | None, code: int) -> int | None:
+    if 0xD800 <= code <= 0xDBFF:
+        return code
+    if 0xDC00 <= code <= 0xDFFF:
+        if high is not None:
+            cp = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00)
+            out.append(chr(cp))
+        return None
+    if 0 <= code <= 0x10FFFF:
+        out.append(chr(code))
+    return None
+
+
+def _rtf_read_control(raw: bytes, i: int, n: int) -> tuple[str, int | None, int]:
+    """Read an RTF control word or symbol starting right after `\\`."""
+    if i >= n:
+        return "", None, i
+    ch = raw[i]
+    if not (65 <= ch <= 90 or 97 <= ch <= 122):
+        return chr(ch), None, i + 1
+    start = i
+    while i < n and (65 <= raw[i] <= 90 or 97 <= raw[i] <= 122):
+        i += 1
+    word = raw[start:i].decode("ascii")
+    num: int | None = None
+    if i < n and (raw[i] == 45 or 48 <= raw[i] <= 57):
+        nstart = i
+        if raw[i] == 45:
+            i += 1
+        while i < n and 48 <= raw[i] <= 57:
+            i += 1
+        if i > nstart and raw[nstart:i] != b"-" and (i - nstart) <= 12:
+            try:
+                num = int(raw[nstart:i])
+            except ValueError:
+                num = None
+    if i < n and raw[i] == 32:
+        i += 1
+    return word, num, i
+
+
+class _RtfState:
+    def __init__(self) -> None:
+        self.stack: list[tuple[int, bool]] = [(1, False)]
+        self.uc = 1
+        self.skip = False
+        self.out: list[str] = []
+        self.high_surrogate: int | None = None
+        self.skip_chars = 0
+
+    def push(self) -> bool:
+        if len(self.stack) >= MAX_RTF_DEPTH:
+            return False
+        self.stack.append((self.uc, self.skip))
+        return True
+
+    def pop(self) -> None:
+        if len(self.stack) > 1:
+            self.uc, self.skip = self.stack.pop()
+            self.high_surrogate = None
+
+    def handle_control(self, raw: bytes, i: int, n: int) -> int:
+        word, num, nxt = _rtf_read_control(raw, i, n)
+        if word == "bin" and num is not None and num > 0:
+            return min(n, nxt + num)
+        if word == "*":
+            self.skip = True
+            return nxt
+        if word == "'" and nxt + 2 <= n:
+            if not self.skip:
+                if self.skip_chars > 0:
+                    self.skip_chars -= 1
+                else:
+                    try:
+                        bval = bytes([int(raw[nxt : nxt + 2], 16)])
+                        self.out.append(bval.decode("cp1252", errors="replace"))
+                        self.high_surrogate = None
+                    except ValueError:
+                        pass
+            return nxt + 2
+        if word in _RTF_SKIP_DESTS:
+            self.skip = True
+            return nxt
+        if word == "uc" and num is not None and num >= 0:
+            self.uc = min(num, 16)
+            return nxt
+        if self.skip:
+            return nxt
+        if word == "u" and num is not None:
+            code = num + 65536 if num < 0 else num
+            self.high_surrogate = _rtf_flush_surrogate(self.out, self.high_surrogate, code)
+            self.skip_chars = self.uc
+        elif word in _RTF_SPECIAL:
+            self.out.append(_RTF_SPECIAL[word])
+            self.high_surrogate = None
+        elif word in ("\\", "{", "}"):
+            self.out.append(word)
+            self.high_surrogate = None
+        elif word == "~":
+            self.out.append(" ")
+            self.high_surrogate = None
+        return nxt
+
+
+def extract_rtf(data: bytes, name: str, media_type: str) -> Extracted:
+    """Linear-time, bounded stdlib extractor for Rich Text Format (`.rtf`)."""
+    raw = data[:MAX_TEXT_BYTES]
+    if not raw.lstrip().startswith(b"{\\rtf"):
+        return Extracted(kind="document", prose=True, note="rtf: bad signature")
+    st = _RtfState()
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == 123:  # '{'
+            if not st.push():
+                break
+            i += 1
+        elif ch == 125:  # '}'
+            st.pop()
+            i += 1
+        elif ch == 92:  # '\\'
+            i = st.handle_control(raw, i + 1, n)
+        elif ch in (10, 13):
+            i += 1
+        else:
+            if not st.skip:
+                if st.skip_chars > 0:
+                    st.skip_chars -= 1
+                else:
+                    st.out.append(
+                        chr(ch) if ch < 128 else bytes([ch]).decode("cp1252", errors="replace")
+                    )
+                    st.high_surrogate = None
+            i += 1
+    text = _normalize_tex_whitespace("".join(st.out))
+    return Extracted(
+        kind="document",
+        title=_first_title_line(text) or Path(name).stem,
+        text=text,
+        prose=True,
+        meta={"format": "rtf"},
+    )
+
+
+# ------------------------------------------------------------------ Transcripts (.vtt / .srt)
+
+_CUE_TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}")
+_VTT_VOICE_RE = re.compile(r"<v(?:\.[^>.\s]+)*\s+([^>]+)>", re.I)
+_VTT_TAG_RE = re.compile(r"</?[^>]+>")
+_SPEAKER_LINE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 .,'_-]{0,48}):\s+(.+)$")
+
+
+def _clean_cue_line(raw: str) -> str:
+    line = _VTT_VOICE_RE.sub(r"\1: ", raw)
+    line = _VTT_TAG_RE.sub("", line)
+    return " ".join(line.split())
+
+
+def extract_transcript(data: bytes, name: str, media_type: str) -> Extracted:
+    """Bounded linear-time extractor for WebVTT (`.vtt`) and SubRip (`.srt`)
+    meeting/interview transcripts."""
+    text_raw = decode_text(data[:MAX_TEXT_BYTES]).lstrip("\ufeff").replace("\r\n", "\n")
+    is_vtt = media_type == VTT
+    blocks = re.split(r"\n{2,}", text_raw)
+    utterances: list[tuple[str | None, list[str]]] = []
+    speakers: set[str] = set()
+    for idx, blk in enumerate(blocks):
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        first = lines[0]
+        if is_vtt and idx == 0 and first.startswith("WEBVTT"):
+            continue
+        if is_vtt and first.startswith(("NOTE", "STYLE", "REGION")):
+            continue
+        ts_idx = next((i for i, ln in enumerate(lines) if _CUE_TIME_RE.match(ln)), None)
+        content_lines = lines[ts_idx + 1 :] if ts_idx is not None else lines
+        body_lines: list[str] = []
+        for ln in content_lines:
+            if ts_idx is None and not body_lines and ln.isdigit():
+                continue
+            cleaned = _clean_cue_line(ln)
+            if cleaned:
+                body_lines.append(cleaned)
+        if not body_lines:
+            continue
+        joined = " ".join(body_lines)
+        m = _SPEAKER_LINE_RE.match(joined)
+        speaker = m.group(1).strip() if m else None
+        content = m.group(2).strip() if m else joined
+        if speaker:
+            speakers.add(speaker)
+        if utterances and speaker is not None and utterances[-1][0] == speaker:
+            utterances[-1][1].append(content)
+        else:
+            utterances.append((speaker, [content]))
+    rendered = "\n\n".join(
+        f"{sp}: {' '.join(frags)}" if sp else " ".join(frags) for sp, frags in utterances
+    )
+    return Extracted(
+        kind="transcript",
+        title=Path(name).stem,
+        text=(rendered + "\n") if rendered else "",
+        prose=True,
+        meta={"format": "vtt" if is_vtt else "srt", "speakers": sorted(speakers)},
+    )
+
+
 # ------------------------------------------------------------------ dispatch
 
 _EXTRACTORS = {
@@ -1499,9 +2004,15 @@ _EXTRACTORS = {
     "text/yaml": extract_text,
     "text/csv": extract_csv,
     "text/tab-separated-values": extract_csv,
+    VTT: extract_transcript,
+    SRT: extract_transcript,
     IPYNB: extract_ipynb,
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": extract_pptx,
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": extract_docx,
+    ODT: extract_odf,
+    ODS: extract_odf,
+    ODP: extract_odf,
+    "application/rtf": extract_rtf,
     "image/png": extract_png,
     "image/jpeg": extract_jpeg,
     "application/pdf": extract_pdf,

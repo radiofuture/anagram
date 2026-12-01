@@ -66,7 +66,8 @@ def copy_cursor_state(state: dict, nested: tuple[str, ...] = ("backfill",)) -> d
     copied too."""
     out = dict(state)
     for key in nested:
-        out[key] = dict(state[key])
+        if key in state and isinstance(state[key], dict):
+            out[key] = dict(state[key])
     if "seen" in state:
         out["seen"] = list(state["seen"])
     return out

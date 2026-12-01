@@ -198,7 +198,7 @@ function Invite() {
               <//>`
             }
             <div class="rf-ui-actions">
-              <${ActionButton} label=${t('welcome.join_action')} busyLabel=${t('welcome.working')}
+              <${ActionButton} label=${t('welcome.join_action')} busyLabel=${t('welcome.join_busy')}
                 run=${start('/api/join/start', body(pending ? undefined : typed))} errorTo=${setError} />
             </div>`
           }
@@ -213,7 +213,7 @@ function Invite() {
               <${InviteField} value=${typed} onInput=${setTyped} help=${t('welcome.invite_help')} />
               <div class="rf-ui-actions">
                 <${ActionButton} kind="secondary" label=${t('welcome.invite_action')}
-                  busyLabel=${t('welcome.working')} errorTo=${setError}
+                  busyLabel=${t('welcome.join_busy')} errorTo=${setError}
                   run=${start('/api/join/start', body(typed))} />
               </div>
             <//>`
@@ -302,11 +302,10 @@ function Kit() {
             ? html`
             <${TaskPanel} label=${t('welcome.kit_code')}>
               <p class="ag-proof-label">${t('welcome.kit_code')}</p>
-              <${KitCode} code=${kit.data.value.code} />
-              <div class="rf-ui-actions">
+              <${KitCode} code=${kit.data.value.code}>
                 <${DownloadLink} href="/api/recovery-kit/file" filename="anagram-recovery-kit.md"
                   label=${t('welcome.kit_download')} />
-              </div>
+              <//>
             <//>
             <${Check} id="kit-saved" label=${t('welcome.kit_check')} checked=${saved} onChange=${setSaved} />
             <p class="rf-ui-help">${t('welcome.kit_delete_note')}</p>`

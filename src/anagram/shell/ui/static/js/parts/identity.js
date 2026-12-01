@@ -61,7 +61,7 @@ export function IdentityForm({ saveLabel, done, start, askName = true }) {
     { value: 'new', label: t('details.lab_new'), help: t('details.lab_new_help') },
     { value: 'later', label: t('details.lab_later'), help: t('details.lab_later_help') },
   ];
-  const choice = lab || (ov.lab ? ov.lab.id : mine.length ? mine[0].id : start || (ov.setup_done ? 'later' : 'new'));
+  const choice = lab || (ov.lab ? ov.lab.id : mine.length ? mine[0].id : start || 'later');
 
   const save = async () => {
     const body = {
@@ -90,7 +90,7 @@ export function IdentityForm({ saveLabel, done, start, askName = true }) {
         <${TextInput} value=${name} onInput=${setName} autocomplete="name" />
       <//>`
     }
-    <div class="ag-group">
+    <div class="ag-group ag-role-choices">
       <${ChoiceGroup} legend=${t('details.role_legend')} name="persona" value=${persona} options=${roleOptions}
         onChange=${setPersona} />
       <p class="rf-ui-help">${t('details.role_help')}</p>

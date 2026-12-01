@@ -43,7 +43,7 @@ export function DownloadLink({ href, label, filename = '', kind = 'secondary', n
  * inline, with a break point after each "-", so a selection and a copy give
  * the code on one line, exactly as typed.
  */
-export function KitCode({ code }) {
+export function KitCode({ code, children }) {
   const text = String(code || '');
   const groups = text.split('-');
   const [copied, setCopied] = useState(false);
@@ -63,8 +63,11 @@ export function KitCode({ code }) {
       <p class="ag-kit-code">
         ${groups.map((g, i) => html`<span key=${i}>${g}${i < groups.length - 1 ? '-' : ''}</span>${i < groups.length - 1 ? html`<wbr />` : null}`)}
       </p>
-      <button type="button" class="rf-ui-button rf-ui-button--secondary" onClick=${copy}>
-        ${copied ? t('common.copied') : t('common.copy')}
-      </button>
+      <div class="rf-ui-actions">
+        <button type="button" class="rf-ui-button rf-ui-button--secondary" onClick=${copy}>
+          ${copied ? t('common.copied') : t('common.copy')}
+        </button>
+        ${children}
+      </div>
     </div>`;
 }

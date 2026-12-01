@@ -34,8 +34,14 @@ export function FolderPicker({ onPick, onCancel, pickLabel, pickBusyLabel, kind 
   if (here.is_git) badges.push(t('common.picker.is_git'));
   if (here.is_obsidian) badges.push(t('common.picker.is_obsidian'));
   let kindNote = '';
-  if (kind === 'git' && !here.is_git) kindNote = t('common.picker.not_git');
-  else if (kind === 'obsidian' && !here.is_obsidian) kindNote = t('common.picker.not_obsidian');
+  let invalidKind = false;
+  if (kind === 'git' && !here.is_git) {
+    kindNote = t('common.picker.not_git');
+    invalidKind = true;
+  } else if (kind === 'obsidian' && !here.is_obsidian) {
+    kindNote = t('common.picker.not_obsidian');
+    invalidKind = true;
+  }
   return html`
     <div class="ag-picker">
       <h2 class="ag-subtitle" tabindex="-1" ref=${title}>${t('common.picker.title')}</h2>
@@ -45,7 +51,7 @@ export function FolderPicker({ onPick, onCancel, pickLabel, pickBusyLabel, kind 
       ${kindNote && html`<p class="rf-ui-help">${kindNote}</p>`}
       <div class="rf-ui-actions">
         <${ActionButton} label=${pickLabel || t('common.picker.pick')} busyLabel=${pickBusyLabel || t('common.picker.pick_busy')}
-          run=${() => onPick(here.path)} errorTo=${setError} />
+          disabled=${invalidKind} run=${() => onPick(here.path)} errorTo=${setError} />
         ${here.parent && html`<${Button} kind="secondary" onClick=${() => open(here.parent)}>${t('common.picker.up')}<//>`}
         <${Button} kind="quiet" onClick=${onCancel}>${t('common.cancel')}<//>
       </div>

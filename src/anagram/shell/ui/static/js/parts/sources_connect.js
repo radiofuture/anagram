@@ -135,7 +135,15 @@ export function KindGrid({ kinds, chosen, onChoose }) {
             }}>
             <span class="ag-kind-name" id=${`kind-${k.kind}-name`}>${k.label}</span>
             <span class="ag-kind-about" id=${`kind-${k.kind}`}>
-              ${k.available ? about(k.kind) : missingClient(k) ? t('sources.not_set_up') : k.unavailable_reason}
+              ${
+                k.available
+                  ? about(k.kind)
+                  : missingClient(k)
+                    ? k.unavailable_reason?.startsWith('Start or join')
+                      ? k.unavailable_reason
+                      : t('sources.not_set_up')
+                    : k.unavailable_reason
+              }
             </span>
           </button>
         </li>`,
@@ -145,12 +153,25 @@ export function KindGrid({ kinds, chosen, onChoose }) {
 
 // ------------------------------------------------------------ lab clients
 
+/** Step-by-step instructions for creating an OAuth client at `provider`. */
+export function ClientSteps({ provider }) {
+  const name = PROVIDERS[provider];
+  return html`
+    <${Disclosure} kind="details" summary=${t('sources.client_how', { provider: name })}>
+      <ol class="ag-steps">
+        ${t(`sources.client_steps_${provider}`)
+          .split('\n')
+          .map((line) => html`<li key=${line}>${line}</li>`)}
+      </ol>
+    <//>`;
+}
+
 /**
  * The OAuth client of one provider for one lab (lab admins). `lab` is a row
  * of `GET /api/source-settings`. The secret never comes back from the
  * server: a client that is set shows its ID, and the secret field is empty.
  */
-export function ClientForm({ lab, provider, onSaved }) {
+export function ClientForm({ lab, provider, onSaved, buttonKind = 'primary' }) {
   const name = PROVIDERS[provider];
   const current = lab.clients[provider];
   const [cid, setCid] = useState(current ? current.client_id : '');
@@ -166,12 +187,39 @@ export function ClientForm({ lab, provider, onSaved }) {
     setSaved(t('sources.client_saved', { provider: name }));
     if (onSaved) onSaved();
   };
+  const clearSecret = async () => {
+    setSaved('');
+    await mutate('PUT', base, { client_id: cid, clear_secret: true }, after);
+    setSecret('');
+    setSaved(t('sources.client_saved', { provider: name }));
+    if (onSaved) onSaved();
+  };
   const remove = async () => {
     setSaved('');
     await mutate('DELETE', base, undefined, after);
     setCid('');
     setSecret('');
   };
+  const secretField = html`
+    <${Field} id=${`client-secret-${provider}`} label=${t('sources.client_secret')}
+      help=${
+        current?.has_secret
+          ? t('sources.client_secret_set')
+          : provider === 'microsoft'
+            ? t('sources.client_secret_optional')
+            : t('sources.client_secret_help')
+      }>
+      <${TextInput} value=${secret} onInput=${setSecret} type="password" spellcheck=${false} autocomplete="off" />
+    <//>
+    ${
+      provider === 'microsoft' &&
+      current?.has_secret &&
+      html`
+      <div class="rf-ui-actions">
+        <${ActionButton} kind="quiet" label=${t('sources.client_secret_clear')} busyLabel=${t('sources.saving')}
+          run=${clearSecret} errorTo=${setError} />
+      </div>`
+    }`;
   return html`
     <div class="ag-client">
       <${Field} id=${`client-id-${provider}`} label=${t('sources.client_id')} help=${t(`sources.client_id_help_${provider}`)}>
@@ -180,20 +228,18 @@ export function ClientForm({ lab, provider, onSaved }) {
           setError('');
         }} spellcheck=${false} autocomplete="off" />
       <//>
-      <${Field} id=${`client-secret-${provider}`} label=${t('sources.client_secret')}
-        help=${
-          current?.has_secret
-            ? t('sources.client_secret_set')
-            : provider === 'microsoft'
-              ? t('sources.client_secret_optional')
-              : t('sources.client_secret_help')
-        }>
-        <${TextInput} value=${secret} onInput=${setSecret} type="password" spellcheck=${false} autocomplete="off" />
-      <//>
+      ${
+        provider === 'microsoft'
+          ? html`
+          <${Disclosure} kind="more" open=${Boolean(current?.has_secret)} summary=${t('sources.client_secret_advanced')}>
+            ${secretField}
+          <//>`
+          : secretField
+      }
       <${ErrorLine} text=${error} />
       <${StatusLine} state="saved" text=${saved} />
       <div class="rf-ui-actions">
-        <${ActionButton} label=${t('sources.client_save', { provider: name })} busyLabel=${t('sources.saving')}
+        <${ActionButton} kind=${buttonKind} label=${t('sources.client_save', { provider: name })} busyLabel=${t('sources.saving')}
           run=${save} errorTo=${setError} />
         ${
           current &&
@@ -205,24 +251,20 @@ export function ClientForm({ lab, provider, onSaved }) {
     </div>`;
 }
 
-/** The setup of a Google or Notion kind with no client: the one next step. */
+/** The setup of a Google, Microsoft, or Notion kind with no client: the one next step. */
 function NotSetUp({ kind }) {
   const settings = useResource('/api/source-settings', { topics: ['lab'] });
   const data = optional(settings);
   if (!data) return null;
   const name = providerName(kind);
-  if (!data.labs.length) return html`<p>${t('sources.no_lab_client', { provider: name })}</p>`;
+  if (!data.labs.length) {
+    return html`<p>${t('sources.no_lab_client', { provider: name })}${' '}<a href="#/lab">${t('sources.go_team')}</a></p>`;
+  }
   const lab = data.labs.find((l) => l.can_edit);
   if (!lab) return html`<p>${t('sources.ask_admin', { provider: name })}</p>`;
   return html`
     <p>${t('sources.client_lead', { provider: name, lab: lab.name })}</p>
-    <${Disclosure} kind="details" summary=${t('sources.client_how', { provider: name })}>
-      <ol class="ag-steps">
-        ${t(`sources.client_steps_${kind.provider}`)
-          .split('\n')
-          .map((line) => html`<li key=${line}>${line}</li>`)}
-      </ol>
-    <//>
+    <${ClientSteps} provider=${kind.provider} />
     <${ClientForm} lab=${lab} provider=${kind.provider} />`;
 }
 
@@ -369,6 +411,9 @@ export function DriveChoice({ kind, account, value: start = [], action, submit }
   const types = useRef({});
   const top = choices.data.value?.items || [];
   for (const item of top) types.current[item.id] = item.type;
+  if (choices.error.value?.data?.code === 'scope_missing') {
+    return html`<${SignIn} kind=${kind} account=${account.id} onAccount=${() => choices.reload()} />`;
+  }
   if (choices.error.value) return html`<${ErrorLine} text=${choices.error.value.message} />`;
   if (!choices.data.value)
     return html`<p class="ag-empty" role="status">${t('sources.reading_choices', { provider: providerName(kind) })}</p>`;
@@ -420,33 +465,42 @@ export function MailChoice({ kind, account, value: start, action, submit }) {
     };
   }, [key]);
   const data = choices.data.value;
+  if (choices.error.value?.data?.code === 'scope_missing') {
+    return html`<${SignIn} kind=${kind} account=${account.id} onAccount=${() => choices.reload()} />`;
+  }
   if (choices.error.value) return html`<${ErrorLine} text=${choices.error.value.message} />`;
   if (!data)
     return html`<p class="ag-empty" role="status">${t('sources.reading_labels', { provider: providerName(kind) })}</p>`;
+  const isOutlook = kind.kind === 'outlook';
   const run = async () => {
-    if (mode === 'labels' && !labels.length) throw new Error(t('sources.choose_label'));
+    if (mode === 'labels' && !labels.length)
+      throw new Error(t(isOutlook ? 'sources.choose_folder' : 'sources.choose_label'));
     await submit(filter);
   };
-  const options = MODES.map((m) => ({ value: m, label: t(`sources.mail_${m}`), help: t(`sources.mail_${m}_help`) }));
+  const options = MODES.map((m) => {
+    const keyName = m === 'labels' && isOutlook ? 'folders' : m;
+    return { value: m, label: t(`sources.mail_${keyName}`), help: t(`sources.mail_${keyName}_help`) };
+  });
   return html`
     <${ChoiceGroup} legend=${t('sources.mail_choose')} name="mail-mode" value=${mode} options=${options} onChange=${setMode} />
     ${
       mode === 'labels' &&
       (data.labels.length
-        ? html`<${CheckList} legend=${t('sources.mail_labels')} name="mail-labels" value=${labels} onChange=${setLabels}
+        ? html`<${CheckList} legend=${t(isOutlook ? 'sources.mail_select_folders' : 'sources.mail_select_labels')} name="mail-labels" value=${labels} onChange=${setLabels}
           items=${data.labels.map((l) => ({ value: l.name, label: l.name }))} />`
-        : html`<p class="rf-ui-help">${t('sources.mail_no_labels')}</p>`)
+        : html`<p class="rf-ui-help">${t(isOutlook ? 'sources.mail_no_folders' : 'sources.mail_no_labels')}</p>`)
     }
-    <p class="rf-ui-help ag-estimate" role="status">
-      ${
-        estimate && Number.isFinite(estimate.estimate)
-          ? t('sources.mail_estimate', {
-              n: estimate.estimate.toLocaleString('en-GB'),
-              of: (estimate.of || 0).toLocaleString('en-GB'),
-            })
-          : ''
-      }
-    </p>
+    ${
+      estimate &&
+      Number.isFinite(estimate.estimate) &&
+      html`
+      <p class="rf-ui-help ag-estimate" role="status">
+        ${t('sources.mail_estimate', {
+          n: estimate.estimate.toLocaleString('en-GB'),
+          of: (estimate.of || 0).toLocaleString('en-GB'),
+        })}
+      </p>`
+    }
     <p class="rf-ui-help">${t('sources.mail_left_out')}</p>
     <${ErrorLine} text=${error} />
     <div class="rf-ui-actions">
@@ -460,6 +514,9 @@ export function PagesChoice({ kind, account, action, submit }) {
   const [again, setAgain] = useState(false);
   const [error, setError] = useState('');
   const data = choices.data.value;
+  if (choices.error.value?.data?.code === 'scope_missing') {
+    return html`<${SignIn} kind=${kind} account=${account.id} onAccount=${() => choices.reload()} />`;
+  }
   if (choices.error.value) return html`<${ErrorLine} text=${choices.error.value.message} />`;
   if (!data) return html`<p class="ag-empty" role="status">${t('sources.reading_pages')}</p>`;
   if (again) {
@@ -610,11 +667,29 @@ export function Setup({ kind, onDone, onCancel }) {
     body = html`<${SimpleAdd} kind=${kind} text=${about(kind.kind)} body=${{ kind: kind.kind }} onDone=${onDone} />`;
   }
   const ctx = { space, bucket_preset: showPreset && preset !== 'auto' ? preset : null };
+  const hasSpaces = Boolean(kind.available && kind.labs?.length);
+  const spaceLabel =
+    space === 'private'
+      ? t('sources.space_private')
+      : kind.labs?.find((l) => l.space === space)?.name || t('sources.space_lab');
+  const showOptions = hasSpaces || showPreset;
   return html`
     <section class="ag-setup" aria-labelledby="setup-title">
       <h2 class="ag-setup-title" id="setup-title" tabindex="-1" ref=${titleRef}>${kind.label}</h2>
-      ${kind.available && html`<${SpaceChoice} kind=${kind} value=${space} onChange=${setSpace} />`}
-      ${showPreset && html`<${BucketPresetChoice} value=${preset} onChange=${setPreset} />`}
+      ${kind.available && !hasSpaces && kind.lab_refused ? html`<p class="rf-ui-help">${kind.lab_refused}</p>` : null}
+      ${
+        showOptions &&
+        html`
+        <div class="ag-setup-options">
+          <${Disclosure} kind="more" summary=${t('sources.options_summary', {
+            space: spaceLabel,
+            preset: t(`sources.preset_${preset}`),
+          })}>
+            ${hasSpaces && html`<${SpaceChoice} kind=${kind} value=${space} onChange=${setSpace} />`}
+            ${showPreset && html`<${BucketPresetChoice} value=${preset} onChange=${setPreset} />`}
+          <//>
+        </div>`
+      }
       <${SetupContext.Provider} value=${ctx}>${body}<//>
     </section>`;
 }

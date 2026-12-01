@@ -138,6 +138,7 @@
   "set_oauth": "Connected accounts",
   "oauth_none": "None",
   "provider_google": "Google",
+  "provider_microsoft": "Microsoft",
   "provider_notion": "Notion",
   "set_other": "Other settings",
   "set_all": "Settings",

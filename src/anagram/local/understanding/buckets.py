@@ -430,8 +430,17 @@ def _is_noise_name(fname: str, ext: str) -> bool:
     )
 
 
+def _dir_variants(segment: str) -> tuple[str, ...]:
+    """Return exact, hyphen-normalized, and underscore-normalized forms so
+    space-separated cloud folder names like `Due Diligence` match
+    `due-diligence` / `due_diligence`."""
+    if " " not in segment and "\t" not in segment:
+        return (segment,)
+    return (segment, re.sub(r"\s+", "-", segment), re.sub(r"\s+", "_", segment))
+
+
 def _is_sensitive_path(dirs: list[str], fname: str) -> bool:
-    if any(d in SENSITIVE_DIRS for d in dirs):
+    if any(v in SENSITIVE_DIRS for d in dirs for v in _dir_variants(d)):
         return True
     stem = PurePosixPath(fname).stem.lower()
     if any(phrase in stem for phrase in SENSITIVE_FILE_PHRASES):
@@ -443,7 +452,7 @@ def _is_sensitive_path(dirs: list[str], fname: str) -> bool:
 def _is_funder_sensitive_path(dirs: list[str], fname: str) -> bool:
     """Persona-scoped incoming-application / diligence path check (Program
     director and Field strategist only)."""
-    if any(d in FUNDER_SENSITIVE_DIRS for d in dirs):
+    if any(v in FUNDER_SENSITIVE_DIRS for d in dirs for v in _dir_variants(d)):
         return True
     stem = PurePosixPath(fname).stem.lower()
     if any(phrase in stem for phrase in FUNDER_SENSITIVE_FILE_PHRASES):
@@ -545,7 +554,7 @@ def has_sensitive_content(markdown: str, title: str | None = None) -> bool:
 
 
 def _is_reading_path(dirs: list[str], fname: str) -> bool:
-    if any(d in READING_DIRS for d in dirs):
+    if any(v in READING_DIRS for d in dirs for v in _dir_variants(d)):
         return True
     return _ARXIV_NAME_RE.search(fname) is not None
 
@@ -690,8 +699,13 @@ def _is_own_publication(
     return False
 
 
-def _agent_external_path(name: str | None, ref: str | None = None, path: str | None = None) -> bool:
-    joined = "/".join(p for p in (ref or "", path or "", name or "") if p)
+def _agent_external_path(
+    name: str | None,
+    ref: str | None = None,
+    path: str | None = None,
+    folder_path: str | None = None,
+) -> bool:
+    joined = "/".join(p for p in (folder_path or "", ref or "", path or "", name or "") if p)
     return bool(joined and _AGENT_PATH_RE.search(joined))
 
 
@@ -708,10 +722,14 @@ def is_agent_external(blob: Blob | None, doc: Document | None) -> bool:
     """True if the blob or converted document is a Deep Research / Perplexity /
     web-scraped AI agent dump rather than the user's own prose."""
     if blob is not None:
-        if (blob.extra or {}).get("origin") == "agent_external":
+        extra = blob.extra or {}
+        if extra.get("origin") == "agent_external":
             return True
         path_str = str(blob.path) if blob.path is not None else None
-        if _agent_external_path(blob.name, path=path_str):
+        fp = extra.get("folder_path") if not third_party.marked(extra) else None
+        if _agent_external_path(
+            blob.name, path=path_str, folder_path=fp if isinstance(fp, str) else None
+        ):
             return True
     if doc is not None:
         if (doc.meta or {}).get("origin") == "agent_external":
@@ -919,6 +937,8 @@ def _classify_connector(
     extra = row["extra"]
     if not index.is_own(row["source_id"]):
         return ("reading", "coauthored", "shared non-own source", "connector")
+    if ikind in ("zotero_note", "zotero_annotation"):
+        return ("own_work", "self", "Zotero note or annotation", "connector")
     if (
         skind in ("zotero_file", "zotero_web")
         or ikind == "zotero_item"
@@ -954,10 +974,13 @@ def _classify_base(
     extra = row["extra"]
     doc_meta = row["doc_meta"]
     markdown = row["markdown"]
+    fp = extra.get("folder_path") if not third_party.marked(extra) else None
     if (
         extra.get("origin") == "agent_external"
         or doc_meta.get("origin") == "agent_external"
-        or _agent_external_path(row["name"], row["ref"], row["path"])
+        or _agent_external_path(
+            row["name"], row["ref"], row["path"], folder_path=fp if isinstance(fp, str) else None
+        )
         or (markdown and _agent_external_text(markdown, row["doc_title"]))
     ):
         return ("confidential", "agent_external", "web-scraped AI research dump", "rules")
@@ -990,6 +1013,17 @@ def _classify_base(
     )
 
 
+TRANSCRIPT_MEDIA_TYPES = frozenset({"text/vtt", "application/x-subrip"})
+
+
+def _is_transcript_row(row: dict) -> bool:
+    return (
+        row["media_type"] in TRANSCRIPT_MEDIA_TYPES
+        or row["doc_kind"] == "transcript"
+        or row["ext"] in ("vtt", "srt")
+    )
+
+
 def _classify_paper_or_reading(
     row: dict,
     *,
@@ -998,7 +1032,7 @@ def _classify_paper_or_reading(
     owner_names: frozenset[str],
     orcid_dois: frozenset[str],
 ) -> tuple[str, str, str, str] | None:
-    if any(d in READING_DIRS for d in dirs):
+    if any(v in READING_DIRS for d in dirs for v in _dir_variants(d)):
         return ("reading", "literature", "reading folder or paper identifier", "rules")
     is_arxiv_name = _ARXIV_NAME_RE.search(fname) is not None
     if is_arxiv_name or (row["markdown"] and _is_paper_header(row["markdown"])):
@@ -1056,8 +1090,13 @@ def _classify_rules(
     """Path, filename, and post-enrich heuristics (when connectors did not decide)."""
     if _is_noise_name(fname, ext):
         return ("clutter", "utility", "system or temporary file", "rules")
-    if _is_sensitive_path(dirs, fname):
-        return ("confidential", "confidential_notes", "sensitive folder or file name", "rules")
+    if _is_transcript_row(row) or _is_sensitive_path(dirs, fname):
+        reason = (
+            "audio or meeting transcript"
+            if _is_transcript_row(row)
+            else "sensitive folder or file name"
+        )
+        return ("confidential", "confidential_notes", reason, "rules")
     if funder_rules:
         funder_hit = _classify_funder_rules(
             row, dirs=dirs, fname=fname, owner_names=index.owner_names
@@ -1121,7 +1160,17 @@ def _load_batch(index: LocalIndex, part: list[int]) -> list[dict]:
                 project_map[iid] = str(pr["dst"])
     out = []
     for r in rows:
+        extra = loads(r["extra"]) or {}
         dirs, fname = _split_path(r["ref"], r["name"], r["path"])
+        folder_path = extra.get("folder_path")
+        if isinstance(folder_path, str) and folder_path.strip() and not third_party.marked(extra):
+            fp_dirs = [
+                p.strip().lower()
+                for p in PurePosixPath(folder_path.replace("\\", "/")).parts
+                if p.strip() not in ("", "/", ".")
+            ]
+            if fp_dirs:
+                dirs = fp_dirs + dirs
         ik = kind_map.get(r["vid"])
         rule_kind = ik.kind if ik and ik.by != "none" else None
         out.append(
@@ -1131,7 +1180,7 @@ def _load_batch(index: LocalIndex, part: list[int]) -> list[dict]:
                 "doc_meta": loads(r["doc_meta"]) or {},
                 "doc_title": r["doc_title"],
                 "ext": _file_ext(fname),
-                "extra": loads(r["extra"]) or {},
+                "extra": extra,
                 "fname": fname,
                 "ikind": r["ikind"] or "",
                 "item_id": r["item_id"],

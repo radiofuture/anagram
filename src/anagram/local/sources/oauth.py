@@ -134,10 +134,26 @@ NOTION = OAuthProvider(
     redirect_host="localhost",
 )
 
-PROVIDERS: dict[str, OAuthProvider] = {p.name: p for p in (GOOGLE, NOTION)}
+MICROSOFT = OAuthProvider(
+    name="microsoft",
+    authorize_url="https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    token_url="https://login.microsoftonline.com/common/oauth2/v2.0/token",  # noqa: S106
+    revoke_url=None,
+    api_hosts=("graph.microsoft.com",),
+    pkce=True,
+    redirect_ports=(),
+    token_auth="body",  # noqa: S106
+    extra_authorize={},
+    redirect_host="localhost",
+    identity_scopes=("openid", "email", "offline_access"),
+)
+
+PROVIDERS: dict[str, OAuthProvider] = {p.name: p for p in (GOOGLE, NOTION, MICROSOFT)}
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+OUTLOOK_SCOPE = "Mail.Read"
+ONEDRIVE_SCOPE = "Files.Read"
 
 # Source kind -> (provider, scopes that the kind needs). Read-only and the
 # narrowest scope that does the work.
@@ -145,7 +161,31 @@ KIND_SCOPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "gdrive": ("google", (DRIVE_SCOPE,)),
     "gmail": ("google", (GMAIL_SCOPE,)),
     "notion": ("notion", ()),
+    "onedrive": ("microsoft", (ONEDRIVE_SCOPE,)),
+    "outlook": ("microsoft", (OUTLOOK_SCOPE,)),
 }
+
+_MS_CANONICAL_SCOPES = {
+    "mail.read": OUTLOOK_SCOPE,
+    "files.read": ONEDRIVE_SCOPE,
+    "files.read.all": "Files.Read.All",
+    "openid": "openid",
+    "email": "email",
+    "offline_access": "offline_access",
+}
+
+
+def normalize_scope(provider: str, scope: str) -> str:
+    """Canonicalize provider scope strings (e.g. Microsoft Graph may return
+    `https://graph.microsoft.com/Mail.Read` or `mail.read`)."""
+    s = scope.strip()
+    if provider == "microsoft":
+        low = s.lower()
+        prefix = "https://graph.microsoft.com/"
+        if low.startswith(prefix):
+            low = low[len(prefix) :]
+        return _MS_CANONICAL_SCOPES.get(low, s)
+    return s
 
 
 # ------------------------------------------------------------------- PKCE
@@ -369,7 +409,14 @@ def token_error(resp: HttpResponse) -> str:
     return ""
 
 
-def parse_tokens(body: object, now: float, *, scopes: tuple[str, ...] = (), old=None):
+def parse_tokens(
+    body: object,
+    now: float,
+    *,
+    scopes: tuple[str, ...] = (),
+    old=None,
+    provider: str = "",
+):
     """A `TokenSet` from a token response. A refresh response with no
     `refresh_token` keeps the old refresh token."""
     from anagram.local.sources.credentials import TokenSet
@@ -379,7 +426,7 @@ def parse_tokens(body: object, now: float, *, scopes: tuple[str, ...] = (), old=
     expires = body.get("expires_in")
     granted = body.get("scope")
     if isinstance(granted, str) and granted.strip():
-        scopes = tuple(sorted(set(granted.split())))
+        scopes = tuple(sorted({normalize_scope(provider, s) for s in granted.split()}))
     elif old is not None:
         scopes = old.scopes
     refresh = body.get("refresh_token")
@@ -417,6 +464,16 @@ def identity_of(provider: OAuthProvider, body: dict) -> dict:
         if not isinstance(sub, str) or not sub:
             raise OAuthError("bad_response", "the ID token has no subject")
         return {"external_id": sub, "label": email if isinstance(email, str) else sub}
+    if provider.name == "microsoft":
+        claims = _jwt_claims(str(body.get("id_token") or ""))
+        sub = claims.get("sub") or claims.get("oid")
+        if not isinstance(sub, str) or not sub:
+            raise OAuthError("bad_response", "the ID token has no subject")
+        email = claims.get("preferred_username") or claims.get("email")
+        return {
+            "external_id": sub,
+            "label": email if isinstance(email, str) and email.strip() else sub,
+        }
     bot = body.get("bot_id")
     if not isinstance(bot, str) or not bot:
         raise OAuthError("bad_response", "the token answer has no bot ID")
@@ -478,6 +535,8 @@ class OAuthFlow:
                 params["prompt"] = "consent"
             if self.login_hint:
                 params["login_hint"] = self.login_hint
+        elif self.provider.name == "microsoft" and self.login_hint:
+            params["login_hint"] = self.login_hint
         return self.provider.authorize_url + "?" + urllib.parse.urlencode(params)
 
     def finish(self, timeout_s: float = FLOW_TIMEOUT_S) -> tuple[object, dict]:
@@ -506,17 +565,19 @@ class OAuthFlow:
         if resp.status != 200:
             raise OAuthError("refused", f"the token call gave HTTP {resp.status}")
         data = resp.json()
-        tokens = parse_tokens(data, self.clock(), scopes=tuple(self.scopes))
-        # Google names the identity scopes in another form in its answer
-        # (`email` -> `.../auth/userinfo.email`), so only the scopes of the
-        # source are compared.
+        tokens = parse_tokens(
+            data, self.clock(), scopes=tuple(self.scopes), provider=self.provider.name
+        )
+        # Google and Microsoft return granted scopes in the token response;
+        # verify every required source scope was granted.
         missing = (
             [
                 s
                 for s in self.scopes
-                if s not in tokens.scopes and s not in self.provider.identity_scopes
+                if normalize_scope(self.provider.name, s) not in tokens.scopes
+                and s not in self.provider.identity_scopes
             ]
-            if self.provider.name == "google"
+            if self.provider.name in ("google", "microsoft")
             else []
         )
         if missing:

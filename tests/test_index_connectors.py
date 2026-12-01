@@ -267,7 +267,9 @@ def test_zotero_file_and_web(sim_community, tmp_path):
     web = ZoteroWebConnector(fake.user_id, fake.api_key, transport=fake, limit=2)
     got = list(web.scan({}))
     assert [i.digest for i in got] == [i.digest for i in items]
-    assert len(fake.calls) == 2  # pagination
+    # 2 paginated CSL-JSON calls + 1 notes/annotations call
+    assert sum("format=csljson" in u for u in fake.calls) == 2
+    assert sum("format=json" in u for u in fake.calls) == 1
     with pytest.raises(ConnectorError):
         list(ZoteroWebConnector(fake.user_id, "bad", transport=fake).scan({}))
 

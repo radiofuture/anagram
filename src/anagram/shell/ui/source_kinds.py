@@ -67,6 +67,22 @@ KINDS: dict[str, KindInfo] = {
             spaces=(PRIVATE,),
             missing="This label is not there.",
         ),
+        KindInfo(
+            "onedrive",
+            auth="oauth",
+            provider="microsoft",
+            choose="folders",
+            missing="This folder is not there.",
+        ),
+        # Mail stays private.
+        KindInfo(
+            "outlook",
+            auth="oauth",
+            provider="microsoft",
+            choose="filter",
+            spaces=(PRIVATE,),
+            missing="This folder is not there.",
+        ),
         # A pasted Zotero API key (`POST /api/accounts/key`).
         KindInfo(
             "zotero_web",
@@ -85,7 +101,12 @@ KINDS: dict[str, KindInfo] = {
         ),
     )
 }
-PROVIDER_NAMES = {"google": "Google", "notion": "Notion", "zotero": "Zotero"}
+PROVIDER_NAMES = {
+    "google": "Google",
+    "microsoft": "Microsoft",
+    "notion": "Notion",
+    "zotero": "Zotero",
+}
 
 # fault code -> the sentence for the person. The time of
 # the next try is `fault.retry_at`; the screen shows it.

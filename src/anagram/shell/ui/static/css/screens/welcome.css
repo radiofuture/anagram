@@ -6,11 +6,11 @@
 /* A recovery code: a monospace face (O and 0 differ), and groups that
    never split across lines (a line breaks only after a "-"). */
 .ag-kit-code {
-  margin: 4px 0 20px;
+  margin: 4px 0 16px;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: clamp(1.125rem, 4.2vw, 1.625rem);
-  line-height: 1.35;
-  letter-spacing: 0.04em;
+  font-size: clamp(0.9375rem, 1.8vw, 1.125rem);
+  line-height: 1.4;
+  letter-spacing: 0.03em;
 }
 .ag-kit-code > span {
   white-space: nowrap;

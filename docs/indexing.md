@@ -1,8 +1,8 @@
 # Indexing: buckets, local OCR, upgrades, and plug-ins
 
 When you connect a folder, Git repository, Obsidian vault, Zotero library,
-Google Drive, Gmail, or Notion workspace, Anagram indexes everything **on your
-computer** inside an encrypted SQLCipher store. The full protocol and schema
+Google Drive, Gmail, Microsoft OneDrive, Outlook, or Notion workspace, Anagram
+indexes everything **on your computer** inside an encrypted SQLCipher store. The full protocol and schema
 rules are in [spec/index.md](../spec/index.md); this guide explains how Anagram
 sorts your files into buckets, reads slides and scanned documents, handles app
 upgrades, runs the background helper, and loads custom plug-ins.
@@ -17,7 +17,7 @@ indexed item into **one of four buckets**:
 
 ```mermaid
 flowchart LR
-    Sources["Connected sources<br/>Folders · Git · Obsidian · Zotero<br/>Google Drive · Gmail · Notion"]
+    Sources["Connected sources<br/>Folders · Git · Obsidian · Zotero<br/>Google Drive · Gmail · OneDrive · Outlook · Notion"]
     Classify["Local 4-bucket classifier<br/>(synchronous on scan,<br/>refined after conversion)"]
 
     Own["Your work (own_work)<br/>Notes, code, data, slides,<br/>drafts, coauthored and<br/>agent-directed work"]
@@ -51,22 +51,64 @@ checkpoints know immediately what belongs to you) and then refined after
 conversion and rules enrichment:
 
 - **Zotero & bibliographies** (`zotero_file`, `zotero_web`, `.csl.json`,
-  `zotero-export.json`): always sorted into **Reading** (`literature`), never
-  priority-checkpointed.
+  `zotero-export.json`): bibliographic paper entries (`zotero_item`) are always
+  sorted into **Reading** (`literature`), never priority-checkpointed. Connected
+  Zotero Web libraries (`zotero_web`) also index your own reading notes
+  (`zotero_note`) and PDF annotation comments (`zotero_annotation`) as **Your
+  work** (`own_work`), while strictly isolating highlighted excerpts copied from
+  other authors' PDFs (`annotationText`) into `context_chunk` (pure highlights
+  without your own comment are quarantined as third-party).
+- **Local `.eml` archives vs. Gmail**: Gmail unpacks qualifying attachments into
+  standalone `email_attachment` items with full third-party/forward quarantine.
+  Local `.eml` files in a watched folder stay 1-file = 1-item for fast scanning,
+  recording top-level attachment filenames in `document.meta["attachments"]` on
+  own non-forwarded messages only.
 - **Git & GitHub repositories**: inspects commit author emails and AI
   `Co-Authored-By:` trailers. Commits with an AI co-author trailer stay in
   **Your work** as `agent_directed`; collaborator commits in your repo stay in
   **Your work** as `coauthored`. When your owner emails are known and a cloned
   repository has zero commits authored by you, the whole repo is sorted into
   **Reading** (`literature`).
-- **Google Drive & Notion**: your own files and shared-drive collaborations stay
-  in **Your work**, while files owned solely by other people are marked
-  third-party and quarantined into **Confidential**.
-- **Received email & web-scraped AI research dumps**: received messages,
-  quoted replies, and scraped reports (e.g. Perplexity or Deep Research dumps)
-  are quarantined into **Confidential** and stored in `context_chunk` (separate
-  from your own text), so they never feed priority proofs, matching drafts,
-  external models, or MCP assistants.
+- **Google Drive, OneDrive & Notion**: your own files and shared-drive
+  collaborations stay in **Your work**, while files owned solely by other people
+  (including OneDrive items shared with you or without a matching owner ID/email)
+  are marked third-party and quarantined into **Confidential**. Google Drive and
+  OneDrive preserve selected folder names (`folder_path`, never stored for
+  third-party files) so path-based privacy and reading rules (including
+  space-separated names such as `Due Diligence/`, `Data Room/`, `Applications/`,
+  `Papers/`, `IRB/`) work the same as on local folders.
+- **Outlook & Gmail**: both mail connectors stay strictly private (never
+  permitted in Team spaces, and `bucket_preset` refuses non-confidential overrides).
+  Authorship is determined fail-closed from the provider's sent folder (`SENT`
+  label in Gmail, `SentItems` folder in Outlook) rather than trusting the `From`
+  header. Both reuse the same MIME/HTML quote-splitting, inline document
+  attachment extraction, and forwarded/thread-duplicate attachment quarantine.
+- **Meeting & interview transcripts (`.vtt`, `.srt`)**: extracted locally with
+  timestamps stripped and speaker turns preserved, and classified synchronously
+  into **Confidential** by default so third-party speech never leaks into
+  matching, priority proofs, Team spaces, external models, or MCP (searchable
+  locally; users may override a solo monologue explicitly).
+- **Supported document formats**: built-in local converters read PDF, DOCX,
+  PPTX, XLSX, HTML, EPUB, OpenDocument (`.odt`, `.ods`, `.odp`), Rich Text
+  (`.rtf`), Markdown, LaTeX (`.tex`), Jupyter notebooks (`.ipynb`), CSV/TSV,
+  WebVTT/SubRip transcripts (`.vtt`, `.srt`), `.eml`, Obsidian `.canvas`, and
+  source code comments. Legacy OLE binaries (`.doc`, `.xls`, `.ppt`) remain
+  evidence-hashed for priority proofs and are skipped for text conversion unless
+  saved as OOXML, ODF, or PDF.
+- **Received email, forwarded attachments, & web-scraped AI research dumps**:
+  received messages, their attachments, attachments on forwarded `SENT` messages
+  (including RFC 2047-encoded `Fwd:` subjects, forwarded body boundaries, nested
+  `message/rfc822` forwards, and attachments whose digest matches a received
+  attachment in the same thread), quoted replies (plain text and HTML-only
+  fallback with fail-closed quote container stripping), and scraped reports
+  (e.g. Perplexity or Deep Research dumps) are quarantined into **Confidential**
+  and stored in `context_chunk` (separate from your own text), so they never
+  feed priority proofs, matching drafts, external models, or MCP assistants.
+  Document attachments sent with `Content-Disposition: inline` (common in Apple
+  Mail and Outlook) are indexed without pulling in inline signature images. Own
+  sent-email `To`/`Cc` recipients and Drive collaborator modifiers feed local
+  hashed known-contact tags so matching avoids peers you already collaborate
+  with.
 
 ### Folder roles and sticky overrides
 

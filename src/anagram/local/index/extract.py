@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import email
+import email.header
 import email.policy
 import email.utils
 import io
@@ -39,6 +40,8 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from email.message import EmailMessage, Message
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -46,6 +49,11 @@ from anagram.local.index.media import (  # noqa: F401
     CODE_SUFFIXES,
     IPYNB,
     MEDIA_TYPES,
+    ODP,
+    ODS,
+    ODT,
+    SRT,
+    VTT,
     media_type_for,
 )
 
@@ -359,7 +367,407 @@ def split_quoted(body: str) -> tuple[str, str]:
 
 # A subject that starts with a reply or forward prefix is the subject of the
 # other person's message.
-_REPLY_SUBJECT = re.compile(r"^\s*(re|fw|fwd|aw|wg|tr|sv|vs|r|rif|enc|res)\s*(\[\d+\])?\s*:", re.I)
+_REPLY_SUBJECT = re.compile(
+    r"^\s*(re|fw|fwd|aw|wg|tr|rv|sv|vs|r|rif|enc|res)\s*(\[\d+\])?\s*:", re.I
+)
+_FWD_SUBJECT = re.compile(
+    r"^\s*(?:(?:re|aw|sv|vs|r|rif|res)\s*(?:\[\d+\])?\s*:\s*)*(fw|fwd|wg|tr|rv|enc)\s*(\[\d+\])?\s*:",
+    re.I,
+)
+_FWD_BODY = re.compile(
+    r"(?im)^\s*(?:-{2,}\s*forwarded message\s*-{2,}|begin forwarded message:)\s*$"
+)
+_HTML_FWD_CLASS = re.compile(
+    r"""\bclass\s*=\s*["'][^"']*\b(?:moz-forward-container|isforwardcontent)\b""",
+    re.I,
+)
+
+_HTML_SKIP_TAGS = frozenset({"script", "style", "title", "noscript"})
+_HTML_BLOCK_TAGS = frozenset(
+    {
+        "p",
+        "div",
+        "br",
+        "li",
+        "tr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "blockquote",
+        "hr",
+        "pre",
+        "section",
+        "article",
+        "header",
+        "footer",
+    }
+)
+_HTML_CELL_TAGS = frozenset({"td", "th"})
+_HTML_QUOTE_CLASSES = frozenset(
+    {
+        "gmail_quote",
+        "gmail_quote_container",
+        "gmail_attr",
+        "yahoo_quoted",
+        "protonmail_quote",
+        "moz-cite-prefix",
+        "moz-forward-container",
+        "appleoriginalcontents",
+        "zmail_extra",
+        "elided-text",
+        "outlookmessageheader",
+        "isforwardcontent",
+        "isreplycontent",
+    }
+)
+_HTML_QUOTE_IDS = frozenset(
+    {
+        "appendonsend",
+        "divrplyfwdmsg",
+        "mail-editor-reference-message-container",
+        "stopspelling",
+    }
+)
+_MAX_EMAIL_RECIPIENTS = 50
+
+
+def _is_html_quote_start(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+    """True when an HTML element opens a quoted reply or forward container."""
+    if tag == "blockquote":
+        return True
+    for name, value in attrs:
+        if not value:
+            continue
+        lname = name.lower()
+        if lname == "id" and value.strip().lower() in _HTML_QUOTE_IDS:
+            return True
+        if lname == "class":
+            tokens = value.lower().split()
+            if any(tok in _HTML_QUOTE_CLASSES or tok.startswith("gmail_quote") for tok in tokens):
+                return True
+    return False
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Single-pass linear-time HTML to plain text extractor with optional
+    fail-closed quote splitting (once a quote container opens, all remaining
+    text routes to `quoted`)."""
+
+    def __init__(self, *, split_quotes: bool = True) -> None:
+        super().__init__(convert_charrefs=True)
+        self._split_quotes = split_quotes
+        self._skip_depth = 0
+        self._in_head = False
+        self._in_quote = False
+        self._own: list[str] = []
+        self._quoted: list[str] = []
+
+    def _emit(self, text: str) -> None:
+        (self._quoted if self._in_quote else self._own).append(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "head":
+            self._in_head = True
+            return
+        if t == "body":
+            self._in_head = False
+        if t in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._in_head or self._skip_depth > 0:
+            return
+        if self._split_quotes and not self._in_quote and _is_html_quote_start(t, attrs):
+            self._in_quote = True
+        if t in _HTML_BLOCK_TAGS:
+            self._emit("\n")
+        elif t in _HTML_CELL_TAGS:
+            self._emit(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "head":
+            self._in_head = False
+            return
+        if t in _HTML_SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._in_head or self._skip_depth > 0:
+            return
+        if t in _HTML_BLOCK_TAGS:
+            self._emit("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._in_head and self._skip_depth == 0 and data:
+            self._emit(data)
+
+    def handle_comment(self, data: str) -> None:
+        return  # HTML comments are never extracted as text
+
+    def result(self) -> tuple[str, str]:
+        return _clean_html_lines("".join(self._own)), _clean_html_lines("".join(self._quoted))
+
+
+def _clean_html_lines(raw: str) -> str:
+    lines = [" ".join(line.split()) for line in raw.replace("\r\n", "\n").splitlines()]
+    out: list[str] = []
+    blank = False
+    for ln in lines:
+        if ln:
+            out.append(ln)
+            blank = False
+        elif out and not blank:
+            out.append("")
+            blank = True
+    return "\n".join(out).strip()
+
+
+def html_to_split_text(html_str: str, *, split_quotes: bool = True) -> tuple[str, str]:
+    """Convert HTML to `(own_text, quoted_text)` in linear time.
+
+    Discards `<script>`, `<style>`, `<head>`, `<title>`, `<noscript>`, and HTML
+    comments. When `split_quotes=True`, any HTML quote container (`<blockquote>`,
+    `.gmail_quote*`, `#divRplyFwdMsg`, etc.) routes all remaining text to
+    `quoted`, and `split_quoted()` runs on the own portion as a second guard."""
+    parser = _HtmlTextExtractor(split_quotes=split_quotes)
+    parser.feed(html_str[:MAX_TEXT_BYTES])
+    parser.close()
+    own_raw, html_quoted = parser.result()
+    if not split_quotes:
+        return own_raw, ""
+    mine, text_quoted = split_quoted(own_raw)
+    combined_quoted = "\n\n".join(p for p in (text_quoted, html_quoted) if p)
+    return mine, combined_quoted
+
+
+def _part_text(part: Message, max_bytes: int = MAX_TEXT_BYTES) -> str:
+    """Safely decode a MIME text part bounded to `max_bytes` without raising on
+    bogus charsets."""
+    payload = part.get_payload(decode=True)
+    if isinstance(payload, bytes | bytearray):
+        raw = bytes(payload[:max_bytes])
+        charset = part.get_content_charset()
+        if charset:
+            try:
+                return raw.decode(charset, errors="replace")
+            except (LookupError, UnicodeError):
+                pass
+        return decode_text(raw)
+    if isinstance(payload, str):
+        return payload[:max_bytes]
+    return ""
+
+
+def _email_body_parts(msg: EmailMessage) -> tuple[str, str]:
+    """Return `(own_text, quoted_text)` from a parsed email, falling back to
+    HTML when `text/plain` is absent or whitespace-only."""
+    plain_part = msg.get_body(preferencelist=("plain",))
+    if plain_part is not None:
+        plain = _part_text(plain_part)
+        if plain.strip():
+            return split_quoted(plain)
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        html_raw = _part_text(html_part)
+        if html_raw.strip():
+            return html_to_split_text(html_raw, split_quotes=True)
+    return "\n", ""
+
+
+def _walk_mime_parts(
+    part: Message, *, nested: bool = False, depth: int = 0
+) -> list[tuple[Message, bool]]:
+    """Depth-first walk of leaf MIME parts tracking whether any non-root
+    ancestor has content type `message/*` (e.g. Forward as Attachment)."""
+    if depth > 16:
+        return []
+    if part.is_multipart():
+        out: list[tuple[Message, bool]] = []
+        subparts = part.get_payload()
+        if isinstance(subparts, list):
+            for child in subparts:
+                if isinstance(child, Message):
+                    child_nested = nested or child.get_content_maintype() == "message"
+                    out.extend(_walk_mime_parts(child, nested=child_nested, depth=depth + 1))
+        return out
+    if part.get_content_maintype() == "message":
+        sub = part.get_payload()
+        if isinstance(sub, list):
+            out = []
+            for child in sub:
+                if isinstance(child, Message):
+                    out.extend(_walk_mime_parts(child, nested=True, depth=depth + 1))
+            return out
+        if isinstance(sub, Message):
+            return _walk_mime_parts(sub, nested=True, depth=depth + 1)
+        raw_sub = part.get_payload(decode=True)
+        if isinstance(raw_sub, bytes | bytearray) and raw_sub:
+            parsed_sub = email.message_from_bytes(bytes(raw_sub), policy=email.policy.default)
+            return _walk_mime_parts(parsed_sub, nested=True, depth=depth + 1)
+    return [(part, nested)]
+
+
+def _has_nested_message(msg: Message) -> bool:
+    """True if `msg` contains any non-root `message/*` part (such as a
+    forwarded `message/rfc822` attachment)."""
+    return any(nested for _, nested in _walk_mime_parts(msg))
+
+
+def _decode_raw_header(raw_val: str) -> str:
+    try:
+        return str(email.header.make_header(email.header.decode_header(raw_val)))
+    except Exception:
+        return raw_val
+
+
+def safe_header_dict(msg: Message) -> dict[str, str]:
+    """Lowercase header -> decoded string map that never crashes on malformed
+    RFC 2047 encoded-words under `email.policy.default`."""
+    out: dict[str, str] = {}
+    for k, raw_v in msg.raw_items():
+        key = k.lower()
+        try:
+            val = str(msg.policy.header_fetch_parse(k, raw_v))
+        except (IndexError, ValueError, TypeError):
+            val = _decode_raw_header(raw_v)
+        out[key] = val
+    return out
+
+
+def safe_header_values(msg: Message, name: str) -> list[str]:
+    """All decoded values for `name` without crashing on malformed RFC 2047 headers."""
+    want = name.lower()
+    out: list[str] = []
+    for k, raw_v in msg.raw_items():
+        if k.lower() != want:
+            continue
+        try:
+            out.append(str(msg.policy.header_fetch_parse(k, raw_v)))
+        except (IndexError, ValueError, TypeError):
+            out.append(_decode_raw_header(raw_v))
+    return out
+
+
+def safe_header(msg: Message, name: str, default: str = "") -> str:
+    vals = safe_header_values(msg, name)
+    return vals[0] if vals else default
+
+
+def is_forwarded_email(msg: EmailMessage) -> bool:
+    """True when an email's decoded subject, nested `message/*` MIME structure,
+    or body markers indicate a forwarded message."""
+    subject = " ".join(safe_header(msg, "Subject").split())
+    if subject and _FWD_SUBJECT.match(subject):
+        return True
+    if _has_nested_message(msg):
+        return True
+    plain_part = msg.get_body(preferencelist=("plain",))
+    if plain_part is not None:
+        plain = _part_text(plain_part)
+        if plain.strip() and _FWD_BODY.search(plain) is not None:
+            return True
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        html_raw = _part_text(html_part)
+        if html_raw.strip():
+            if _HTML_FWD_CLASS.search(html_raw) is not None:
+                return True
+            text, _ = html_to_split_text(html_raw, split_quotes=False)
+            if _FWD_BODY.search(text) is not None:
+                return True
+    return False
+
+
+def mime_attachments(
+    raw: bytes, *, msg: EmailMessage | None = None
+) -> list[tuple[str, bytes, bool]]:
+    """Return `(filename, bytes, from_nested_message)` for each email attachment.
+
+    Ordering is refetch-safe: explicit `Content-Disposition: attachment` parts
+    come first (preserving 1-based indices for existing Gmail `fetch.attachment`
+    records), followed by qualifying `inline`/unspecified non-body, non-image
+    document parts that carry a filename (e.g. Apple Mail inline PDFs/DOCX)."""
+    parsed = msg if msg is not None else email.message_from_bytes(raw, policy=email.policy.default)
+    explicit: list[tuple[str, bytes, bool]] = []
+    inline: list[tuple[str, bytes, bool]] = []
+    for part, nested in _walk_mime_parts(parsed):
+        disposition = part.get_content_disposition()
+        name = part.get_filename()
+        if not name:
+            continue
+        is_explicit = disposition == "attachment"
+        if not is_explicit:
+            if disposition not in ("inline", None):
+                continue
+            ctype = (part.get_content_type() or "").lower()
+            if ctype in ("text/plain", "text/html") or ctype.startswith("image/"):
+                continue
+        try:
+            data = part.get_payload(decode=True)
+        except Exception:  # noqa: S112 - a broken part is left out
+            continue
+        if not isinstance(data, bytes | bytearray):
+            data = b""
+        entry = (name[:200], bytes(data), nested)
+        if is_explicit:
+            explicit.append(entry)
+        else:
+            inline.append(entry)
+    return explicit + inline
+
+
+def _header_emails(msg: Message, header: str, limit: int = _MAX_EMAIL_RECIPIENTS) -> list[str]:
+    """Normalized lowercase email addresses from `header` (display names
+    stripped, deduplicated in order, bounded to `limit`)."""
+    raw_values = safe_header_values(msg, header)
+    if not raw_values:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for _, addr in email.utils.getaddresses(raw_values):
+        clean = addr.strip().lower()
+        if "@" not in clean or clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _attachment_names(msg: Message, limit: int = _MAX_EMAIL_RECIPIENTS) -> list[str]:
+    """Header-only scan of top-level (non-`message/*`) attachment filenames
+    without base64-decoding attachment payloads."""
+    explicit: list[str] = []
+    inline: list[str] = []
+    stack: list[tuple[Message, int]] = [(msg, 0)]
+    while stack:
+        part, depth = stack.pop()
+        if depth > 16:
+            continue
+        if part.is_multipart():
+            subparts = part.get_payload()
+            if isinstance(subparts, list):
+                for child in reversed(subparts):
+                    if isinstance(child, Message) and child.get_content_maintype() != "message":
+                        stack.append((child, depth + 1))
+            continue
+        if part.get_content_maintype() == "message":
+            continue
+        disposition = part.get_content_disposition()
+        fname = part.get_filename()
+        if not fname:
+            continue
+        if disposition == "attachment":
+            explicit.append(fname[:200])
+        elif disposition in ("inline", None):
+            ctype = (part.get_content_type() or "").lower()
+            if ctype not in ("text/plain", "text/html") and not ctype.startswith("image/"):
+                inline.append(fname[:200])
+    return (explicit + inline)[:limit]
 
 
 def extract_eml(
@@ -379,11 +787,10 @@ def extract_eml(
     meta: the subject and the body go to `quoted`. In an own message, a
     subject that starts with "Re:" or "Fwd:" is quoted too."""
     msg = email.message_from_bytes(data, policy=email.policy.default)
-    part = msg.get_body(preferencelist=("plain",))
-    body = part.get_content() if part is not None else ""
-    mine, quoted = split_quoted(body)
-    sender = email.utils.parseaddr(str(msg.get("From", "")))[1].lower()
-    subject = " ".join(str(msg.get("Subject", "")).split())
+    mine, quoted = _email_body_parts(msg)
+    sender = email.utils.parseaddr(safe_header(msg, "From"))[1].lower()
+    subject = " ".join(safe_header(msg, "Subject").split())
+    date_hdr = safe_header(msg, "Date")
     if own is None:
         own = bool(owner_emails and sender and sender in owner_emails)
     if not own:
@@ -393,10 +800,20 @@ def extract_eml(
             title=None,
             text="",
             quoted=text,
-            meta={"date": str(msg.get("Date", "")), "third_party": True},
+            meta={"date": date_hdr, "third_party": True},
             note="the member did not write this message: all text is third-party",
         )
-    meta = {"date": str(msg.get("Date", "")), "from": sender, "subject": subject}
+    meta: dict[str, object] = {"date": date_hdr, "from": sender, "subject": subject}
+    to_addrs = _header_emails(msg, "To")
+    cc_addrs = _header_emails(msg, "Cc")
+    if to_addrs:
+        meta["to"] = to_addrs
+    if cc_addrs:
+        meta["cc"] = cc_addrs
+    if not is_forwarded_email(msg):
+        att_names = _attachment_names(msg)
+        if att_names:
+            meta["attachments"] = att_names
     if subject and _REPLY_SUBJECT.match(subject):
         quoted = "\n\n".join(p for p in (subject, quoted) if p)
         meta["subject"] = ""
@@ -604,10 +1021,14 @@ def extract_json(data: bytes, name: str, media_type: str) -> Extracted:
         )
     if isinstance(obj, dict) and obj.get("schema") == "anagram.index.record.v1":
         rec = obj.get("record", {})
+        raw_text = obj.get("text", "")
+        raw_quoted = obj.get("quoted", "")
+        raw_title = obj.get("title")
         return Extracted(
-            kind=obj.get("kind", "record"),
-            title=obj.get("title"),
-            text=obj.get("text", ""),
+            kind=obj.get("kind", "record") if isinstance(obj.get("kind"), str) else "record",
+            title=raw_title if isinstance(raw_title, str) else None,
+            text=raw_text if isinstance(raw_text, str) else "",
+            quoted=raw_quoted if isinstance(raw_quoted, str) else "",
             prose=bool(obj.get("prose", False)),
             meta={"ref": rec.get("ref")} if isinstance(rec, dict) else {},
         )
@@ -1110,6 +1531,506 @@ def extract_tex(
     )
 
 
+# ------------------------------------------------------------------ OpenDocument (ODT/ODS/ODP)
+
+_NS_ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+_NS_ODF_DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+_NS_ODF_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+ODS_MAX_SHEETS = 20
+ODS_MAX_ROWS = 500
+ODS_MAX_COLS = 100
+_ODF_SPACE_CAP = 64
+
+
+def _safe_pos_int(raw: str | None, default: int = 1) -> int:
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return val if val >= 1 else default
+
+
+_ODF_MAX_DEPTH = 256
+_ODF_BLOCK_NEST = frozenset({f"{_NS_ODF_TEXT}p", f"{_NS_ODF_TEXT}h"})
+
+
+def _odf_elem_text(el: ET.Element, budget: int = MAX_TEXT_BYTES) -> str:
+    """Iteratively collect text of an ODF element up to `budget` chars and
+    `_ODF_MAX_DEPTH`, honoring bounded `<text:s>`, `<text:tab>`, and
+    `<text:line-break>` while skipping nested `<text:p>`/`<text:h>` blocks."""
+    if budget <= 0:
+        return ""
+    parts: list[str] = []
+    used = 0
+    # Stack entries: (node_or_str, depth). Strings are deferred tail text.
+    stack: list[tuple[ET.Element | str, int]] = [(el, 0)]
+    while stack and used < budget:
+        item, depth = stack.pop()
+        if isinstance(item, str):
+            chunk = item[: budget - used]
+            parts.append(chunk)
+            used += len(chunk)
+            continue
+        if depth > _ODF_MAX_DEPTH:
+            continue
+        if item is not el:
+            tag = item.tag
+            if tag in _ODF_BLOCK_NEST:
+                continue
+            if tag == f"{_NS_ODF_TEXT}s":
+                n_sp = min(
+                    _safe_pos_int(item.get(f"{_NS_ODF_TEXT}c")), _ODF_SPACE_CAP, budget - used
+                )
+                if n_sp > 0:
+                    parts.append(" " * n_sp)
+                    used += n_sp
+                continue
+            if tag == f"{_NS_ODF_TEXT}tab":
+                parts.append("\t")
+                used += 1
+                continue
+            if tag == f"{_NS_ODF_TEXT}line-break":
+                parts.append("\n")
+                used += 1
+                continue
+        if item.text:
+            chunk = item.text[: budget - used]
+            parts.append(chunk)
+            used += len(chunk)
+        if used < budget and depth < _ODF_MAX_DEPTH:
+            for child in reversed(list(item)):
+                if child.tail:
+                    stack.append((child.tail, depth))
+                stack.append((child, depth + 1))
+    return "".join(parts).strip()
+
+
+def _odf_title(zf: zipfile.ZipFile, limit: int) -> str | None:
+    raw = _zip_part(zf, "meta.xml", min(MAX_TEXT_BYTES, limit))
+    if raw is None:
+        return None
+    try:
+        el = _xml(raw).find(f".//{_NS_DC}title")
+    except ET.ParseError:
+        return None
+    return el.text.strip()[:200] if el is not None and el.text and el.text.strip() else None
+
+
+def _odf_odt_lines(root: ET.Element) -> list[str]:
+    out: list[str] = []
+    total = 0
+    for el in root.iter():
+        rem = MAX_TEXT_BYTES - total
+        if rem <= 0:
+            break
+        if el.tag == f"{_NS_ODF_TEXT}h":
+            txt = _odf_elem_text(el, rem)
+            if txt:
+                lvl = min(6, _safe_pos_int(el.get(f"{_NS_ODF_TEXT}outline-level"), 1))
+                line = f"{'#' * lvl} {txt}"
+                out.append(line)
+                total += len(line)
+        elif el.tag == f"{_NS_ODF_TEXT}p":
+            txt = _odf_elem_text(el, rem)
+            if txt:
+                out.append(txt)
+                total += len(txt)
+    return out
+
+
+def _odf_odp_lines(root: ET.Element) -> tuple[list[str], int]:
+    pages = list(root.iter(f"{_NS_ODF_DRAW}page"))
+    out: list[str] = []
+    total = 0
+    for idx, page in enumerate(pages, start=1):
+        if total >= MAX_TEXT_BYTES:
+            break
+        texts: list[str] = []
+        page_used = 0
+        for p in page.iter(f"{_NS_ODF_TEXT}p"):
+            rem = MAX_TEXT_BYTES - total - page_used
+            if rem <= 0:
+                break
+            t = _odf_elem_text(p, rem)
+            if t:
+                texts.append(t)
+                page_used += len(t)
+        if not texts:
+            continue
+        pname = page.get(f"{_NS_ODF_DRAW}name") or f"Slide {idx}"
+        head = f"# {texts[0]}" if texts[0] else f"# {pname}"
+        out.append(head)
+        total += len(head)
+        for line in texts[1:]:
+            item = f"- {line}"
+            out.append(item)
+            total += len(item)
+        out.append("")
+    return out, len(pages)
+
+
+def _odf_ods_row(tr: ET.Element, budget: int) -> list[str]:
+    cells: list[str] = []
+    row_chars = 0
+    for cell in tr:
+        if len(cells) >= ODS_MAX_COLS or row_chars >= budget:
+            break
+        if cell.tag not in (
+            f"{_NS_ODF_TABLE}table-cell",
+            f"{_NS_ODF_TABLE}covered-table-cell",
+        ):
+            continue
+        rep = _safe_pos_int(cell.get(f"{_NS_ODF_TABLE}number-columns-repeated"))
+        val_parts: list[str] = []
+        val_used = 0
+        for p in cell.iter(f"{_NS_ODF_TEXT}p"):
+            rem = budget - row_chars - val_used
+            if rem <= 0:
+                break
+            t = _odf_elem_text(p, rem)
+            if t:
+                val_parts.append(t)
+                val_used += len(t) + 1
+        val = " ".join(val_parts)
+        if not val:
+            if cells:
+                take = min(rep, ODS_MAX_COLS - len(cells))
+                cells.extend([""] * take)
+                row_chars += take * 3
+            continue
+        unit = len(val) + 3
+        max_by_budget = max(1, (budget - row_chars) // unit) if budget > row_chars else 0
+        take = min(rep, ODS_MAX_COLS - len(cells), max_by_budget)
+        if take > 0:
+            cells.extend([val] * take)
+            row_chars += take * unit
+    while cells and not cells[-1]:
+        cells.pop()
+    return cells
+
+
+def _odf_ods_lines(root: ET.Element) -> tuple[list[str], int]:
+    tables = list(root.iter(f"{_NS_ODF_TABLE}table"))
+    out: list[str] = []
+    total = 0
+    for tbl in tables[:ODS_MAX_SHEETS]:
+        if total >= MAX_TEXT_BYTES:
+            break
+        sname = tbl.get(f"{_NS_ODF_TABLE}name") or "Sheet"
+        out.append(f"# {sname}")
+        row_count = 0
+        for tr in tbl.iter(f"{_NS_ODF_TABLE}table-row"):
+            rem = MAX_TEXT_BYTES - total
+            if row_count >= ODS_MAX_ROWS or rem <= 0:
+                break
+            vals = _odf_ods_row(tr, rem)
+            if not vals:
+                continue
+            rep = min(
+                _safe_pos_int(tr.get(f"{_NS_ODF_TABLE}number-rows-repeated")),
+                ODS_MAX_ROWS - row_count,
+            )
+            line = " | ".join(vals)[:rem]
+            for _ in range(rep):
+                out.append(line)
+                row_count += 1
+                total += len(line)
+                if row_count >= ODS_MAX_ROWS or total >= MAX_TEXT_BYTES:
+                    break
+        out.append("")
+    return out, len(tables)
+
+
+def extract_odf(data: bytes, name: str, media_type: str) -> Extracted:
+    """Bounded stdlib extractor for OpenDocument (`.odt`, `.ods`, `.odp`)."""
+    kind = "slides" if media_type == ODP else ("table" if media_type == ODS else "document")
+    prose = media_type != ODS
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return Extracted(kind=kind, prose=prose, note="odf: not a zip file")
+    with zf:
+        raw = _zip_part(zf, "content.xml", MAX_ZIP_PART)
+        if raw is None:
+            return Extracted(kind=kind, prose=prose, note="odf: no content.xml")
+        try:
+            root = _xml(raw)
+        except ET.ParseError as exc:
+            return Extracted(kind=kind, prose=prose, note=f"odf: {exc}")
+        title = _odf_title(zf, MAX_ZIP_TOTAL - len(raw))
+    meta: dict[str, object] = {}
+    if media_type == ODP:
+        lines, slides = _odf_odp_lines(root)
+        meta["slides"] = slides
+    elif media_type == ODS:
+        lines, sheets = _odf_ods_lines(root)
+        meta["sheets"] = sheets
+    else:
+        lines = _odf_odt_lines(root)
+    text = "\n\n".join(lines) if media_type == ODT else "\n".join(lines)
+    return Extracted(
+        kind=kind,
+        title=title or _first_title_line(text) or Path(name).stem,
+        text=text.strip() + ("\n" if text.strip() else ""),
+        prose=prose,
+        meta=meta,
+    )
+
+
+# ------------------------------------------------------------------ RTF (.rtf)
+
+MAX_RTF_DEPTH = 256
+_RTF_SKIP_DESTS = frozenset(
+    {
+        "fonttbl",
+        "colortbl",
+        "stylesheet",
+        "info",
+        "pict",
+        "object",
+        "header",
+        "footer",
+        "headerl",
+        "headerr",
+        "headerf",
+        "footerl",
+        "footerr",
+        "footerf",
+        "datafield",
+        "fldinst",
+        "listtable",
+        "listoverridetable",
+        "revtbl",
+        "rsidtbl",
+        "themedata",
+        "colorschememapping",
+        "latentstyles",
+        "datastore",
+    }
+)
+_RTF_SPECIAL = {
+    "par": "\n",
+    "line": "\n",
+    "tab": "\t",
+    "emdash": "—",
+    "endash": "–",
+    "lquote": "‘",
+    "rquote": "’",
+    "ldblquote": "“",
+    "rdblquote": "”",
+}
+
+
+def _rtf_flush_surrogate(out: list[str], high: int | None, code: int) -> int | None:
+    if 0xD800 <= code <= 0xDBFF:
+        return code
+    if 0xDC00 <= code <= 0xDFFF:
+        if high is not None:
+            cp = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00)
+            out.append(chr(cp))
+        return None
+    if 0 <= code <= 0x10FFFF:
+        out.append(chr(code))
+    return None
+
+
+def _rtf_read_control(raw: bytes, i: int, n: int) -> tuple[str, int | None, int]:
+    """Read an RTF control word or symbol starting right after `\\`."""
+    if i >= n:
+        return "", None, i
+    ch = raw[i]
+    if not (65 <= ch <= 90 or 97 <= ch <= 122):
+        return chr(ch), None, i + 1
+    start = i
+    while i < n and (65 <= raw[i] <= 90 or 97 <= raw[i] <= 122):
+        i += 1
+    word = raw[start:i].decode("ascii")
+    num: int | None = None
+    if i < n and (raw[i] == 45 or 48 <= raw[i] <= 57):
+        nstart = i
+        if raw[i] == 45:
+            i += 1
+        while i < n and 48 <= raw[i] <= 57:
+            i += 1
+        if i > nstart and raw[nstart:i] != b"-" and (i - nstart) <= 12:
+            try:
+                num = int(raw[nstart:i])
+            except ValueError:
+                num = None
+    if i < n and raw[i] == 32:
+        i += 1
+    return word, num, i
+
+
+class _RtfState:
+    def __init__(self) -> None:
+        self.stack: list[tuple[int, bool]] = [(1, False)]
+        self.uc = 1
+        self.skip = False
+        self.out: list[str] = []
+        self.high_surrogate: int | None = None
+        self.skip_chars = 0
+
+    def push(self) -> bool:
+        if len(self.stack) >= MAX_RTF_DEPTH:
+            return False
+        self.stack.append((self.uc, self.skip))
+        return True
+
+    def pop(self) -> None:
+        if len(self.stack) > 1:
+            self.uc, self.skip = self.stack.pop()
+            self.high_surrogate = None
+
+    def handle_control(self, raw: bytes, i: int, n: int) -> int:
+        word, num, nxt = _rtf_read_control(raw, i, n)
+        if word == "bin" and num is not None and num > 0:
+            return min(n, nxt + num)
+        if word == "*":
+            self.skip = True
+            return nxt
+        if word == "'" and nxt + 2 <= n:
+            if not self.skip:
+                if self.skip_chars > 0:
+                    self.skip_chars -= 1
+                else:
+                    try:
+                        bval = bytes([int(raw[nxt : nxt + 2], 16)])
+                        self.out.append(bval.decode("cp1252", errors="replace"))
+                        self.high_surrogate = None
+                    except ValueError:
+                        pass
+            return nxt + 2
+        if word in _RTF_SKIP_DESTS:
+            self.skip = True
+            return nxt
+        if word == "uc" and num is not None and num >= 0:
+            self.uc = min(num, 16)
+            return nxt
+        if self.skip:
+            return nxt
+        if word == "u" and num is not None:
+            code = num + 65536 if num < 0 else num
+            self.high_surrogate = _rtf_flush_surrogate(self.out, self.high_surrogate, code)
+            self.skip_chars = self.uc
+        elif word in _RTF_SPECIAL:
+            self.out.append(_RTF_SPECIAL[word])
+            self.high_surrogate = None
+        elif word in ("\\", "{", "}"):
+            self.out.append(word)
+            self.high_surrogate = None
+        elif word == "~":
+            self.out.append(" ")
+            self.high_surrogate = None
+        return nxt
+
+
+def extract_rtf(data: bytes, name: str, media_type: str) -> Extracted:
+    """Linear-time, bounded stdlib extractor for Rich Text Format (`.rtf`)."""
+    raw = data[:MAX_TEXT_BYTES]
+    if not raw.lstrip().startswith(b"{\\rtf"):
+        return Extracted(kind="document", prose=True, note="rtf: bad signature")
+    st = _RtfState()
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == 123:  # '{'
+            if not st.push():
+                break
+            i += 1
+        elif ch == 125:  # '}'
+            st.pop()
+            i += 1
+        elif ch == 92:  # '\\'
+            i = st.handle_control(raw, i + 1, n)
+        elif ch in (10, 13):
+            i += 1
+        else:
+            if not st.skip:
+                if st.skip_chars > 0:
+                    st.skip_chars -= 1
+                else:
+                    st.out.append(
+                        chr(ch) if ch < 128 else bytes([ch]).decode("cp1252", errors="replace")
+                    )
+                    st.high_surrogate = None
+            i += 1
+    text = _normalize_tex_whitespace("".join(st.out))
+    return Extracted(
+        kind="document",
+        title=_first_title_line(text) or Path(name).stem,
+        text=text,
+        prose=True,
+        meta={"format": "rtf"},
+    )
+
+
+# ------------------------------------------------------------------ Transcripts (.vtt / .srt)
+
+_CUE_TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}")
+_VTT_VOICE_RE = re.compile(r"<v(?:\.[^>.\s]+)*\s+([^>]+)>", re.I)
+_VTT_TAG_RE = re.compile(r"</?[^>]+>")
+_SPEAKER_LINE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 .,'_-]{0,48}):\s+(.+)$")
+
+
+def _clean_cue_line(raw: str) -> str:
+    line = _VTT_VOICE_RE.sub(r"\1: ", raw)
+    line = _VTT_TAG_RE.sub("", line)
+    return " ".join(line.split())
+
+
+def extract_transcript(data: bytes, name: str, media_type: str) -> Extracted:
+    """Bounded linear-time extractor for WebVTT (`.vtt`) and SubRip (`.srt`)
+    meeting/interview transcripts."""
+    text_raw = decode_text(data[:MAX_TEXT_BYTES]).lstrip("\ufeff").replace("\r\n", "\n")
+    is_vtt = media_type == VTT
+    blocks = re.split(r"\n{2,}", text_raw)
+    utterances: list[tuple[str | None, list[str]]] = []
+    speakers: set[str] = set()
+    for idx, blk in enumerate(blocks):
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        first = lines[0]
+        if is_vtt and idx == 0 and first.startswith("WEBVTT"):
+            continue
+        if is_vtt and first.startswith(("NOTE", "STYLE", "REGION")):
+            continue
+        ts_idx = next((i for i, ln in enumerate(lines) if _CUE_TIME_RE.match(ln)), None)
+        content_lines = lines[ts_idx + 1 :] if ts_idx is not None else lines
+        body_lines: list[str] = []
+        for ln in content_lines:
+            if ts_idx is None and not body_lines and ln.isdigit():
+                continue
+            cleaned = _clean_cue_line(ln)
+            if cleaned:
+                body_lines.append(cleaned)
+        if not body_lines:
+            continue
+        joined = " ".join(body_lines)
+        m = _SPEAKER_LINE_RE.match(joined)
+        speaker = m.group(1).strip() if m else None
+        content = m.group(2).strip() if m else joined
+        if speaker:
+            speakers.add(speaker)
+        if utterances and speaker is not None and utterances[-1][0] == speaker:
+            utterances[-1][1].append(content)
+        else:
+            utterances.append((speaker, [content]))
+    rendered = "\n\n".join(
+        f"{sp}: {' '.join(frags)}" if sp else " ".join(frags) for sp, frags in utterances
+    )
+    return Extracted(
+        kind="transcript",
+        title=Path(name).stem,
+        text=(rendered + "\n") if rendered else "",
+        prose=True,
+        meta={"format": "vtt" if is_vtt else "srt", "speakers": sorted(speakers)},
+    )
+
+
 # ------------------------------------------------------------------ dispatch
 
 _EXTRACTORS = {
@@ -1123,9 +2044,15 @@ _EXTRACTORS = {
     "text/yaml": extract_text,
     "text/csv": extract_csv,
     "text/tab-separated-values": extract_csv,
+    VTT: extract_transcript,
+    SRT: extract_transcript,
     IPYNB: extract_ipynb,
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": extract_pptx,
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": extract_docx,
+    ODT: extract_odf,
+    ODS: extract_odf,
+    ODP: extract_odf,
+    "application/rtf": extract_rtf,
     "image/png": extract_png,
     "image/jpeg": extract_jpeg,
     "application/pdf": extract_pdf,

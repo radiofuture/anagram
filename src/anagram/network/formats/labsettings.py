@@ -22,7 +22,7 @@ KIND_SETTINGS = "lab_settings"
 SETTINGS_REF = "settings"
 SETTINGS_SCHEMA = "anagram.lab_settings.v1"
 SECTIONS = ("models", "disclosure", "oauth_clients", "sources", "matching")
-OAUTH_PROVIDERS = ("google", "notion")
+OAUTH_PROVIDERS = ("google", "notion", "microsoft")
 LAB_DEFAULTS = ("private", "lab")
 _SETTINGS_META = {
     "schema",

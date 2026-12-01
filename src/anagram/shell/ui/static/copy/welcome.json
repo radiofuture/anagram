@@ -33,6 +33,7 @@
   "email_label": "Email address",
   "email_help": "Optional. Members who know this address can find you.",
   "join_action": "Join",
+  "join_busy": "Joining…",
   "code_title": "Enter the code",
   "code_lead": "Your community server sent a code to {email}.",
   "code_label": "Code",

@@ -50,6 +50,7 @@ FLOW_KEEP_S = 15 * 60.0  # a finished flow stays readable for this time
 API_KEY_CLIENT = "api-key"  # the `client_id` of an account with a pasted key
 PROVIDER_PAGES = {
     "google": "https://myaccount.google.com/permissions",
+    "microsoft": "https://myaccount.microsoft.com/myapps",
     "notion": "https://www.notion.so/my-integrations",
 }
 

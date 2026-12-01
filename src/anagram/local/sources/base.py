@@ -81,10 +81,11 @@ def record_item(
     prose: bool = False,
     time: str | None = None,
     extra: dict | None = None,
+    quoted: str = "",
 ) -> EvidenceItem:
     """An evidence item for a source record (not a file). The evidence bytes
     are canonical JSON of the record with the text that the source gave."""
-    doc = {
+    doc: dict[str, object] = {
         "kind": kind,
         "prose": prose,
         "record": record,
@@ -92,6 +93,8 @@ def record_item(
         "text": text,
         "title": title,
     }
+    if quoted:
+        doc["quoted"] = quoted
     data = canonical_json(doc)
     return EvidenceItem(
         key=key,

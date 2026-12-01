@@ -111,6 +111,7 @@ def test_walk_1_join_and_add_a_source(walk):
     expect(page.get_by_role("heading", name=copy("details.setup_title"))).to_be_visible()
     page.get_by_label(copy("details.institution")).fill("Northbridge")
     page.get_by_text("Northbridge University").click()
+    page.locator("label[for='lab-new']").click()
     page.get_by_label(copy("details.new_lab")).fill("Chen Lab")
     page.evaluate(RECORD_SETDOWN)
     page.get_by_role("button", name=copy("details.save_setup")).click()

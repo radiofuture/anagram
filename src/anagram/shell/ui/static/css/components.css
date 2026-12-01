@@ -71,7 +71,7 @@
   outline-offset: -3px;
 }
 .ag-row-title {
-  font-size: 1.0625rem;
+  font-size: 1rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -309,6 +309,12 @@
 .ag-choices legend {
   font-size: 1rem;
   padding: 0;
+}
+@media (min-width: 720px) {
+  .ag-role-choices .ag-choices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+  }
 }
 .ag-checks {
   display: grid;
@@ -717,9 +723,9 @@ p.ag-empty {
 }
 .ag-picker-place {
   margin: 0 0 16px;
-  font-size: 1.5rem;
-  line-height: 1.2;
-  letter-spacing: -0.03em;
+  font-size: 1.125rem;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
 .ag-picker-place small {

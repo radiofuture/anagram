@@ -78,7 +78,7 @@ log = logging.getLogger(__name__)
 KIND = "labspace"
 ITEM_KIND = "lab_item"
 MEDIA_TYPE = "text/markdown"
-NEVER_IN_LAB = frozenset({"gmail"})  # mail stays private
+NEVER_IN_LAB = frozenset({"gmail", "outlook"})  # mail stays private
 _FACT_KINDS = FACT_KINDS_FROM_LAB
 _TITLE_MAX = 500
 _FACT_MAX = 2000
@@ -281,6 +281,8 @@ def _draft(idx: LocalIndex, src: dict, sid: str, key: str):
         raise LabError("This item is not in your index.")
     if idx.is_third_party(row["id"]):
         raise LabError("Another person wrote this item. It stays in your private space.")
+    if idx.is_confidential(row["id"]):
+        raise LabError("Confidential items stay in your private space.")
     doc = idx.document(row["id"])
     if doc is None:
         return None

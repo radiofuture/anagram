@@ -57,7 +57,9 @@ from typing import ClassVar
 
 from anagram.core.crypto.chunked import hash_bytes
 from anagram.core.timefmt import iso_seconds
+from anagram.local.index import extract, jobs
 from anagram.local.index.media import DOCX, PPTX, XLSX, sniff_bytes
+from anagram.local.index.store import dumps, loads
 from anagram.local.sources.base import (
     Connector,
     ConnectorError,
@@ -293,14 +295,60 @@ def is_bulk(headers: Mapping[str, str]) -> bool:
 
 def _headers(raw: bytes) -> dict[str, str]:
     head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
-    msg = email.message_from_bytes(head + b"\r\n\r\n", policy=email.policy.compat32)
-    return {k.lower(): str(v) for k, v in msg.items()}
+    msg = email.message_from_bytes(head + b"\r\n\r\n", policy=email.policy.default)
+    return extract.safe_header_dict(msg)
 
 
 def _rfc3339(ms: int | None) -> str | None:
     if ms is None:
         return None
     return iso_seconds(ms / 1000)
+
+
+_MAX_TP_THREAD_CACHE = 2000
+
+
+def quarantine_thread_duplicates(index, sid: str) -> int:
+    """Retroactively quarantine any own `email_attachment` in `sid` whose
+    content digest matches a `third_party` attachment in the same `same_thread`
+    (handles out-of-order newest-first backfills in `mode=all` / `labels`)."""
+    store = index.store
+    rows = store.q(
+        "SELECT DISTINCT i2.id AS item_id, v2.id AS vid, i2.name, i2.mtime_ns, v2.extra"
+        " FROM item i1"
+        " JOIN version v1 ON v1.item_id = i1.id"
+        "   AND v1.n = (SELECT max(n) FROM version WHERE item_id = i1.id)"
+        " JOIN relation r1 ON r1.src = 'item:' || i1.id AND r1.kind = 'same_thread'"
+        " JOIN relation r2 ON r2.dst = r1.dst AND r2.kind = 'same_thread'"
+        "   AND r2.src != r1.src"
+        " JOIN item i2 ON r2.src = 'item:' || i2.id"
+        " JOIN version v2 ON v2.item_id = i2.id"
+        "   AND v2.n = (SELECT max(n) FROM version WHERE item_id = i2.id)"
+        " WHERE i1.source_id = ? AND i2.source_id = ?"
+        "   AND i1.present = 1 AND i2.present = 1"
+        "   AND i1.kind = 'email_attachment' AND i2.kind = 'email_attachment'"
+        "   AND v1.digest_hex = v2.digest_hex"
+        "   AND coalesce(json_extract(v1.extra, '$.third_party'), 0) = 1"
+        "   AND coalesce(json_extract(v2.extra, '$.third_party'), 0) = 0",
+        (sid, sid),
+    )
+    if not rows:
+        return 0
+    t = index.clock()
+    with store.transaction():
+        for r in rows:
+            extra = loads(r["extra"]) or {}
+            extra[third_party.MARK] = True
+            att_n = int((extra.get("fetch") or {}).get("attachment") or 1)
+            ms = int(r["mtime_ns"]) // 1_000_000 if r["mtime_ns"] is not None else None
+            neutral = third_party.attachment_name(att_n, r["name"] or "", ms)
+            store.x("UPDATE item SET name = ? WHERE id = ?", (neutral, r["item_id"]))
+            store.x("UPDATE version SET extra = ? WHERE id = ?", (dumps(extra), r["vid"]))
+            index.jobs.drop_chunks(r["vid"])
+            store.x("DELETE FROM fact WHERE version_id = ?", (r["vid"],))
+            store.x("DELETE FROM document WHERE version_id = ?", (r["vid"],))
+            jobs.enqueue(store, jobs.CONVERT, r["vid"], sid, t, reset=True)
+    return len(rows)
 
 
 class GmailConnector(Connector):
@@ -326,6 +374,7 @@ class GmailConnector(Connector):
         self.max_items = max_items
         self._ctx = ctx
         self._api: GoogleApi | None = None
+        self._thread_tp_digests: dict[str, set[str]] = {}
 
     @classmethod
     def from_config(cls, cfg: dict, ctx: SourceContext) -> GmailConnector:
@@ -359,6 +408,7 @@ class GmailConnector(Connector):
     # ---------------------------------------------------------------- sync
 
     def sync(self, ctx: SyncContext) -> Iterator:
+        self._thread_tp_digests.clear()
         state = dict(ctx.state) if ctx.state.get("v") == 1 else {}
         if ctx.state.get("reset"):
             state = {}
@@ -494,15 +544,24 @@ class GmailConnector(Connector):
             raise
         raw = base64.urlsafe_b64decode(msg.get("raw", "") + "=" * (-len(msg.get("raw", "")) % 4))
         labels = set(msg.get("labelIds") or [])
-        headers = _headers(raw)
+        parsed = email.message_from_bytes(raw, policy=email.policy.default)
+        headers = extract.safe_header_dict(parsed)
         ms = int(msg["internalDate"]) if msg.get("internalDate") else None
         if not flt.matches(
             labels, headers, len(raw), label_names=state.get("labels"), internal_ms=ms
         ):
             return
-        yield from self._items(key, tid, mid, raw, labels, headers, ms, flt)
+        yield from self._items(ctx, key, tid, mid, raw, parsed, labels, headers, ms, flt)
 
-    def _items(self, key, tid, mid, raw, labels, headers, ms, flt) -> Iterator:
+    def _record_tp_digest(self, tid: str, digest_hex: str) -> None:
+        if (
+            len(self._thread_tp_digests) >= _MAX_TP_THREAD_CACHE
+            and tid not in self._thread_tp_digests
+        ):
+            self._thread_tp_digests.clear()
+        self._thread_tp_digests.setdefault(tid, set()).add(digest_hex)
+
+    def _items(self, ctx, key, tid, mid, raw, parsed, labels, headers, ms, flt) -> Iterator:
         own = bool(labels & OWN_LABELS)  # no label: received (fail closed)
         extra = {
             "fetch": {"id": mid},
@@ -532,10 +591,15 @@ class GmailConnector(Connector):
         yield Upsert(item)
         if not flt.attachments:
             return
-        for n, (name, data) in enumerate(attachments(raw), start=1):
-            mt = sniff_bytes(data, name)
+        forwarded = own and extract.is_forwarded_email(parsed)
+        for n, (att_name, data, from_nested) in enumerate(
+            extract.mime_attachments(raw, msg=parsed), start=1
+        ):
+            mt = sniff_bytes(data, att_name)
             if mt not in ATTACHMENT_TYPES or len(data) > ATTACHMENT_MAX:
                 continue
+            digest = hash_bytes(data)
+            digest_hex = digest.digest.hex()
             a_extra = {
                 "fetch": {"attachment": n, "id": mid},
                 "relations": [
@@ -545,15 +609,25 @@ class GmailConnector(Connector):
                 "thread": tid,
             }
             if not own:  # an attachment of a received mail: the sender's text
+                self._record_tp_digest(tid, digest_hex)
+                att_tp = True
+            else:
+                att_tp = (
+                    from_nested
+                    or forwarded
+                    or digest_hex in self._thread_tp_digests.get(tid, ())
+                    or ctx.has_third_party_digest(f"{tid}/", digest_hex)
+                )
+            if att_tp:
                 a_extra[third_party.MARK] = True
-                name = third_party.attachment_name(n, name, ms)
+                att_name = third_party.attachment_name(n, att_name, ms)
             yield Upsert(
                 EvidenceItem(
                     key=f"{key}/a{n}",
                     kind="email_attachment",
-                    name=name,
+                    name=att_name,
                     media_type=mt,
-                    digest=hash_bytes(data),
+                    digest=digest,
                     ref=f"gmail:{mid}/a{n}",
                     mtime_ns=item.mtime_ns,
                     time=item.time,
@@ -561,6 +635,9 @@ class GmailConnector(Connector):
                     extra=a_extra,
                 )
             )
+
+    def after_sync(self, index, sid: str) -> None:
+        quarantine_thread_duplicates(index, sid)
 
     def fetch(self, key: str, extra: dict) -> bytes:
         fetch = extra.get("fetch") or {}
@@ -718,20 +795,7 @@ def _end_reconcile(ctx: SyncContext, state: dict, flt: GmailFilter) -> Iterator[
 
 
 def attachments(raw: bytes) -> list[tuple[str, bytes]]:
-    """`(file name, bytes)` of each attachment that is not inline, in the
-    order of the MIME tree."""
-    msg = email.message_from_bytes(raw, policy=email.policy.default)
-    out = []
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        disposition = part.get_content_disposition()
-        name = part.get_filename()
-        if disposition != "attachment" or not name:
-            continue
-        try:
-            data = part.get_payload(decode=True) or b""
-        except Exception:  # noqa: S112 - a broken part is left out
-            continue
-        out.append((name[:200], data))
-    return out
+    """`(file name, bytes)` of each attachment, explicit attachments first
+    (preserving 1-based refetch indices) followed by qualifying inline
+    non-image document parts."""
+    return [(name, data) for name, data, _ in extract.mime_attachments(raw)]

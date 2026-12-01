@@ -36,7 +36,8 @@ def test_no_lab_gives_an_empty_list(member):
     out = tc.get("/api/source-settings").json()
     assert out["labs"] == []
     assert "gmail" not in {k["kind"] for k in out["kinds"]}  # mail stays private
-    assert {"folder", "gdrive", "notion"} <= {k["kind"] for k in out["kinds"]}
+    assert "outlook" not in {k["kind"] for k in out["kinds"]}  # mail stays private
+    assert {"folder", "gdrive", "onedrive", "notion"} <= {k["kind"] for k in out["kinds"]}
 
 
 def test_a_lab_admin_sets_the_google_client(member):
@@ -44,7 +45,11 @@ def test_a_lab_admin_sets_the_google_client(member):
     lab_id = make_lab(svc)
     assert not kinds(tc)["gdrive"]["available"]
     row = tc.get("/api/source-settings").json()["labs"][0]
-    assert row["can_edit"] is True and row["clients"] == {"google": None, "notion": None}
+    assert row["can_edit"] is True and row["clients"] == {
+        "google": None,
+        "microsoft": None,
+        "notion": None,
+    }
     r = put_client(tc, lab_id, "google", client_id=GOOGLE_ID, client_secret="GOCSPX-secret-1")
     assert r.status_code == 200, r.text
     assert r.json()["clients"]["google"] == {"client_id": GOOGLE_ID, "has_secret": True}
@@ -127,5 +132,10 @@ def test_the_lab_rules_for_sources(member):
     r = tc.put(url, json={"allowed_kinds": None}, headers=ORIGIN)
     assert r.json()["sources"] == {"allowed_kinds": None, "lab_default": "lab"}
     assert kinds(tc)["folder"]["labs"]
-    for bad in ({"allowed_kinds": ["gmail"]}, {"lab_default": "everyone"}, {}):
+    for bad in (
+        {"allowed_kinds": ["gmail"]},
+        {"allowed_kinds": ["outlook"]},
+        {"lab_default": "everyone"},
+        {},
+    ):
         assert tc.put(url, json=bad, headers=ORIGIN).status_code == 400

@@ -168,7 +168,14 @@ class Guess:
 def path_words(info: ItemInfo | None) -> list[str]:
     if info is None:
         return []
-    text = f"{info.ref or ''}/{info.name or ''}".lower()
+    extra = info.extra or {}
+    folder_path = extra.get("folder_path")
+    fp = (
+        folder_path
+        if isinstance(folder_path, str) and folder_path.strip() and not extra.get("third_party")
+        else ""
+    )
+    text = f"{fp}/{info.ref or ''}/{info.name or ''}".lower()
     words = [w for w in re.split(r"[^a-z0-9]+", text) if w]
     parts = [p for p in re.split(r"[/\\]", text) if p]
     return words + parts
@@ -216,11 +223,16 @@ def _metadata_guess(doc: Document | None, info: ItemInfo, dk: str) -> Guess | No
     ext = _ext(info)
     if name in NOISE_NAMES or ext in NOISE_EXT or name.startswith(("~$", ".~lock")):
         return Guess("noise", 0.95)
+    is_tp = (doc is not None and bool(doc.meta.get("third_party"))) or bool(
+        (info.extra or {}).get("third_party")
+    )
+    if ik in ("zotero_note", "zotero_annotation") and not is_tp:
+        return Guess("note", 0.95)
     if ik in REFERENCE_ITEMS or sk in REFERENCE_SOURCES or dk == "bibliography":
         return Guess("reference", 0.95)
     if ik in CODE_ITEMS or dk in ("code", "code_repo") or (ext in CODE_EXT and ext != "tex"):
         return Guess("code", 0.95)
-    if dk == "email" or mt == "message/rfc822" or sk == "gmail":
+    if dk == "email" or mt == "message/rfc822" or sk in ("gmail", "outlook"):
         return Guess("correspondence", 0.95)
     if doc is not None and doc.meta.get("third_party"):
         return Guess("reference", 0.9)  # a file that another person wrote

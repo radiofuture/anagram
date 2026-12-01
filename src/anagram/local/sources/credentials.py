@@ -269,7 +269,7 @@ class CredentialStore:
         )
         resp = self.http("POST", provider.token_url, headers, body)
         if resp.status == 200:
-            new = parse_tokens(resp.json(), self.clock(), old=tokens)
+            new = parse_tokens(resp.json(), self.clock(), old=tokens, provider=provider.name)
             self.keystore.put(key_name(acct.id), new.to_bytes(), overwrite=True)
             return new
         if resp.status in (400, 401) and token_error(resp) in (

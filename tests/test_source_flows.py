@@ -16,7 +16,7 @@ def test_each_flow_has_the_five_keys_and_a_unique_id():
 
 def test_connected_sources_name_the_services_and_what_they_see():
     f = BY_ID["connected-sources"]
-    for service in ("Google", "Notion", "Zotero"):
+    for service in ("Google", "Microsoft", "Notion", "Zotero"):
         assert service in f["to"]
     assert "which items" in f["what"]
     assert "Not the community server" in f["can_see"]

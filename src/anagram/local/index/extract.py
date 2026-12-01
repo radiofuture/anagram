@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import email
+import email.header
 import email.policy
 import email.utils
 import io
@@ -39,6 +40,8 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from email.message import EmailMessage, Message
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -359,7 +362,375 @@ def split_quoted(body: str) -> tuple[str, str]:
 
 # A subject that starts with a reply or forward prefix is the subject of the
 # other person's message.
-_REPLY_SUBJECT = re.compile(r"^\s*(re|fw|fwd|aw|wg|tr|sv|vs|r|rif|enc|res)\s*(\[\d+\])?\s*:", re.I)
+_REPLY_SUBJECT = re.compile(
+    r"^\s*(re|fw|fwd|aw|wg|tr|rv|sv|vs|r|rif|enc|res)\s*(\[\d+\])?\s*:", re.I
+)
+_FWD_SUBJECT = re.compile(
+    r"^\s*(?:(?:re|aw|sv|vs|r|rif|res)\s*(?:\[\d+\])?\s*:\s*)*(fw|fwd|wg|tr|rv|enc)\s*(\[\d+\])?\s*:",
+    re.I,
+)
+_FWD_BODY = re.compile(
+    r"(?im)^\s*(?:-{2,}\s*forwarded message\s*-{2,}|begin forwarded message:)\s*$"
+)
+_HTML_FWD_CLASS = re.compile(
+    r"""\bclass\s*=\s*["'][^"']*\b(?:moz-forward-container|isforwardcontent)\b""",
+    re.I,
+)
+
+_HTML_SKIP_TAGS = frozenset({"script", "style", "title", "noscript"})
+_HTML_BLOCK_TAGS = frozenset(
+    {
+        "p",
+        "div",
+        "br",
+        "li",
+        "tr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "blockquote",
+        "hr",
+        "pre",
+        "section",
+        "article",
+        "header",
+        "footer",
+    }
+)
+_HTML_CELL_TAGS = frozenset({"td", "th"})
+_HTML_QUOTE_CLASSES = frozenset(
+    {
+        "gmail_quote",
+        "gmail_quote_container",
+        "gmail_attr",
+        "yahoo_quoted",
+        "protonmail_quote",
+        "moz-cite-prefix",
+        "moz-forward-container",
+        "appleoriginalcontents",
+        "zmail_extra",
+        "elided-text",
+        "outlookmessageheader",
+        "isforwardcontent",
+        "isreplycontent",
+    }
+)
+_HTML_QUOTE_IDS = frozenset(
+    {
+        "appendonsend",
+        "divrplyfwdmsg",
+        "mail-editor-reference-message-container",
+        "stopspelling",
+    }
+)
+_MAX_EMAIL_RECIPIENTS = 50
+
+
+def _is_html_quote_start(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+    """True when an HTML element opens a quoted reply or forward container."""
+    if tag == "blockquote":
+        return True
+    for name, value in attrs:
+        if not value:
+            continue
+        lname = name.lower()
+        if lname == "id" and value.strip().lower() in _HTML_QUOTE_IDS:
+            return True
+        if lname == "class":
+            tokens = value.lower().split()
+            if any(tok in _HTML_QUOTE_CLASSES or tok.startswith("gmail_quote") for tok in tokens):
+                return True
+    return False
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Single-pass linear-time HTML to plain text extractor with optional
+    fail-closed quote splitting (once a quote container opens, all remaining
+    text routes to `quoted`)."""
+
+    def __init__(self, *, split_quotes: bool = True) -> None:
+        super().__init__(convert_charrefs=True)
+        self._split_quotes = split_quotes
+        self._skip_depth = 0
+        self._in_head = False
+        self._in_quote = False
+        self._own: list[str] = []
+        self._quoted: list[str] = []
+
+    def _emit(self, text: str) -> None:
+        (self._quoted if self._in_quote else self._own).append(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "head":
+            self._in_head = True
+            return
+        if t == "body":
+            self._in_head = False
+        if t in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._in_head or self._skip_depth > 0:
+            return
+        if self._split_quotes and not self._in_quote and _is_html_quote_start(t, attrs):
+            self._in_quote = True
+        if t in _HTML_BLOCK_TAGS:
+            self._emit("\n")
+        elif t in _HTML_CELL_TAGS:
+            self._emit(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "head":
+            self._in_head = False
+            return
+        if t in _HTML_SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._in_head or self._skip_depth > 0:
+            return
+        if t in _HTML_BLOCK_TAGS:
+            self._emit("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._in_head and self._skip_depth == 0 and data:
+            self._emit(data)
+
+    def handle_comment(self, data: str) -> None:
+        return  # HTML comments are never extracted as text
+
+    def result(self) -> tuple[str, str]:
+        return _clean_html_lines("".join(self._own)), _clean_html_lines("".join(self._quoted))
+
+
+def _clean_html_lines(raw: str) -> str:
+    lines = [" ".join(line.split()) for line in raw.replace("\r\n", "\n").splitlines()]
+    out: list[str] = []
+    blank = False
+    for ln in lines:
+        if ln:
+            out.append(ln)
+            blank = False
+        elif out and not blank:
+            out.append("")
+            blank = True
+    return "\n".join(out).strip()
+
+
+def html_to_split_text(html_str: str, *, split_quotes: bool = True) -> tuple[str, str]:
+    """Convert HTML to `(own_text, quoted_text)` in linear time.
+
+    Discards `<script>`, `<style>`, `<head>`, `<title>`, `<noscript>`, and HTML
+    comments. When `split_quotes=True`, any HTML quote container (`<blockquote>`,
+    `.gmail_quote*`, `#divRplyFwdMsg`, etc.) routes all remaining text to
+    `quoted`, and `split_quoted()` runs on the own portion as a second guard."""
+    parser = _HtmlTextExtractor(split_quotes=split_quotes)
+    parser.feed(html_str[:MAX_TEXT_BYTES])
+    parser.close()
+    own_raw, html_quoted = parser.result()
+    if not split_quotes:
+        return own_raw, ""
+    mine, text_quoted = split_quoted(own_raw)
+    combined_quoted = "\n\n".join(p for p in (text_quoted, html_quoted) if p)
+    return mine, combined_quoted
+
+
+def _part_text(part: Message, max_bytes: int = MAX_TEXT_BYTES) -> str:
+    """Safely decode a MIME text part bounded to `max_bytes` without raising on
+    bogus charsets."""
+    payload = part.get_payload(decode=True)
+    if isinstance(payload, bytes | bytearray):
+        raw = bytes(payload[:max_bytes])
+        charset = part.get_content_charset()
+        if charset:
+            try:
+                return raw.decode(charset, errors="replace")
+            except (LookupError, UnicodeError):
+                pass
+        return decode_text(raw)
+    if isinstance(payload, str):
+        return payload[:max_bytes]
+    return ""
+
+
+def _email_body_parts(msg: EmailMessage) -> tuple[str, str]:
+    """Return `(own_text, quoted_text)` from a parsed email, falling back to
+    HTML when `text/plain` is absent or whitespace-only."""
+    plain_part = msg.get_body(preferencelist=("plain",))
+    if plain_part is not None:
+        plain = _part_text(plain_part)
+        if plain.strip():
+            return split_quoted(plain)
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        html_raw = _part_text(html_part)
+        if html_raw.strip():
+            return html_to_split_text(html_raw, split_quotes=True)
+    return "\n", ""
+
+
+def _walk_mime_parts(
+    part: Message, *, nested: bool = False, depth: int = 0
+) -> list[tuple[Message, bool]]:
+    """Depth-first walk of leaf MIME parts tracking whether any non-root
+    ancestor has content type `message/*` (e.g. Forward as Attachment)."""
+    if depth > 16:
+        return []
+    if part.is_multipart():
+        out: list[tuple[Message, bool]] = []
+        subparts = part.get_payload()
+        if isinstance(subparts, list):
+            for child in subparts:
+                if isinstance(child, Message):
+                    child_nested = nested or child.get_content_maintype() == "message"
+                    out.extend(_walk_mime_parts(child, nested=child_nested, depth=depth + 1))
+        return out
+    if part.get_content_maintype() == "message":
+        sub = part.get_payload()
+        if isinstance(sub, list):
+            out = []
+            for child in sub:
+                if isinstance(child, Message):
+                    out.extend(_walk_mime_parts(child, nested=True, depth=depth + 1))
+            return out
+        if isinstance(sub, Message):
+            return _walk_mime_parts(sub, nested=True, depth=depth + 1)
+        raw_sub = part.get_payload(decode=True)
+        if isinstance(raw_sub, bytes | bytearray) and raw_sub:
+            parsed_sub = email.message_from_bytes(bytes(raw_sub), policy=email.policy.default)
+            return _walk_mime_parts(parsed_sub, nested=True, depth=depth + 1)
+    return [(part, nested)]
+
+
+def _has_nested_message(msg: Message) -> bool:
+    """True if `msg` contains any non-root `message/*` part (such as a
+    forwarded `message/rfc822` attachment)."""
+    return any(nested for _, nested in _walk_mime_parts(msg))
+
+
+def _decode_raw_header(raw_val: str) -> str:
+    try:
+        return str(email.header.make_header(email.header.decode_header(raw_val)))
+    except Exception:
+        return raw_val
+
+
+def safe_header_dict(msg: Message) -> dict[str, str]:
+    """Lowercase header -> decoded string map that never crashes on malformed
+    RFC 2047 encoded-words under `email.policy.default`."""
+    out: dict[str, str] = {}
+    for k, raw_v in msg.raw_items():
+        key = k.lower()
+        try:
+            val = str(msg.policy.header_fetch_parse(k, raw_v))
+        except (IndexError, ValueError, TypeError):
+            val = _decode_raw_header(raw_v)
+        out[key] = val
+    return out
+
+
+def safe_header_values(msg: Message, name: str) -> list[str]:
+    """All decoded values for `name` without crashing on malformed RFC 2047 headers."""
+    want = name.lower()
+    out: list[str] = []
+    for k, raw_v in msg.raw_items():
+        if k.lower() != want:
+            continue
+        try:
+            out.append(str(msg.policy.header_fetch_parse(k, raw_v)))
+        except (IndexError, ValueError, TypeError):
+            out.append(_decode_raw_header(raw_v))
+    return out
+
+
+def safe_header(msg: Message, name: str, default: str = "") -> str:
+    vals = safe_header_values(msg, name)
+    return vals[0] if vals else default
+
+
+def is_forwarded_email(msg: EmailMessage) -> bool:
+    """True when an email's decoded subject, nested `message/*` MIME structure,
+    or body markers indicate a forwarded message."""
+    subject = " ".join(safe_header(msg, "Subject").split())
+    if subject and _FWD_SUBJECT.match(subject):
+        return True
+    if _has_nested_message(msg):
+        return True
+    plain_part = msg.get_body(preferencelist=("plain",))
+    if plain_part is not None:
+        plain = _part_text(plain_part)
+        if plain.strip() and _FWD_BODY.search(plain) is not None:
+            return True
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        html_raw = _part_text(html_part)
+        if html_raw.strip():
+            if _HTML_FWD_CLASS.search(html_raw) is not None:
+                return True
+            text, _ = html_to_split_text(html_raw, split_quotes=False)
+            if _FWD_BODY.search(text) is not None:
+                return True
+    return False
+
+
+def mime_attachments(
+    raw: bytes, *, msg: EmailMessage | None = None
+) -> list[tuple[str, bytes, bool]]:
+    """Return `(filename, bytes, from_nested_message)` for each email attachment.
+
+    Ordering is refetch-safe: explicit `Content-Disposition: attachment` parts
+    come first (preserving 1-based indices for existing Gmail `fetch.attachment`
+    records), followed by qualifying `inline`/unspecified non-body, non-image
+    document parts that carry a filename (e.g. Apple Mail inline PDFs/DOCX)."""
+    parsed = msg if msg is not None else email.message_from_bytes(raw, policy=email.policy.default)
+    explicit: list[tuple[str, bytes, bool]] = []
+    inline: list[tuple[str, bytes, bool]] = []
+    for part, nested in _walk_mime_parts(parsed):
+        disposition = part.get_content_disposition()
+        name = part.get_filename()
+        if not name:
+            continue
+        is_explicit = disposition == "attachment"
+        if not is_explicit:
+            if disposition not in ("inline", None):
+                continue
+            ctype = (part.get_content_type() or "").lower()
+            if ctype in ("text/plain", "text/html") or ctype.startswith("image/"):
+                continue
+        try:
+            data = part.get_payload(decode=True)
+        except Exception:  # noqa: S112 - a broken part is left out
+            continue
+        if not isinstance(data, bytes | bytearray):
+            data = b""
+        entry = (name[:200], bytes(data), nested)
+        if is_explicit:
+            explicit.append(entry)
+        else:
+            inline.append(entry)
+    return explicit + inline
+
+
+def _header_emails(msg: Message, header: str, limit: int = _MAX_EMAIL_RECIPIENTS) -> list[str]:
+    """Normalized lowercase email addresses from `header` (display names
+    stripped, deduplicated in order, bounded to `limit`)."""
+    raw_values = safe_header_values(msg, header)
+    if not raw_values:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for _, addr in email.utils.getaddresses(raw_values):
+        clean = addr.strip().lower()
+        if "@" not in clean or clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def extract_eml(
@@ -379,11 +750,10 @@ def extract_eml(
     meta: the subject and the body go to `quoted`. In an own message, a
     subject that starts with "Re:" or "Fwd:" is quoted too."""
     msg = email.message_from_bytes(data, policy=email.policy.default)
-    part = msg.get_body(preferencelist=("plain",))
-    body = part.get_content() if part is not None else ""
-    mine, quoted = split_quoted(body)
-    sender = email.utils.parseaddr(str(msg.get("From", "")))[1].lower()
-    subject = " ".join(str(msg.get("Subject", "")).split())
+    mine, quoted = _email_body_parts(msg)
+    sender = email.utils.parseaddr(safe_header(msg, "From"))[1].lower()
+    subject = " ".join(safe_header(msg, "Subject").split())
+    date_hdr = safe_header(msg, "Date")
     if own is None:
         own = bool(owner_emails and sender and sender in owner_emails)
     if not own:
@@ -393,10 +763,16 @@ def extract_eml(
             title=None,
             text="",
             quoted=text,
-            meta={"date": str(msg.get("Date", "")), "third_party": True},
+            meta={"date": date_hdr, "third_party": True},
             note="the member did not write this message: all text is third-party",
         )
-    meta = {"date": str(msg.get("Date", "")), "from": sender, "subject": subject}
+    meta: dict[str, object] = {"date": date_hdr, "from": sender, "subject": subject}
+    to_addrs = _header_emails(msg, "To")
+    cc_addrs = _header_emails(msg, "Cc")
+    if to_addrs:
+        meta["to"] = to_addrs
+    if cc_addrs:
+        meta["cc"] = cc_addrs
     if subject and _REPLY_SUBJECT.match(subject):
         quoted = "\n\n".join(p for p in (subject, quoted) if p)
         meta["subject"] = ""

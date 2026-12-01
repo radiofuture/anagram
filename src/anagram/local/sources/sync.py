@@ -90,6 +90,10 @@ class Note:
 Change = Upsert | Delete | Cursor | Note
 
 
+def _no_third_party_digest(prefix: str, digest_hex: str) -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class SyncContext:
     state: dict  # the stored cursor state ({} on first run)
@@ -97,6 +101,7 @@ class SyncContext:
     known_keys: Callable[[str], Iterator[str]]  # keys with a prefix (for threads, reconcile)
     deadline: float  # monotonic time; stop at a Cursor after it
     stop: Callable[[], bool]  # True: pause or removal was requested
+    has_third_party_digest: Callable[[str, str], bool] = _no_third_party_digest
 
 
 class SyncSource(Protocol):

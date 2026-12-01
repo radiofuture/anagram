@@ -532,16 +532,20 @@ class GoogleDriveConnector(Connector):
         # With no known address of the member, the file is third-party (fail
         # closed). A file in a shared drive has no owner: it is lab work and
         # stays own text (threat model section 16).
+        last_mod = ((f.get("lastModifyingUser") or {}).get("emailAddress") or "").strip().lower()
         if raw_owners and not (me and me.lower() in (o.lower() for o in owners)):
             extra[third_party.MARK] = True
             name = third_party.shared_file_name(f.get("modifiedTime"), Path(name).suffix)
         elif not raw_owners:
-            last_mod = ((f.get("lastModifyingUser") or {}).get("emailAddress") or "").lower()
             extra["origin"] = (
                 "self" if (me and last_mod and last_mod == me.lower()) else "coauthored"
             )
+            if last_mod and (not me or last_mod != me.lower()):
+                extra["last_modifying_user"] = last_mod
         else:
             extra["origin"] = "self"
+            if last_mod and (not me or last_mod != me.lower()):
+                extra["last_modifying_user"] = last_mod
         item = EvidenceItem(
             key=f["id"],
             kind="gdrive_file",

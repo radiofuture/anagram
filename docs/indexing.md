@@ -62,11 +62,20 @@ conversion and rules enrichment:
 - **Google Drive & Notion**: your own files and shared-drive collaborations stay
   in **Your work**, while files owned solely by other people are marked
   third-party and quarantined into **Confidential**.
-- **Received email & web-scraped AI research dumps**: received messages,
-  quoted replies, and scraped reports (e.g. Perplexity or Deep Research dumps)
-  are quarantined into **Confidential** and stored in `context_chunk` (separate
-  from your own text), so they never feed priority proofs, matching drafts,
-  external models, or MCP assistants.
+- **Received email, forwarded attachments, & web-scraped AI research dumps**:
+  received messages, their attachments, attachments on forwarded `SENT` messages
+  (including RFC 2047-encoded `Fwd:` subjects, forwarded body boundaries, nested
+  `message/rfc822` forwards, and attachments whose digest matches a received
+  attachment in the same thread), quoted replies (plain text and HTML-only
+  fallback with fail-closed quote container stripping), and scraped reports
+  (e.g. Perplexity or Deep Research dumps) are quarantined into **Confidential**
+  and stored in `context_chunk` (separate from your own text), so they never
+  feed priority proofs, matching drafts, external models, or MCP assistants.
+  Document attachments sent with `Content-Disposition: inline` (common in Apple
+  Mail and Outlook) are indexed without pulling in inline signature images. Own
+  sent-email `To`/`Cc` recipients and Drive collaborator modifiers feed local
+  hashed known-contact tags so matching avoids peers you already collaborate
+  with.
 
 ### Folder roles and sticky overrides
 

@@ -120,6 +120,21 @@ class SyncEngine:
 
         return known_keys
 
+    def _has_third_party_digest(self, sid: str) -> Callable[[str, str], bool]:
+        def has_tp(prefix: str, digest_hex: str) -> bool:
+            row = self.store.one(
+                "SELECT 1 FROM item i JOIN version v ON v.item_id = i.id"
+                " WHERE i.source_id = ? AND i.present = 1"
+                " AND i.key >= ? AND i.key < ?"
+                " AND v.digest_hex = ?"
+                " AND coalesce(json_extract(v.extra, '$.third_party'), 0) = 1"
+                " LIMIT 1",
+                (sid, prefix, prefix + _LAST, digest_hex),
+            )
+            return row is not None
+
+        return has_tp
+
     def _stop(self, sid: str) -> Callable[[], bool]:
         def stop() -> bool:
             state = source_state.read(self.store, sid)
@@ -144,12 +159,14 @@ class SyncEngine:
             known_keys=self._known_keys(sid),
             deadline=deadline,
             stop=stop,
+            has_third_party_digest=self._has_third_party_digest(sid),
         )
         pending: list[Upsert | Delete] = []
         note: Note | None = None
         fault: tuple[str, str, float | None] | None = None
         stopped = False
         changes = None
+        conn = None
         try:
             conn = index.connector(sid)
             changes = conn.sync(ctx)
@@ -189,8 +206,24 @@ class SyncEngine:
             close = getattr(changes, "close", None)
             if callable(close):
                 close()
+        self._run_after_sync(conn, sid, result)
         self._end(sid, result, fault, stopped)
         return result
+
+    def _run_after_sync(
+        self,
+        conn: object | None,
+        sid: str,
+        result: SyncResult,
+    ) -> None:
+        if conn is None or not (result.new or result.changed):
+            return
+        after_sync = getattr(conn, "after_sync", None)
+        if callable(after_sync):
+            try:
+                after_sync(self.index, sid)
+            except Exception as exc:  # post-sync hygiene must not crash the helper
+                log.warning("after_sync of a source failed: %s", type(exc).__name__)
 
     # -------------------------------------------------------------- write
 

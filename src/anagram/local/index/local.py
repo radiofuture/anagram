@@ -168,6 +168,7 @@ _COLLAB_EMAIL_KEYS = (
     "recipients",
     "email",
     "emails",
+    "last_modifying_user",
 )
 _AUTOMATED_LOCAL_EXACT = frozenset(
     {
@@ -939,7 +940,7 @@ class LocalIndex:
         from anagram.local.understanding.buckets import buckets_of
 
         rows = self.store.q(
-            "SELECT v.id AS vid, i.source_id, i.key, v.extra, d.meta"
+            "SELECT v.id AS vid, i.id AS item_id, i.source_id, i.key, v.extra, d.meta"
             " FROM item i"
             " JOIN version v ON v.item_id = i.id"
             " LEFT JOIN document d ON d.version_id = v.id"
@@ -951,6 +952,7 @@ class LocalIndex:
             return []
         vids = [int(r["vid"]) for r in rows]
         bucket_map = buckets_of(self, vids)
+        tp_ids = self.third_party_ids()
         found: set[str] = set()
         own = self.owner_emails
         for row in rows:
@@ -958,7 +960,7 @@ class LocalIndex:
             ib = bucket_map.get(vid)
             if ib is not None and ib.bucket in ("confidential", "clutter"):
                 continue
-            third_party = self.is_third_party(vid)
+            third_party = int(row["item_id"]) in tp_ids
             if policy is not None:
                 tier = policy.item_tier(row["source_id"], row["key"], third_party=third_party)
                 if not at_least(tier, DISCOVERABLE):

@@ -192,6 +192,21 @@ def test_3_counts_are_live_with_no_reload(walk):
     expect(rows).to_contain_text(copy("sources.items", n=2))
     assert page.evaluate("window.__same_page === true")
     shot(page, "sources-04-list")
+    assert walk.faults == []
+
+
+def test_3b_adding_gmail_after_drive_offers_incremental_signin(walk):
+    """Connecting Gmail after Google Drive (account lacks gmail.readonly) must
+    prompt Sign in again instead of hitting a dead-end scope_missing error."""
+    page = walk.page
+    page.get_by_text(copy("sources.add"), exact=True).click()
+    tile(page, "Gmail").click()
+    again = page.get_by_role("button", name=copy("sources.signin_again", provider="Google"))
+    expect(again).to_be_visible()
+    again.click()
+    expect(page.get_by_text(copy("sources.mail_choose"))).to_be_visible()
+    page.get_by_text(copy("sources.add"), exact=True).click()
+    assert walk.faults == []
 
 
 def test_4_detail_pause_resume(walk):

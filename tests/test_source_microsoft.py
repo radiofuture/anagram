@@ -472,6 +472,13 @@ def test_ui_lab_client_microsoft_optional_secret_and_outlook_preset_refused(memb
     ok = put_client(tc, lab_id, "microsoft", client_id=ms_id)
     assert ok.status_code == 200, ok.text
     assert ok.json()["clients"]["microsoft"] == {"client_id": ms_id, "has_secret": False}
+    # Admin can add a secret and later clear it without deleting the Microsoft client
+    with_sec = put_client(tc, lab_id, "microsoft", client_id=ms_id, client_secret="ms-sec-1")  # noqa: S106
+    assert with_sec.status_code == 200
+    assert with_sec.json()["clients"]["microsoft"] == {"client_id": ms_id, "has_secret": True}
+    cleared = put_client(tc, lab_id, "microsoft", client_id=ms_id, clear_secret=True)
+    assert cleared.status_code == 200
+    assert cleared.json()["clients"]["microsoft"] == {"client_id": ms_id, "has_secret": False}
     kinds = {k["kind"]: k for k in tc.get("/api/source-kinds").json()["kinds"]}
     assert kinds["onedrive"]["available"] is True
     assert kinds["outlook"]["available"] is True

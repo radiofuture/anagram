@@ -114,9 +114,9 @@ body.rf-ui {
   display: block;
 }
 .ag-brand-name {
-  font-size: 1.75rem;
-  line-height: 1;
-  letter-spacing: -0.04em;
+  font-size: 1.25rem;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
 }
 
 /* Cold-boot stage (index.html and main.js before overview arrives). */
@@ -182,8 +182,13 @@ body.rf-ui {
 .rf-ui .ag-back a {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   min-height: 44px;
   color: var(--ag-text);
+}
+.rf-ui .ag-back a::before {
+  content: "←";
+  text-decoration: none;
 }
 
 /* overflow-x: the selection mark stays in the nav, so it never makes the page scroll. */
@@ -423,9 +428,9 @@ main {
 /* ------------------------------------------------------------------- type */
 
 .ag-title {
-  font-size: 2rem;
-  line-height: 1.1;
-  letter-spacing: -0.04em;
+  font-size: clamp(1.5rem, 2.4vw, 1.875rem);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
   font-weight: 400;
   margin: 0 0 16px;
   overflow-wrap: anywhere;
@@ -457,12 +462,12 @@ main {
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  margin: 56px 0 12px;
+  margin: 40px 0 12px;
 }
 .ag-section {
-  font-size: 1.5rem;
-  line-height: 1.2;
-  letter-spacing: -0.03em;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   font-weight: 400;
   margin: 0;
 }
@@ -506,7 +511,7 @@ main {
 .ag-next {
   margin-top: 48px;
 }
-.rf-ui p {
+:where(.rf-ui) p {
   margin: 8px 0;
 }
 .rf-ui .rf-ui-help {
@@ -531,7 +536,8 @@ main {
 .rf-ui .rf-ui-field {
   margin: 16px 0;
 }
-.rf-ui .rf-ui-button[disabled] {
+.rf-ui .rf-ui-button[disabled],
+.rf-ui .rf-ui-button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }

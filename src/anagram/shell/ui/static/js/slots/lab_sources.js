@@ -19,7 +19,7 @@ import {
   Section,
   StatusLine,
 } from '../components/index.js';
-import { ClientForm, PROVIDERS, named } from '../parts/sources_connect.js';
+import { ClientForm, ClientSteps, PROVIDERS, named } from '../parts/sources_connect.js';
 
 const labIdOf = (lab) => (typeof lab === 'string' ? lab : lab && (lab.id || lab.lab_id));
 
@@ -34,7 +34,7 @@ function Client({ lab, provider }) {
       <${Disclosure} kind="more" open=${configured} summary=${summary}>
         ${
           lab.can_edit
-            ? html`<${ClientForm} lab=${lab} provider=${provider} />`
+            ? html`<${ClientSteps} provider=${provider} /><${ClientForm} lab=${lab} provider=${provider} buttonKind="secondary" />`
             : html`
             <${Facts} rows=${[
               [t('labsources.client_state'), configured ? t('labsources.client_set') : t('labsources.client_not_set')],

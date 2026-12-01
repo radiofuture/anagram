@@ -165,7 +165,7 @@ function SourceRow({ source }) {
 }
 
 // The kinds, and the setup of the one that the person chose.
-function AddSource({ kinds }) {
+function AddSource({ kinds, onAdded }) {
   const [chosen, setChosen] = useState(null);
   const [notice, setNotice] = useState('');
   const kind = kinds.find((k) => k.kind === chosen);
@@ -174,8 +174,10 @@ function AddSource({ kinds }) {
       setNotice(t('sources.already_added'));
       announce(t('sources.already_added'));
     } else {
+      const text = t('sources.added_one', { kind: kind.label });
       setNotice('');
-      announce(t('sources.added_one', { kind: kind.label }));
+      announce(text);
+      if (onAdded) onAdded(text);
     }
     setChosen(null);
   };
@@ -194,6 +196,7 @@ function List() {
   const kinds = useResource('/api/source-kinds', { topics: ['account', 'lab'] });
   const [error, setError] = useState('');
   const [checked, setChecked] = useState('');
+  const [addKey, setAddKey] = useState(0);
   const check = async () => {
     const out = await mutate('POST', '/api/sources/refresh', undefined, {
       invalidate: ['/api/sources', '/api/buckets'],
@@ -240,8 +243,11 @@ function List() {
           ${
             all.length > 0 &&
             html`
-            <${Disclosure} kind="add" summary=${t('sources.add')}>
-              <${AddSource} kinds=${all} />
+            <${Disclosure} key=${`add-${addKey}`} kind="add" summary=${t('sources.add')}>
+              <${AddSource} kinds=${all} onAdded=${(text) => {
+                setChecked(text);
+                setAddKey((k) => k + 1);
+              }} />
             <//>`
           }
           <p class="ag-next"><a href="#/library">${t('sources.next')}</a></p>`;
@@ -333,7 +339,7 @@ function Controls({ source }) {
           ? html`<${ActionButton} label=${t('sources.resume')} busyLabel=${t('sources.saving')}
             run=${() => mutate('POST', path('resume'), undefined, after)} errorTo=${setError} />`
           : html`
-          <${ActionButton} kind="secondary" label=${t('sources.read_now')} busyLabel=${t('sources.check_busy')}
+          <${ActionButton} kind="secondary" label=${t('sources.read_now')} busyLabel=${t('sources.read_busy')}
             run=${() => mutate('POST', path('sync'), undefined, after)} errorTo=${setError} />
           <${ActionButton} kind="quiet" label=${t('sources.pause')} busyLabel=${t('sources.saving')}
             run=${() => mutate('POST', path('pause'), undefined, after)} errorTo=${setError} />`
@@ -356,10 +362,16 @@ function includeSummary(source, kind) {
   }
   if (kind.choose === 'filter' && source.filter) {
     const mode = source.filter.mode || 'mine';
+    const isOutlook = source.kind === 'outlook';
     if (mode === 'labels' && source.filter.labels?.length) {
-      return t('sources.include_mail_labels', { labels: source.filter.labels.join(', ') });
+      return t(isOutlook ? 'sources.include_mail_folders' : 'sources.include_mail_labels', {
+        labels: source.filter.labels.join(', '),
+      });
     }
-    if (['mine', 'labels', 'all'].includes(mode)) return t(`sources.mail_${mode}`);
+    if (['mine', 'labels', 'all'].includes(mode)) {
+      const keyName = mode === 'labels' && isOutlook ? 'folders' : mode;
+      return t(`sources.mail_${keyName}`);
+    }
   }
   return '';
 }
@@ -434,12 +446,17 @@ function BucketPreset({ source }) {
 
 /** Who can read a source: only you, or a lab. */
 function Space({ source, kind }) {
+  const [saved, setSaved] = useState('');
   const [error, setError] = useState('');
   if (!kind?.labs?.length) return null;
   const change = async (space) => {
     setError('');
+    setSaved('');
     try {
       await patchSource(source.id, { space });
+      const text = t('sources.space_saved');
+      setSaved(text);
+      announce(text);
     } catch (err) {
       setError(err.message);
     }
@@ -448,6 +465,7 @@ function Space({ source, kind }) {
     <${Section} id="space-title" title=${t('sources.space')}>
       <${SpaceChoice} kind=${kind} value=${source.space} onChange=${change} name="detail-space" hideLegend />
       <${ErrorLine} text=${error} />
+      <${StatusLine} state="saved" text=${saved} appear=${true} />
     <//>`;
 }
 

@@ -1,6 +1,6 @@
 {
   "apps_title": "Cloud app credentials (optional)",
-  "apps_help": "Only needed if your team wants members to connect Google Drive, Gmail, or Notion.",
+  "apps_help": "Only needed if your team wants members to connect Google Drive, Gmail, OneDrive, Outlook, or Notion.",
   "client_title": "{provider} OAuth app",
   "client_state": "Status",
   "client_set": "Configured",

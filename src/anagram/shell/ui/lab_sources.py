@@ -134,10 +134,12 @@ class LabSourcesUI:
         if secret and (len(secret) > 500 or any(ch.isspace() for ch in secret)):
             raise error(400, "bad_secret", "This client secret is not valid. Copy it again.")
 
+        clear_secret = bool(isinstance(body, dict) and body.get("clear_secret"))
+
         def change(section: dict) -> dict:
             old = section.get(provider) or {}
             keep = old.get("client_secret") if old.get("client_id") == cid else None
-            value = secret or keep
+            value = secret or (None if clear_secret else keep)
             if provider == "microsoft":
                 entry: dict[str, str] = {"client_id": cid}
                 if value:

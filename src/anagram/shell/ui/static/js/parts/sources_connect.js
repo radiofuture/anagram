@@ -33,9 +33,9 @@ import {
 
 const CHANGED = ['/api/sources', '/api/buckets', '/api/drafts', '/api/suggestions'];
 const PICK = new Set(['folder', 'obsidian', 'git']);
-const PRESET_KINDS = new Set(['folder', 'obsidian', 'git', 'gdrive', 'notion']);
+const PRESET_KINDS = new Set(['folder', 'obsidian', 'git', 'gdrive', 'onedrive', 'notion']);
 const BUCKET_PRESETS = ['auto', 'own_work', 'reading', 'confidential'];
-export const PROVIDERS = { google: 'Google', notion: 'Notion', zotero: 'Zotero' };
+export const PROVIDERS = { google: 'Google', microsoft: 'Microsoft', notion: 'Notion', zotero: 'Zotero' };
 export const providerName = (k) => PROVIDERS[k.provider] || k.label;
 
 /** Add one source. A lab space that is not ready is a calm sentence, not a fault. */
@@ -96,6 +96,8 @@ const ABOUT = new Set([
   'orcid_works',
   'gdrive',
   'gmail',
+  'onedrive',
+  'outlook',
   'zotero_web',
   'notion',
 ]);
@@ -179,7 +181,13 @@ export function ClientForm({ lab, provider, onSaved }) {
         }} spellcheck=${false} autocomplete="off" />
       <//>
       <${Field} id=${`client-secret-${provider}`} label=${t('sources.client_secret')}
-        help=${current?.has_secret ? t('sources.client_secret_set') : t('sources.client_secret_help')}>
+        help=${
+          current?.has_secret
+            ? t('sources.client_secret_set')
+            : provider === 'microsoft'
+              ? t('sources.client_secret_optional')
+              : t('sources.client_secret_help')
+        }>
         <${TextInput} value=${secret} onInput=${setSecret} type="password" spellcheck=${false} autocomplete="off" />
       <//>
       <${ErrorLine} text=${error} />
@@ -413,7 +421,8 @@ export function MailChoice({ kind, account, value: start, action, submit }) {
   }, [key]);
   const data = choices.data.value;
   if (choices.error.value) return html`<${ErrorLine} text=${choices.error.value.message} />`;
-  if (!data) return html`<p class="ag-empty" role="status">${t('sources.reading_labels')}</p>`;
+  if (!data)
+    return html`<p class="ag-empty" role="status">${t('sources.reading_labels', { provider: providerName(kind) })}</p>`;
   const run = async () => {
     if (mode === 'labels' && !labels.length) throw new Error(t('sources.choose_label'));
     await submit(filter);

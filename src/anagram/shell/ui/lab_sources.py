@@ -34,10 +34,14 @@ if TYPE_CHECKING:
 # the ID looks like.
 CLIENT_ID = {
     "google": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{3,200}\.apps\.googleusercontent\.com$"),
+    "microsoft": re.compile(
+        r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    ),
     "notion": re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$"),
 }
 CLIENT_ID_TEXT = {
     "google": "This is not a Google client ID. It ends with .apps.googleusercontent.com.",
+    "microsoft": "This is not a Microsoft application (client) ID. Copy the UUID from Entra.",
     "notion": "This is not a Notion client ID. Copy the OAuth client ID of the integration.",
 }
 
@@ -134,6 +138,12 @@ class LabSourcesUI:
             old = section.get(provider) or {}
             keep = old.get("client_secret") if old.get("client_id") == cid else None
             value = secret or keep
+            if provider == "microsoft":
+                entry: dict[str, str] = {"client_id": cid}
+                if value:
+                    entry["client_secret"] = value
+                section[provider] = entry
+                return section
             if not value:
                 raise error(400, "no_secret", f"Paste the client secret of the {name} client.")
             section[provider] = {"client_id": cid, "client_secret": value}

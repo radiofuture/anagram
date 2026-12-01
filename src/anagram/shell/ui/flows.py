@@ -140,7 +140,7 @@ FLOWS: tuple[dict, ...] = (
     # Connected sources.
     {
         "id": "connected-sources",
-        "to": "Google, Notion, or Zotero (only for a source that you connect)",
+        "to": "Google, Microsoft, Notion, or Zotero (only for a source that you connect)",
         "what": "Requests to read the folders, mail, and pages that you selected. "
         "They see which items Anagram reads and when.",
         "when": "When you connect this source, and continuously while it is connected.",

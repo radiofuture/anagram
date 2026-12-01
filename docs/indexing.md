@@ -1,8 +1,8 @@
 # Indexing: buckets, local OCR, upgrades, and plug-ins
 
 When you connect a folder, Git repository, Obsidian vault, Zotero library,
-Google Drive, Gmail, or Notion workspace, Anagram indexes everything **on your
-computer** inside an encrypted SQLCipher store. The full protocol and schema
+Google Drive, Gmail, Microsoft OneDrive, Outlook, or Notion workspace, Anagram
+indexes everything **on your computer** inside an encrypted SQLCipher store. The full protocol and schema
 rules are in [spec/index.md](../spec/index.md); this guide explains how Anagram
 sorts your files into buckets, reads slides and scanned documents, handles app
 upgrades, runs the background helper, and loads custom plug-ins.
@@ -17,7 +17,7 @@ indexed item into **one of four buckets**:
 
 ```mermaid
 flowchart LR
-    Sources["Connected sources<br/>Folders · Git · Obsidian · Zotero<br/>Google Drive · Gmail · Notion"]
+    Sources["Connected sources<br/>Folders · Git · Obsidian · Zotero<br/>Google Drive · Gmail · OneDrive · Outlook · Notion"]
     Classify["Local 4-bucket classifier<br/>(synchronous on scan,<br/>refined after conversion)"]
 
     Own["Your work (own_work)<br/>Notes, code, data, slides,<br/>drafts, coauthored and<br/>agent-directed work"]
@@ -69,13 +69,20 @@ conversion and rules enrichment:
   **Your work** as `coauthored`. When your owner emails are known and a cloned
   repository has zero commits authored by you, the whole repo is sorted into
   **Reading** (`literature`).
-- **Google Drive & Notion**: your own files and shared-drive collaborations stay
-  in **Your work**, while files owned solely by other people are marked
-  third-party and quarantined into **Confidential**. Google Drive preserves
-  selected folder names (`folder_path`, never stored for third-party files) so
-  path-based privacy and reading rules (including space-separated names such as
-  `Due Diligence/`, `Data Room/`, `Applications/`, `Papers/`, `IRB/`) work the
-  same on Drive as on local folders.
+- **Google Drive, OneDrive & Notion**: your own files and shared-drive
+  collaborations stay in **Your work**, while files owned solely by other people
+  (including OneDrive items shared with you or without a matching owner ID/email)
+  are marked third-party and quarantined into **Confidential**. Google Drive and
+  OneDrive preserve selected folder names (`folder_path`, never stored for
+  third-party files) so path-based privacy and reading rules (including
+  space-separated names such as `Due Diligence/`, `Data Room/`, `Applications/`,
+  `Papers/`, `IRB/`) work the same as on local folders.
+- **Outlook & Gmail**: both mail connectors stay strictly private (never
+  permitted in Team spaces, and `bucket_preset` refuses non-confidential overrides).
+  Authorship is determined fail-closed from the provider's sent folder (`SENT`
+  label in Gmail, `SentItems` folder in Outlook) rather than trusting the `From`
+  header. Both reuse the same MIME/HTML quote-splitting, inline document
+  attachment extraction, and forwarded/thread-duplicate attachment quarantine.
 - **Meeting & interview transcripts (`.vtt`, `.srt`)**: extracted locally with
   timestamps stripped and speaker turns preserved, and classified synchronously
   into **Confidential** by default so third-party speech never leaks into

@@ -345,7 +345,9 @@ function Controls({ source }) {
 function includeSummary(source, kind) {
   if (kind.choose === 'folders' && source.include) {
     const parts = [];
-    if (source.include.my_drive) parts.push(t('sources.include_my_drive'));
+    if (source.include.my_drive) {
+      parts.push(t(source.kind === 'onedrive' ? 'sources.include_onedrive' : 'sources.include_my_drive'));
+    }
     const shared = (source.include.shared_drives || []).length;
     if (shared) parts.push(t('sources.include_shared_drives', { n: shared }));
     const folders = (source.include.folders || []).length;
@@ -401,12 +403,12 @@ function Include({ source, kind, open, onOpen }) {
     <//>`;
 }
 
-/** Default bucket role for a source (Gmail stays protected). */
+/** Default bucket role for a source (Mail stays protected). */
 function BucketPreset({ source }) {
   const [shown, setShown] = useState(null);
   const [saved, setSaved] = useState('');
   const [error, setError] = useState('');
-  if (source.kind === 'gmail') return null;
+  if (source.kind === 'gmail' || source.kind === 'outlook') return null;
   const value = shown || source.bucket_preset || 'auto';
   const change = async (preset) => {
     setShown(preset);

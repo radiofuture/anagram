@@ -232,7 +232,7 @@ def _metadata_guess(doc: Document | None, info: ItemInfo, dk: str) -> Guess | No
         return Guess("reference", 0.95)
     if ik in CODE_ITEMS or dk in ("code", "code_repo") or (ext in CODE_EXT and ext != "tex"):
         return Guess("code", 0.95)
-    if dk == "email" or mt == "message/rfc822" or sk == "gmail":
+    if dk == "email" or mt == "message/rfc822" or sk in ("gmail", "outlook"):
         return Guess("correspondence", 0.95)
     if doc is not None and doc.meta.get("third_party"):
         return Guess("reference", 0.9)  # a file that another person wrote

@@ -96,6 +96,7 @@ function LabSources({ lab }) {
       <${Section} id="lab-oauth-apps" title=${t('labsources.apps_title')}>
         <p class="rf-ui-help">${t('labsources.apps_help')}</p>
         <${Client} key=${`google-${row.id}`} lab=${row} provider="google" />
+        <${Client} key=${`microsoft-${row.id}`} lab=${row} provider="microsoft" />
         <${Client} key=${`notion-${row.id}`} lab=${row} provider="notion" />
       <//>
     </div>`;

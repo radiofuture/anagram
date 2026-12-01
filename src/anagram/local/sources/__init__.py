@@ -31,6 +31,7 @@ from anagram.local.sources.base import (
     record_item,
 )
 from anagram.local.sources.fake_google import FakeGoogle
+from anagram.local.sources.fake_microsoft import FakeMicrosoft
 from anagram.local.sources.folder import FolderConnector
 from anagram.local.sources.gdrive import GoogleDriveConnector
 from anagram.local.sources.git import GitConnector
@@ -38,7 +39,9 @@ from anagram.local.sources.github import FakeGitHub, GitHubConnector, GitHubDevi
 from anagram.local.sources.gmail import GmailConnector
 from anagram.local.sources.notion import FakeNotion, NotionConnector
 from anagram.local.sources.obsidian import ObsidianConnector, ObsidianConverter, ObsidianEnricher
+from anagram.local.sources.onedrive import OneDriveConnector
 from anagram.local.sources.orcid import FakeOrcid, OrcidWorksConnector
+from anagram.local.sources.outlook import OutlookConnector
 from anagram.local.sources.zotero import FakeZotero, ZoteroFileConnector, ZoteroWebConnector
 
 log = logging.getLogger("anagram.local.index")
@@ -54,6 +57,8 @@ for _cls in (
     GitHubConnector,
     GoogleDriveConnector,
     GmailConnector,
+    OneDriveConnector,
+    OutlookConnector,
     NotionConnector,
 ):
     SOURCES.register(_cls.kind, _cls, builtin=True)
@@ -139,6 +144,7 @@ __all__ = [
     "EvidenceItem",
     "FakeGitHub",
     "FakeGoogle",
+    "FakeMicrosoft",
     "FakeNotion",
     "FakeOrcid",
     "FakeZotero",
@@ -151,7 +157,9 @@ __all__ = [
     "KnownItem",
     "NotionConnector",
     "ObsidianConnector",
+    "OneDriveConnector",
     "OrcidWorksConnector",
+    "OutlookConnector",
     "SecretFn",
     "Source",
     "SourceContext",

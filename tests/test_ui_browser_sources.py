@@ -140,13 +140,13 @@ def test_1_not_set_up_is_said_once_and_the_admin_adds_the_client(walk):
     page, m = walk.page, walk.m
     walk.go("sources", "sources")
     not_set = page.get_by_text(copy("sources.not_set_up"), exact=True)
-    expect(not_set).to_have_count(3)  # Google Drive, Gmail, Notion: on the tile only
+    expect(not_set).to_have_count(5)  # Google Drive, Gmail, OneDrive, Outlook, Notion
     expect(page.get_by_text(copy("sources.ask_admin", provider="Google"))).to_have_count(0)
     shot(page, "sources-01-grid")
     tile(page, "Google Drive").click()
     lead = copy("sources.client_lead", provider="Google", lab="Lee Lab")
     expect(page.get_by_text(lead)).to_be_visible()
-    expect(page.get_by_text(copy("sources.not_set_up"), exact=True)).to_have_count(3)
+    expect(page.get_by_text(copy("sources.not_set_up"), exact=True)).to_have_count(5)
     page.get_by_label(copy("sources.client_id")).fill("GOCSPX-a-secret-by-mistake")
     page.get_by_label(copy("sources.client_secret")).fill(m.fake.client_secret)
     page.get_by_role("button", name=copy("sources.client_save", provider="Google")).click()
@@ -155,7 +155,7 @@ def test_1_not_set_up_is_said_once_and_the_admin_adds_the_client(walk):
     shot(page, "sources-02-client-form")
     page.get_by_role("button", name=copy("sources.client_save", provider="Google")).click()
     # The kinds reload: Google Drive and Gmail are available now.
-    expect(page.get_by_text(copy("sources.not_set_up"), exact=True)).to_have_count(1)
+    expect(page.get_by_text(copy("sources.not_set_up"), exact=True)).to_have_count(3)
     expect(page.get_by_text(copy("sources.about_gdrive"))).to_be_visible()
     assert walk.faults == []
 

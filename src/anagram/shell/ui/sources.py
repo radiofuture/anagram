@@ -467,11 +467,11 @@ class SourcesUI:
                 raise self._source_error(exc, info) from None
 
     def _check_bucket_preset(self, kind: str, value: object) -> str:
-        """Validate `bucket_preset`. Gmail stays protected so a preset cannot
+        """Validate `bucket_preset`. Mail stays protected so a preset cannot
         force received correspondence out of confidential."""
         if not isinstance(value, str) or value not in BUCKET_PRESETS:
             raise error(400, "bad_bucket_preset", "Choose a valid bucket preset.")
-        if kind == "gmail" and value not in ("auto", "confidential"):
+        if kind in ("gmail", "outlook") and value not in ("auto", "confidential"):
             raise error(
                 400,
                 "bucket_preset_refused",

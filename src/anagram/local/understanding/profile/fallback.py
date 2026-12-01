@@ -21,6 +21,7 @@ import re
 from collections import Counter
 
 from anagram.local.understanding import extractive, kind_rules
+from anagram.local.understanding.profile.personas import DEFAULT_PERSONA, check_persona, policy_for
 from anagram.local.understanding.profile.schema import LINE_CHARS, cut
 from anagram.models import Capabilities, TextModel, TextReply, TextRequest
 from anagram.models.base import checked_reply
@@ -120,6 +121,95 @@ _METHOD_PATTERNS = tuple(re.compile(pat, re.IGNORECASE) for pat in kind_rules.CU
     ),
 )
 
+_SUPERSEDED_PATTERNS = (
+    re.compile(
+        r"\b(?:ruled out|pivoted away from|deprecated|shelved|sunset(?:ted|ting)?|"
+        r"discontinued|abandoned|superseded by|"
+        r"no longer (?:pursuing|funding|exploring|active|accepting))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:rfp|program|call|thesis|track|branch|scope)\s+(?:is|was|has been)\s+"
+        r"(?:closed|retired|shelved|concluded|superseded|wound down)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bwe\s+(?:closed|retired|shelved|dropped|wound down|ended)\s+"
+        r"(?:the\s+)?(?:rfp|program|call|thesis|track|branch|scope)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_PD_OFFER_PATTERNS = (
+    re.compile(
+        r"\b(?:we|our program)\s+(?:are\s+)?"
+        r"(?:funding|incubating|convening|sponsoring|backing|supporting|scoping|launching)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:open|active)\s+(?:rfp|request for proposals|funding (?:call|thesis|scope|track)|"
+        r"program scope|fellowship)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:funding|grant)\s+(?:thesis|scope|opportunity|pool)\b", re.IGNORECASE),
+)
+
+_PD_ASK_PATTERNS = (
+    re.compile(
+        r"\b(?:seeking|looking for|need(?:ing)?)\s+(?:technical\s+)?"
+        r"(?:diligence|reviewers?|experts?|teams?|founders?|proposals?|neglected|frontier)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:teams?|groups?|builders?|researchers?)\s+ready to\s+"
+        r"(?:tackle|build|solve|lead|test)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:technical diligence|red[- ]?team(?:ing)?|pressure[- ]?test(?:ing)?)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_FS_OFFER_PATTERNS = (
+    re.compile(
+        r"\b(?:we|our team)\s+(?:built|mapped|compiled|published|convened|incubated|can share|offer)\s+"
+        r"(?:a |an |the )?(?:gap map|tiling tree|roadmap|adoption quorum|coalition|fro|"
+        r"focused research organization|working group|convening)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:neutral convening|adoption quorum|tiling tree|gap map|"
+        r"incubating (?:a |an )?(?:fro|coalition|vehicle|team))\b",
+        re.IGNORECASE,
+    ),
+)
+
+_FS_ASK_PATTERNS = (
+    re.compile(
+        r"\b(?:pressure[- ]?test|stress[- ]?test|validate|de[- ]?risk)\s+"
+        r"(?:a |an |our |this )?(?:technical\s+)?"
+        r"(?:feasibility|assumption|hypothesis|branch|tiling|bottleneck)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:domain experts?|adoption stakeholders?|builders?|champions?)\s+(?:to|who can)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:orphaned gap|empirical evidence on|explain (?:the )?(?:adoption )?blockers?)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_SHIFTING_STUCK_PATTERNS = (
+    re.compile(
+        r"\b(?:feasibility (?:risk|gap|blocker)|adoption (?:blocker|barrier|gap)|"
+        r"coordination (?:failure|bottleneck)|unvalidated assumption|missing link)\b",
+        re.IGNORECASE,
+    ),
+)
+
 _CLASS_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "supervision",
@@ -204,25 +294,43 @@ def _classify_class(sentence: str, kind: str) -> str:
     return "problem" if kind in ("stuck", "ask") else "method"
 
 
-def _classify_sentence(sentence: str) -> tuple[str, str] | None:
+_OFFER_PATTERNS_BY_PERSONA: dict[str, tuple[re.Pattern[str], ...]] = {
+    "researcher": _OFFER_PATTERNS,
+    "program_director": _PD_OFFER_PATTERNS + _OFFER_PATTERNS,
+    "field_strategist": _FS_OFFER_PATTERNS + _OFFER_PATTERNS,
+}
+_ASK_PATTERNS_BY_PERSONA: dict[str, tuple[re.Pattern[str], ...]] = {
+    "researcher": _ASK_PATTERNS,
+    "program_director": _PD_ASK_PATTERNS + _ASK_PATTERNS,
+    "field_strategist": _FS_ASK_PATTERNS + _ASK_PATTERNS,
+}
+
+
+def _classify_sentence(sentence: str, *, persona: str = DEFAULT_PERSONA) -> tuple[str, str] | None:
+    policy = policy_for(persona)
+    if policy.superseded_enabled and _any_match(_SUPERSEDED_PATTERNS, sentence):
+        return "superseded", "problem"
     if (
         _UNSOLVED_RE.search(sentence) is not None
         or kind_rules.null_outcome(sentence)
         or _any_match(_STUCK_PATTERNS, sentence)
+        or (policy.superseded_enabled and _any_match(_SHIFTING_STUCK_PATTERNS, sentence))
     ):
         return "stuck", _classify_class(sentence, "stuck")
     if _any_match(_SOLVED_PATTERNS, sentence):
         return "solved", _classify_class(sentence, "solved")
-    if _any_match(_OFFER_PATTERNS, sentence):
+    if _any_match(_OFFER_PATTERNS_BY_PERSONA[persona], sentence):
         return "offer", _classify_class(sentence, "offer")
-    if _any_match(_ASK_PATTERNS, sentence):
+    if _any_match(_ASK_PATTERNS_BY_PERSONA[persona], sentence):
         return "ask", _classify_class(sentence, "ask")
     if _any_match(_METHOD_PATTERNS, sentence):
         return "method", _classify_class(sentence, "method")
     return None
 
 
-def _classify_batch(user_text: str) -> dict[str, list[dict[str, object]]]:
+def _classify_batch(
+    user_text: str, *, persona: str = DEFAULT_PERSONA
+) -> dict[str, list[dict[str, object]]]:
     items: list[dict[str, object]] = []
     for line in user_text.splitlines():
         match = _NUMBERED_LINE.match(line)
@@ -232,7 +340,7 @@ def _classify_batch(user_text: str) -> dict[str, list[dict[str, object]]]:
         if idx < 1:
             continue
         sentence = match.group(2)
-        hit = _classify_sentence(sentence)
+        hit = _classify_sentence(sentence, persona=persona)
         if hit is None:
             continue
         kind, cls = hit
@@ -288,6 +396,14 @@ class DeterministicProfileModel(TextModel):
     profile_id = DETERMINISTIC_MODEL_ID
     recipient = "This computer (built-in rules)"
 
+    def __init__(self, persona: str = DEFAULT_PERSONA) -> None:
+        self.persona = check_persona(persona)
+        if self.persona == DEFAULT_PERSONA:
+            self.model_id = DETERMINISTIC_MODEL_ID
+        else:
+            self.model_id = f"{DETERMINISTIC_MODEL_ID}:{self.persona}"
+        self.profile_id = self.model_id
+
     def capabilities(self) -> Capabilities:
         return Capabilities(
             structured="schema",
@@ -297,12 +413,15 @@ class DeterministicProfileModel(TextModel):
         )
 
     def generate(self, request: TextRequest) -> TextReply:
-        if request.purpose == "profile.topics" or "research topics" in request.system.lower():
-            payload: dict[str, object] = {"topics": _extract_topics(request.user)}
-        elif (
-            request.purpose == "profile.sentences" or "numbered sentences" in request.system.lower()
+        sys_low = request.system.lower()
+        if (
+            request.purpose == "profile.topics"
+            or "research topics" in sys_low
+            or "topics of the item" in sys_low
         ):
-            payload = _classify_batch(request.user)
+            payload: dict[str, object] = {"topics": _extract_topics(request.user)}
+        elif request.purpose == "profile.sentences" or "numbered sentences" in sys_low:
+            payload = dict(_classify_batch(request.user, persona=self.persona))
         elif request.schema is not None and "ok" in (request.schema.get("properties") or {}):
             payload = {"ok": True}
         else:

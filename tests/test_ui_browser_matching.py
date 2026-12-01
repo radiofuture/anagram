@@ -308,3 +308,73 @@ def test_browser_whereof_byo_local_ui_and_basic_mode_note(browser, tmp_path) -> 
     finally:
         ctx.close()
         srv.stop()
+
+
+def test_persona_role_switch_stale_banner_and_ambient_nudge(browser, tmp_path, monkeypatch):
+    """Switching to Field strategist in manual mode shows the subtle stale-draft
+    banner and gentle opt-in ambient nudge (without ever auto-enabling ambient),
+    and clicking Refresh draft clears the stale banner."""
+    import functools
+
+    from enclavestack import LOG_URL, Stack
+
+    from anagram.local.sources import FolderConnector
+    from anagram.models.embed import FakeEmbedder
+    from anagram.network.api import EnclaveMatching
+    from anagram.shell.ui.server import UIServer
+    from anagram.shell.ui.service import UIService
+
+    stack = Stack(tmp_path / "stack-persona-ui")
+    monkeypatch.setattr(
+        "anagram.shell.client.EnclaveMatching",
+        functools.partial(EnclaveMatching, connect=stack.connect),
+    )
+    home = stack.root / "people" / "strategist-ui"
+    stack.net.join(home, "fake-strategist-ui", "Strategist UI")
+    svc = UIService(
+        home,
+        transport=stack.net.transport,
+        clock=stack.clock,
+        embedder=FakeEmbedder(),
+    )
+    svc.models.local_default = False
+    svc.account.kit_saved()
+    svc.account.set_identity("Strategist UI", "05dxps055", "Test University")
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "tiling-roadmap.md").write_text(
+        "We can share our gap map for open cell-free synthesis. "
+        "We need domain experts to validate our feasibility assumption.",
+        encoding="utf-8",
+    )
+    with svc.session(index=True) as (_, idx):
+        idx.add_source(FolderConnector(docs))
+        idx.scan(process=True)
+    with svc.session() as c:
+        c.enclave.set_settings(LOG_URL, stack.pins.to_json(), allow_remote_simulated=True)
+
+    # Switch role in manual mode -> marks draft stale.
+    svc.account.set_identity(
+        "Strategist UI", "05dxps055", "Test University", persona="field_strategist"
+    )
+
+    srv = UIServer(svc).start()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light")
+    page = ctx.new_page()
+    faults = clean(page)
+    try:
+        page.goto(srv.url + "#/network-matching")
+        ready(page, "netmatch")
+        # Gentle opt-in ambient nudge is shown, and ambient switch is NOT auto-checked!
+        expect(page.get_by_text(copy("netmatch.ambient_nudge_shifting"))).to_be_visible()
+        expect(page.locator("#nm-ambient")).not_to_be_checked()
+        # Manual-mode stale banner is visible; clicking Refresh draft clears it.
+        expect(page.get_by_text(copy("netmatch.persona_draft_stale"))).to_be_visible()
+        page.get_by_role("button", name=copy("netmatch.persona_refresh_draft")).click()
+        expect(page.get_by_text(copy("netmatch.persona_draft_stale"))).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert faults == []
+    finally:
+        ctx.close()
+        srv.stop()

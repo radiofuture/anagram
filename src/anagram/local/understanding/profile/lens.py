@@ -48,6 +48,7 @@ from anagram.local.understanding.profile.combine import (
 )
 from anagram.local.understanding.profile.fallback import DETERMINISTIC_MODEL_ID
 from anagram.local.understanding.profile.items import DEFAULT_MAX_LLM_ITEMS, select_llm_items
+from anagram.local.understanding.profile.personas import DEFAULT_PERSONA, check_persona, policy_for
 from anagram.local.understanding.profile.schema import (
     CLASSES,
     MATCH,
@@ -442,6 +443,7 @@ class ProfileView:
     default_scope: str = "inside"
     published: frozenset[str] = field(default_factory=frozenset, repr=False)
     today: date | None = field(default=None, repr=False)
+    persona: str = DEFAULT_PERSONA
     _archive_items: dict[str, _ArchiveItemMeta] = field(default_factory=dict, repr=False)
 
     def draft_json(self) -> dict:
@@ -495,6 +497,7 @@ class ProfileView:
     def _collect_reading_candidates(
         self, merged: dict[tuple[str, str], dict], fallback_year: int
     ) -> None:
+        evergreen_offer_classes = policy_for(self.persona).evergreen_offer_classes
         for r in sorted(self.readings, key=lambda x: (-x.weight, x.kind, x.text)):
             spec = _reading_archive_spec(r)
             if spec is None:
@@ -509,6 +512,22 @@ class ProfileView:
             if r.basis and not eligible_basis:
                 continue
             basis_ids = {b.item for b in eligible_basis}
+            if (
+                r.kind == "offers"
+                and r.value.get("source") != "solved"
+                and evergreen_offer_classes is not None
+                and basis_ids
+                and self._archive_items
+            ):
+                backing_classes = [
+                    self._archive_items[bid].artifact_class
+                    for bid in basis_ids
+                    if bid in self._archive_items
+                ]
+                if backing_classes and not any(
+                    ac in evergreen_offer_classes for ac in backing_classes
+                ):
+                    continue
             dates = [b.date for b in eligible_basis if b.date]
             concepts: set[int] = set(r.concepts)
             for bid in basis_ids:
@@ -532,6 +551,7 @@ class ProfileView:
     def _collect_signal_candidates(
         self, merged: dict[tuple[str, str], dict], fallback_year: int
     ) -> None:
+        evergreen_offer_classes = policy_for(self.persona).evergreen_offer_classes
         for iid, got in sorted(self.signals.items()):
             meta = self._archive_items.get(iid)
             if meta is None:
@@ -543,6 +563,12 @@ class ProfileView:
             )
             year = _best_archive_year((meta.date,) if meta.date else (), fallback_year)
             for sig in got.signals:
+                if (
+                    sig.kind == "offer"
+                    and evergreen_offer_classes is not None
+                    and meta.artifact_class not in evergreen_offer_classes
+                ):
+                    continue
                 spec = _signal_archive_spec(sig.kind, sig.cls, meta)
                 if spec is None:
                     continue
@@ -586,8 +612,9 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
-def _item_key(item: LensItem) -> str:
+def _item_key(item: LensItem, persona: str = DEFAULT_PERSONA) -> str:
     return _digest(
+        persona,
         item.id,
         item.role,
         item.date,
@@ -618,6 +645,7 @@ class ProfileLens:
         *,
         answers: MutableMapping[str, str] | None = None,
         max_llm_items: int = DEFAULT_MAX_LLM_ITEMS,
+        persona: str = DEFAULT_PERSONA,
     ) -> None:
         if model.external:
             raise TierRefused("the profile lens runs on a local model only")
@@ -625,6 +653,7 @@ class ProfileLens:
         self.embedder = embedder
         self.answers = answers if answers is not None else {}  # model answer cache
         self.max_llm_items = max(0, int(max_llm_items))
+        self.persona = check_persona(persona)
         self._signals: dict[str, ItemSignals] = {}  # by _item_key
         self._views: dict[str, ProfileView] = {}
 
@@ -636,13 +665,19 @@ class ProfileLens:
         *,
         default_scope: str = "inside",
     ) -> str:
-        inputs = _digest(*sorted(_item_key(i) + i.tier for i in items))
+        inputs = _digest(*sorted(_item_key(i, self.persona) + i.tier for i in items))
         pub = _digest(*sorted(published or ()))
         model_id = str(getattr(self.model, "model_id", "") or "")
-        draft_mode = "basic" if model_id == DETERMINISTIC_MODEL_ID else "local_llm"
+        draft_mode = (
+            "basic"
+            if model_id == DETERMINISTIC_MODEL_ID
+            or model_id.startswith(f"{DETERMINISTIC_MODEL_ID}:")
+            else "local_llm"
+        )
         return _digest(
             self.name,
             self.version,
+            self.persona,
             PROMPT_VERSION,
             draft_mode,
             model_id,
@@ -680,7 +715,13 @@ class ProfileLens:
         llm_ids: set[str] | None = None
         if len(own_work) > self.max_llm_items:
             llm_ids = {
-                i.id for i in select_llm_items(own_work, today=today, limit=self.max_llm_items)
+                i.id
+                for i in select_llm_items(
+                    own_work,
+                    today=today,
+                    limit=self.max_llm_items,
+                    persona=self.persona,
+                )
             }
         got: dict[str, ItemSignals] = {}
         read = calls = errors = 0
@@ -691,17 +732,23 @@ class ProfileLens:
             if llm_ids is not None and item.id not in llm_ids:
                 got[item.id] = ItemSignals(item.id)
                 continue
-            k = _item_key(item)
+            k = _item_key(item, self.persona)
             if k not in self._signals:
-                s = read_item(self.model, item, self.answers)
+                s = read_item(self.model, item, self.answers, persona=self.persona)
                 read, calls, errors = read + 1, calls + s.calls, errors + s.errors
                 if s.errors == 0:
                     self._signals[k] = s
             else:
                 s = self._signals[k]
             got[item.id] = s
-        readings = combine(usable, got, self.embedder, today)
-        offers, wants = draft(readings, published, today=today, default_scope=default_scope)
+        readings = combine(usable, got, self.embedder, today, persona=self.persona)
+        offers, wants = draft(
+            readings,
+            published,
+            today=today,
+            default_scope=default_scope,
+            persona=self.persona,
+        )
         topics = extract_openalex_topics(usable, today=today)
         facts = _format_pack_facts(readings)
         archive_items = {
@@ -728,6 +775,7 @@ class ProfileLens:
             default_scope=default_scope,
             published=frozenset(published or ()),
             today=today,
+            persona=self.persona,
             _archive_items=archive_items,
         )
         if errors == 0:

@@ -98,6 +98,13 @@ from anagram.local.understanding.links import BUILDS_ON, RELATED, SUPPORTS
 from anagram.local.understanding.profile.fallback import DeterministicProfileModel
 from anagram.local.understanding.profile.items import from_index as lens_items
 from anagram.local.understanding.profile.lens import ProfileLens, SqliteLensCache
+from anagram.local.understanding.profile.personas import (
+    DEFAULT_PERSONA,
+    check_persona,
+    normalize_persona,
+    policy_for,
+    set_persona,
+)
 from anagram.local.understanding.titles import humanize as humanize_title
 from anagram.local.understanding.understand_schema import ensure as ensure_understanding_schema
 from anagram.local.understanding.vocabulary import default_vocabulary
@@ -180,11 +187,16 @@ __all__ = [
     "RELATED",
     "SEED_KINDS",
     "SUPPORTS",
+    "DEFAULT_PERSONA",
     "DeterministicProfileModel",
     "ProfileLens",
     "SqliteLensCache",
     "answer_question",
+    "check_persona",
     "lens_items",
+    "normalize_persona",
+    "policy_for",
+    "set_persona",
     "approve_finding",
     "ask_history",
     "buckets_of",

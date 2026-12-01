@@ -43,6 +43,27 @@
 .ag-nm-basic-note {
   margin: -4px 0 12px;
 }
+.ag-nm-ambient-nudge {
+  margin: -4px 0 12px;
+}
+.ag-nm-stale-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  background: var(--ag-stock);
+  border-left: 3px solid var(--ag-action);
+}
+.ag-nm-stale-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--ag-text);
+  min-width: 0;
+}
 .ag-nm-scope-actions {
   display: inline-flex;
   align-items: center;

@@ -40,6 +40,7 @@ def register(app: FastAPI, ctx: UIContext) -> None:
             body_text(body, "institution_name", required=False),
             lab_id=body_text(body, "lab_id", required=False),
             new_lab=body_text(body, "new_lab", required=False),
+            persona=body_text(body, "persona", required=False),
         )
 
     @app.get("/api/account")

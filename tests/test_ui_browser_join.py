@@ -362,3 +362,62 @@ def test_locked_keychain_has_its_own_state(browser, site, app_of, tmp_path, monk
     page.get_by_role("button", name=copy("common.try_again")).click()
     ready(page, "welcome")
     page.close()
+
+
+def test_onboarding_role_selection_solo_skip_and_account_role_switch(
+    browser, site, app_of, tmp_path
+):
+    """Onboarding Step 3 offers the 3 local roles (defaulting to Researcher)
+    plus an explicit solo/optional team skip, and the role can be changed
+    anytime from Account -> Edit profile."""
+    home = tmp_path / "roles-solo"
+    rt = app_of(home)
+    page = browser.new_page()
+    faults = clean(page)
+    try:
+        open_from_node_page(page, site.invite(), home)
+        ready(page, "welcome")
+        fill_name(page, "Nadia Solis", "nadia@solo.example")
+        page.get_by_role("button", name=copy("welcome.join_action")).click()
+        expect(page.get_by_role("heading", name=copy("welcome.kit_title"))).to_be_visible(
+            timeout=60000
+        )
+        page.get_by_label(copy("welcome.kit_check")).check()
+        page.get_by_role("button", name=copy("welcome.kit_continue")).click()
+
+        expect(page.get_by_role("heading", name=copy("details.setup_title"))).to_be_visible()
+        # Researcher is checked by default; all 3 roles are selectable.
+        expect(page.locator("#persona-researcher")).to_be_checked()
+        expect(page.locator("#persona-program_director")).to_be_visible()
+        expect(page.locator("#persona-field_strategist")).to_be_visible()
+
+        # Choose Field strategist and skip creating/joining a team (solo user).
+        page.locator("label[for='persona-field_strategist']").click()
+        expect(page.locator("#persona-field_strategist")).to_be_checked()
+        page.locator("label[for='lab-later']").click()
+        expect(page.locator("#lab-later")).to_be_checked()
+        page.get_by_role("button", name=copy("details.save_setup")).click()
+
+        ready(page, "home")
+        assert rt.service.account.overview()["persona"] == "field_strategist"
+        with rt.service.session(index=True) as (_, idx):
+            assert idx.get_status("persona")["value"] == "field_strategist"
+
+        # Verify role appears on Account and can be switched to Program director.
+        page.goto(f"http://127.0.0.1:{rt.port}/#/account")
+        ready(page, "account")
+        expect(page.get_by_text(copy("details.role_field_strategist"))).to_be_visible()
+        page.get_by_role("link", name=copy("account.change")).click()
+        ready(page, "details")
+        expect(page.locator("#persona-field_strategist")).to_be_checked()
+        page.locator("label[for='persona-program_director']").click()
+        page.get_by_role("button", name=copy("details.save")).click()
+
+        ready(page, "account")
+        expect(page.get_by_text(copy("details.role_program_director"))).to_be_visible()
+        assert rt.service.account.overview()["persona"] == "program_director"
+        with rt.service.session(index=True) as (_, idx):
+            assert idx.get_status("persona")["value"] == "program_director"
+        assert faults == [], faults
+    finally:
+        page.close()

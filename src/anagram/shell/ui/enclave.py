@@ -27,6 +27,7 @@ from anagram.core.errors import ClientError, FormatError, LogMisbehaved
 from anagram.core.nodeapi import NodeHTTPError
 from anagram.identity.api import clear_session
 from anagram.local.api import (
+    DEFAULT_PERSONA,
     TRUST_DISCOVERABLE,
     DeterministicProfileModel,
     LocalIndex,
@@ -37,6 +38,8 @@ from anagram.local.api import (
     buckets_of,
     humanize_title,
     lens_items,
+    normalize_persona,
+    policy_for,
     tier_at_least,
 )
 from anagram.network.api import (
@@ -142,6 +145,8 @@ def _items_fingerprint(
     default_scope: str | None = None,
     draft_mode: str | None = None,
     model_id: str | None = None,
+    persona: str = DEFAULT_PERSONA,
+    iso_week: tuple[int, int] | None = None,
 ) -> str:
     parts = sorted(
         f"{i.id}\x1f{i.role}\x1f{i.date}\x1f{i.tier}\x1f{i.bucket}\x1f{i.origin}\x1f"
@@ -154,6 +159,9 @@ def _items_fingerprint(
         parts.append(f"__default_scope__\x1f{default_scope}")
     if draft_mode is not None or model_id is not None:
         parts.append(f"__draft_model__\x1f{draft_mode or ''}\x1f{model_id or ''}")
+    parts.append(f"__persona__\x1f{persona}")
+    if iso_week is not None:
+        parts.append(f"__iso_week__\x1f{iso_week[0]}-W{iso_week[1]:02d}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
@@ -216,7 +224,9 @@ def _local_draft_model(ui: UIService, c, idx):
     return model
 
 
-def _draft_model_and_mode(ui: UIService, c, idx) -> tuple[Any, str]:
+def _draft_model_and_mode(
+    ui: UIService, c, idx, *, persona: str = DEFAULT_PERSONA
+) -> tuple[Any, str]:
     """Return `(model, draft_mode)` for local profile drafting:
     - `("unavailable")`: search embedder is not available;
     - `("local_llm")`: a local LLM (Ollama or loopback OpenAI-compatible) is active;
@@ -226,7 +236,7 @@ def _draft_model_and_mode(ui: UIService, c, idx) -> tuple[Any, str]:
     model = _local_draft_model(ui, c, idx)
     if model is not None:
         return model, "local_llm"
-    return DeterministicProfileModel(), "basic"
+    return DeterministicProfileModel(persona=persona), "basic"
 
 
 def _scope_and_index_data(
@@ -372,11 +382,19 @@ class EnclaveUI:
         # stall `/api/ask`, `/api/sources`, or `/api/library`.
         # Lock order invariant: always acquire `_enclave_op_lock` BEFORE `ui.session()`.
         self._enclave_op_lock = threading.Lock()
+        # Coalescing guard so concurrent ticks, indexer hooks, and rapid persona
+        # switches never run duplicate parallel LLM passes in `refresh_ambient()`.
+        self._ambient_refresh_lock = threading.Lock()
+        self._ambient_refresh_running = False
+        self._ambient_refresh_again = False
 
     def _view(
         self, c, *, idx: LocalIndex | None, can_ambient: bool, draft_mode: str = "unavailable"
     ) -> dict:
         status = c.enclave.status()
+        st = self.ui.state.load()
+        persona = normalize_persona(st.get("persona"))
+        persona_draft_stale = bool(st.get("persona_draft_stale"))
         if idx is not None:
             policy = _trust_policy(c, idx)
             scope_summary, present_items, bucket_map, sources_map = _scope_and_index_data(
@@ -398,6 +416,8 @@ class EnclaveUI:
             "cards": cards,
             "can_ambient": can_ambient,
             "draft_mode": draft_mode,
+            "persona": persona,
+            "persona_draft_stale": persona_draft_stale,
             "scope_summary": scope_summary,
             "simulated": _is_simulated(c.enclave),
         }
@@ -466,8 +486,9 @@ class EnclaveUI:
         ui = self.ui
         if ui.embedder is None:
             raise UIError(409, NO_LENS)
+        persona = normalize_persona(ui.state.get("persona"))
         with _map_ui_errors(ui), ui.open_client(index=True) as (c, idx):
-            model, draft_mode = _draft_model_and_mode(ui, c, idx)
+            model, draft_mode = _draft_model_and_mode(ui, c, idx, persona=persona)
             if model is None:
                 raise UIError(409, NO_LENS)
             policy = _trust_policy(c, idx)
@@ -476,7 +497,7 @@ class EnclaveUI:
             default_scope = c.enclave.default_scope()
             published = {i.id for i in items if i.published} if default_scope == "both" else set()
             cache = SqliteLensCache(idx.store, clock=ui.clock)
-            view = ProfileLens(model, ui.embedder, answers=cache).view(
+            view = ProfileLens(model, ui.embedder, answers=cache, persona=persona).view(
                 items,
                 today=datetime.fromtimestamp(ui.clock(), UTC).date(),
                 published=published,
@@ -499,20 +520,32 @@ class EnclaveUI:
                 reading_basis=reading_basis,
             )
             c.enclave.set_draft_archive_cards(cards, card_basis=card_basis)
-            return {**c.enclave.status(), "draft_mode": draft_mode}
+            if (
+                ui.state.get("persona_draft_stale")
+                and normalize_persona(ui.state.get("persona")) == persona
+            ):
+                ui.state.update(persona_draft_stale=False)
+            stale_now = bool(ui.state.get("persona_draft_stale"))
+            return {
+                **c.enclave.status(),
+                "draft_mode": draft_mode,
+                "persona": normalize_persona(ui.state.get("persona")),
+                "persona_draft_stale": stale_now,
+            }
 
-    def refresh_ambient(self) -> dict | None:
-        """Ambient background refresh: once the person has consented to ambient
-        mode and matching is on, keep the active matching lines and Tier-2
-        archive cards updated from indexed work (respecting `TrustPolicy`,
-        `default_scope`, and user-removed lines)."""
+    def _run_ambient_refresh_once(self) -> dict | None:
         ui = self.ui
         if ui.embedder is None or not ui.joined():
             return None
+        persona = normalize_persona(ui.state.get("persona"))
+        persona_policy = policy_for(persona)
+        today = datetime.fromtimestamp(ui.clock(), UTC).date()
+        iso = today.isocalendar()
+        iso_week = (iso.year, iso.week) if persona_policy.weekly_decay_tick else None
         with ui.open_client(index=True) as (c, idx):
             if not c.enclave.ambient_active():
                 return None
-            model, draft_mode = _draft_model_and_mode(ui, c, idx)
+            model, draft_mode = _draft_model_and_mode(ui, c, idx, persona=persona)
             if model is None:
                 return None
             policy = _trust_policy(c, idx)
@@ -525,14 +558,22 @@ class EnclaveUI:
                 default_scope=default_scope,
                 draft_mode=draft_mode,
                 model_id=str(getattr(model, "model_id", "") or ""),
+                persona=persona,
+                iso_week=iso_week,
             )
             if fp == c.enclave.ambient_fingerprint():
+                if (
+                    ui.state.get("persona_draft_stale")
+                    and normalize_persona(ui.state.get("persona")) == persona
+                ):
+                    ui.state.update(persona_draft_stale=False)
+                    ui.publish("enclave.changed", {})
                 return None
             published = {i.id for i in items if i.published} if default_scope == "both" else set()
             cache = SqliteLensCache(idx.store, clock=ui.clock)
-            view = ProfileLens(model, ui.embedder, answers=cache).view(
+            view = ProfileLens(model, ui.embedder, answers=cache, persona=persona).view(
                 items,
-                today=datetime.fromtimestamp(ui.clock(), UTC).date(),
+                today=today,
                 published=published,
                 default_scope=default_scope,
             )
@@ -555,9 +596,75 @@ class EnclaveUI:
                 reading_basis=reading_basis,
                 archive_candidates=archive_candidates,
             )
-        if updated is not None:
+            cleared_stale = False
+            if (
+                ui.state.get("persona_draft_stale")
+                and normalize_persona(ui.state.get("persona")) == persona
+            ):
+                ui.state.update(persona_draft_stale=False)
+                cleared_stale = True
+        if updated is not None or cleared_stale:
             ui.publish("enclave.changed", {})
         return updated
+
+    def refresh_ambient(self) -> dict | None:
+        """Ambient background refresh: once the person has consented to ambient
+        mode and matching is on, keep the active matching lines and Tier-2
+        archive cards updated from indexed work (respecting `TrustPolicy`,
+        `default_scope`, active `PersonaPolicy`, and user-removed lines).
+
+        Coalesced so concurrent ticks, indexer callbacks, and rapid persona
+        switches never run duplicate parallel LLM passes; a trigger arriving
+        mid-flight schedules exactly one follow-up pass."""
+        with self._ambient_refresh_lock:
+            if self._ambient_refresh_running:
+                self._ambient_refresh_again = True
+                return None
+            self._ambient_refresh_running = True
+        last_updated: dict | None = None
+        try:
+            while True:
+                with self._ambient_refresh_lock:
+                    self._ambient_refresh_again = False
+                updated = self._run_ambient_refresh_once()
+                if updated is not None:
+                    last_updated = updated
+                with self._ambient_refresh_lock:
+                    if not self._ambient_refresh_again:
+                        self._ambient_refresh_running = False
+                        return last_updated
+        except BaseException:
+            with self._ambient_refresh_lock:
+                self._ambient_refresh_running = False
+                self._ambient_refresh_again = False
+            raise
+
+    def trigger_ambient_refresh(self) -> bool:
+        """Spawn a non-blocking, coalesced background ambient refresh when
+        ambient mode is active (used after role switches so `PUT /api/identity`
+        returns immediately without blocking HTTP or violating lock order)."""
+        ui = self.ui
+        if ui.embedder is None or not ui.joined():
+            return False
+        with self._ambient_refresh_lock:
+            if self._ambient_refresh_running:
+                self._ambient_refresh_again = True
+                return True
+        try:
+            with ui.session() as c:
+                if not c.enclave.ambient_active():
+                    return False
+        except Exception:
+            return False
+
+        def _worker() -> None:
+            try:
+                self.refresh_ambient()
+            except Exception as exc:
+                log.warning("enclave ambient refresh failed: %s", type(exc).__name__)
+
+        threading.Thread(target=_worker, name="enclave-ambient-refresh", daemon=True).start()
+        return True
 
     def set_scope(self, scope: str) -> dict:
         with self._enclave_op_lock, self.ui.session() as c:
@@ -580,7 +687,9 @@ class EnclaveUI:
     def save_draft(self, body: dict) -> dict:
         with self._enclave_op_lock, self.ui.session() as c:
             c.enclave.set_draft(body)
-            return c.enclave.status()
+            if self.ui.state.get("persona_draft_stale"):
+                self.ui.state.update(persona_draft_stale=False)
+            return {**c.enclave.status(), "persona_draft_stale": False}
 
     def consent(self) -> dict:
         with self._enclave_op_lock, _map_ui_errors(self.ui), self.ui.open_client() as c:
